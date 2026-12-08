@@ -139,8 +139,11 @@
             if (!line || typeof line.setStyle !== 'function') return;
             const selected = idx === state.selectedRouteIdx;
             line.setStyle({
-                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6')
+                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6'),
+                weight: selected ? 6 : 4,
+                opacity: selected ? 0.92 : 0.7
             });
+            if (selected && typeof line.bringToFront === 'function') line.bringToFront();
         });
     }
 
@@ -172,6 +175,9 @@
         setToggle('pref-avoid-strict', p.avoidMode === 'strict');
         const strictBtn = $('pref-avoid-strict');
         if (strictBtn) strictBtn.textContent = p.avoidMode === 'strict' ? 'Strict Avoid' : 'Prefer Avoid';
+        const isWalking = state.navMode === 'walking';
+        if ($('pref-avoid-tolls')) $('pref-avoid-tolls').disabled = isWalking;
+        if ($('pref-avoid-highways')) $('pref-avoid-highways').disabled = isWalking;
     }
 
     function updateRoutePrefs(patch, recalculate = true) {
@@ -1049,7 +1055,11 @@
         if (!Number.isInteger(idx) || idx < 0 || idx >= state.routes.length || idx === state.selectedRouteIdx) return;
         state.selectedRouteIdx = idx;
         renderRouteOptions();
-        drawRoutePolylines();
+        if (routeLines.length === state.routes.length && typeof routeLines[0]?.setStyle === 'function') {
+            updateRoutePolylineColors();
+        } else {
+            drawRoutePolylines();
+        }
         const chosen = state.routes[idx];
         if (chosen && state.selectedDest) {
             mapStore.saveActiveRoute({
@@ -2382,6 +2392,7 @@
             btn.addEventListener('click', () => {
                 state.navMode = btn.dataset.mode;
                 document.querySelectorAll('.mode-tab').forEach(b => b.classList.toggle('active', b === btn));
+                syncRoutePrefControls();
                 computeRoutes();
             });
         });
