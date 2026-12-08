@@ -32,6 +32,10 @@
         routePrefs: window.XMapsRoutePrefs
             ? window.XMapsRoutePrefs.normalize(null)
             : { preference: 'fastest', avoidTolls: false, avoidHighways: false, avoidFerries: false, avoidMode: 'strict' },
+        speedPrefs: window.XMapsSpeedLimit
+            ? window.XMapsSpeedLimit.normalizeSpeedPrefs(null)
+            : { enabled: true, audioAlert: true, toleranceKmh: 5 },
+        lastNavSpeechAt: -Infinity,
         routeCalcSeq: 0,
         routeWarnings: [],
         selectedDest: null,
@@ -61,6 +65,8 @@
     const VOICE_PREF_KEY = 'xmaps_voice_pref';
     const voicePrefs = loadVoicePrefs();
     const voice = new VoiceCoach();
+    const overspeedMonitor = window.XMapsSpeedLimit ? new window.XMapsSpeedLimit.OverspeedMonitor() : null;
+    let lastSpeedHudKey = '';
 
     const $ = (id) => document.getElementById(id);
 
@@ -204,6 +210,72 @@
         set: (patch, recalc = true) => updateRoutePrefs(patch, recalc)
     };
 
+    function syncSpeedPrefControls() {
+        const sp = state.speedPrefs;
+        if ($('setting-overspeed-visual')) $('setting-overspeed-visual').checked = Boolean(sp.enabled);
+        if ($('setting-overspeed-audio')) $('setting-overspeed-audio').checked = Boolean(sp.audioAlert);
+        if ($('setting-overspeed-tolerance')) $('setting-overspeed-tolerance').value = String(sp.toleranceKmh);
+    }
+
+    function updateSpeedPrefs(patch) {
+        const next = { ...state.speedPrefs, ...(patch || {}) };
+        state.speedPrefs = window.XMapsSpeedLimit
+            ? window.XMapsSpeedLimit.normalizeSpeedPrefs(next)
+            : { enabled: next.enabled !== false, audioAlert: next.audioAlert !== false, toleranceKmh: Number(next.toleranceKmh) || 5 };
+        saveSettings();
+        syncSpeedPrefControls();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
+        return state.speedPrefs;
+    }
+
+    function updateSpeedLimitHud(speedMps, distToManeuver) {
+        const badge = $('nav-speed-limit-badge');
+        const valEl = $('nav-speed-limit-val');
+        const unitEl = $('nav-speed-limit-unit');
+        if (!badge || !valEl || !unitEl) return;
+
+        const payload = state.lastEstimate
+            ? { ...state.lastEstimate, speed: Number.isFinite(speedMps) ? speedMps : state.lastEstimate.speed }
+            : null;
+        const slApi = window.XMapsSpeedLimit;
+        const telemetry = slApi
+            ? slApi.resolveActiveTelemetry({ enginePayload: payload, navMode: state.navMode, units: state.units })
+            : { isVehicle: state.navMode !== 'walking', limitStatus: 'unavailable', limitValid: false, limitDisplayValue: '--', limitDisplayUnit: state.units === 'imperial' ? 'mph' : 'km/h' };
+
+        const nowMs = Date.now();
+        const alert = overspeedMonitor
+            ? overspeedMonitor.evaluate({
+                telemetry,
+                prefs: state.speedPrefs,
+                nowMs,
+                muted: !state.voiceEnabled,
+                distToManeuver,
+                lastNavSpeechAt: state.lastNavSpeechAt
+            })
+            : { visualWarning: false, speakText: null };
+
+        const hideSign = !telemetry.isVehicle;
+        const unavailable = !telemetry.limitValid;
+        const key = `${hideSign ? 1 : 0}|${telemetry.limitDisplayValue}|${telemetry.limitDisplayUnit}|${unavailable ? 1 : 0}|${alert.visualWarning ? 1 : 0}`;
+        if (key !== lastSpeedHudKey) {
+            lastSpeedHudKey = key;
+            badge.classList.toggle('hidden', hideSign);
+            badge.classList.toggle('unavailable', unavailable);
+            badge.classList.toggle('overspeed', Boolean(alert.visualWarning));
+            valEl.textContent = telemetry.limitDisplayValue;
+            unitEl.textContent = telemetry.limitDisplayUnit;
+        }
+        if (alert.speakText) {
+            speakText(alert.speakText);
+        }
+    }
+
+    window.xmapsSpeedHud = {
+        getPrefs: () => ({ ...state.speedPrefs }),
+        setPrefs: updateSpeedPrefs
+    };
+
     function loadSettings() {
         try {
             const raw = JSON.parse(localStorage.getItem('xmaps_prefs') || '{}');
@@ -220,6 +292,11 @@
                     ? window.XMapsRoutePrefs.normalize(raw.routePrefs)
                     : { ...state.routePrefs, ...raw.routePrefs };
             }
+            if (raw.speedPrefs) {
+                state.speedPrefs = window.XMapsSpeedLimit
+                    ? window.XMapsSpeedLimit.normalizeSpeedPrefs(raw.speedPrefs)
+                    : { ...state.speedPrefs, ...raw.speedPrefs };
+            }
         } catch (e) {
         }
         $('setting-units').value = state.units;
@@ -227,6 +304,7 @@
         $('setting-step-length').value = state.stepLength.toFixed(2);
         updateVoiceIcons();
         syncRoutePrefControls();
+        syncSpeedPrefControls();
         resolveAndApplyTheme(true);
     }
 
@@ -236,7 +314,8 @@
             voiceEnabled: state.voiceEnabled,
             stepLength: state.stepLength,
             themeMode: state.themeMode,
-            routePrefs: state.routePrefs
+            routePrefs: state.routePrefs,
+            speedPrefs: state.speedPrefs
         }));
     }
 
@@ -1156,6 +1235,8 @@
         if (state.selectedDest) mapStore.recordRecentDestination(state.selectedDest);
         state.nav = newNavigation(chosen, null);
         voice.reset();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         setRerouting(false);
         setUiMode('nav');
 
@@ -1189,6 +1270,8 @@
         await mapStore.clearNavigation('last_navigation');
         await mapStore.clearActiveRoute();
         clearRouteLines();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         updateStopNavUi();
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
@@ -1326,6 +1409,7 @@
         $('nav-mode-badge').textContent = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
         $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
         updateStopNavUi();
+        updateSpeedLimitHud(speedMps, distToManeuver);
     }
 
     function maneuverIcon(step) {
@@ -1507,7 +1591,10 @@
                 : null
         }, now);
         if (off) state.nav.offAnnounced = now;
-        if (phrase) speakText(phrase);
+        if (phrase) {
+            state.lastNavSpeechAt = Date.now();
+            speakText(phrase);
+        }
     }
 
     function deviationThreshold(sample) {
@@ -2521,6 +2608,21 @@
                 setThemeMode(btn.dataset.themeMode);
             });
         });
+        if ($('setting-overspeed-visual')) {
+            $('setting-overspeed-visual').addEventListener('change', (e) => {
+                updateSpeedPrefs({ enabled: e.target.checked });
+            });
+        }
+        if ($('setting-overspeed-audio')) {
+            $('setting-overspeed-audio').addEventListener('change', (e) => {
+                updateSpeedPrefs({ audioAlert: e.target.checked });
+            });
+        }
+        if ($('setting-overspeed-tolerance')) {
+            $('setting-overspeed-tolerance').addEventListener('change', (e) => {
+                updateSpeedPrefs({ toleranceKmh: Number(e.target.value) });
+            });
+        }
         $('setting-units').addEventListener('change', (e) => {
             state.units = e.target.value;
             saveSettings();

@@ -2362,3 +2362,70 @@ test('Speed Limit PR 3: overspeed debounce, hysteresis release, audio cooldown, 
     assert.equal(r.visualWarning, false);
     assert.equal(r.suppressedReason, 'ineligible');
 });
+
+test('Speed Limit PR 4: HUD speed limit sign, missing limit fallback, overspeed settings persistence', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midSigned = { lat: 12.9722, lon: 77.5946 };
+    const dest = { name: 'End', lat: 12.9745, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h1.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-sl4',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                {
+                    id: 's1', name: 'Signed Rd', highway: 'primary', speed_limit: 40, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('40'),
+                    points: [toLocal(origin.lat, origin.lon), toLocal(midSigned.lat, midSigned.lon)]
+                },
+                {
+                    id: 'u1', name: 'Unsigned Lane', highway: 'residential', speed_limit: 50, one_way: false,
+                    legal_speed_limit: null,
+                    points: [toLocal(midSigned.lat, midSigned.lon), toLocal(dest.lat, dest.lon)]
+                }
+            ],
+            pois: []
+        }
+    }));
+
+    h1.getEl('setting-overspeed-tolerance').value = '10';
+    await h1.getEl('setting-overspeed-tolerance')._trigger('change', { target: h1.getEl('setting-overspeed-tolerance') });
+    assert.equal(h1.ctx.window.xmapsSpeedHud.getPrefs().toleranceKmh, 10);
+
+    await h1.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h1.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h1.pushStep(12.9720, 77.5946, 16, 5, 2500);
+    assert.equal(h1.getEl('nav-speed-limit-val').textContent, '40');
+    assert.equal(h1.getEl('nav-speed-limit-unit').textContent, 'km/h');
+    assert.equal(h1.getEl('nav-speed-limit-badge').classList.contains('unavailable'), false);
+
+    await h1.pushStep(12.9726, 77.5946, 12, 5, 5000);
+    await h1.pushStep(12.9730, 77.5946, 12, 5, 3500);
+    assert.equal(h1.getEl('nav-speed-limit-val').textContent, '--');
+    assert.equal(h1.getEl('nav-speed-limit-badge').classList.contains('unavailable'), true);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h2.ctx.window.xmapsSpeedHud.getPrefs().toleranceKmh, 10);
+});
