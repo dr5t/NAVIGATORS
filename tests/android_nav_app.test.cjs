@@ -983,3 +983,40 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
     assert.equal(app2.ttsCalls[app2.ttsCalls.length - 1], 'You have arrived at your destination');
     assert.equal(app2.getTtsStopCount(), 0);
 });
+
+test('saved places validate coordinates, prevent duplicates, support rename/delete, and persist locally', () => {
+    const rt1 = loadAppRuntime();
+    const store1 = new rt1.ctx.window.XMapsMapStore(100);
+
+    assert.throws(() => store1.savePlace({ name: 'Bad', lat: 95, lon: 77 }), /valid location/i);
+    assert.equal(store1.toggleSavedPlace({ name: 'Bad Lon', lat: 12.9, lon: 185 }), false);
+    for (const invalid of [null, '', '  ', false, [], {}]) {
+        assert.throws(() => store1.savePlace({ lat: invalid, lon: 77 }), /valid location/i);
+        assert.throws(() => store1.savePlace({ lat: 12, lon: invalid }), /valid location/i);
+    }
+    assert.equal(store1.getSavedPlaces().length, 0);
+
+    const first = store1.savePlace({ name: '  Central Station  ', address: 'MG Road', lat: 12.9716, lon: 77.5946, category: 'saved' });
+    assert.equal(first.created, true);
+    assert.equal(first.place.name, 'Central Station');
+    assert.equal(first.place.category, 'saved');
+
+    const dup = store1.savePlace({ name: 'Central Hub', address: 'Main Ave', lat: 12.971604, lon: 77.594601 });
+    assert.equal(dup.created, false);
+    assert.equal(store1.getSavedPlaces().length, 1);
+    assert.equal(store1.findSavedPlace(12.9716, 77.5946).name, 'Central Hub');
+
+    const renamed = store1.renameSavedPlace(first.place.id, 'City Terminal', 'favourite');
+    assert.equal(renamed.name, 'City Terminal');
+    assert.equal(renamed.category, 'favourite');
+
+    const persistedRaw = rt1.ctx.localStorage.getItem('xmaps_saved_places');
+    const rt2 = loadAppRuntime();
+    rt2.ctx.localStorage.setItem('xmaps_saved_places', persistedRaw);
+    const store2 = new rt2.ctx.window.XMapsMapStore(100);
+    assert.equal(store2.getSavedPlaces().length, 1);
+    assert.equal(store2.findSavedPlace(12.9716, 77.5946).name, 'City Terminal');
+
+    assert.equal(store2.deleteSavedPlace(first.place.id), true);
+    assert.equal(store2.getSavedPlaces().length, 0);
+});
