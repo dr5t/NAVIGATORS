@@ -232,6 +232,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/pedestrian.js',
         'engine/router.js',
         'engine/route_progress.js',
+        'engine/route_prefs.js',
         'engine/theme_manager.js',
         'device_profiler.js',
         'local_map.js',
@@ -901,7 +902,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1116,7 +1117,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1210,6 +1211,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const mediaListeners = [];
 
     const polylineStyles = [];
+    const polylineObjects = [];
     let mapInitCount = 0;
     const systemUiCalls = [];
     const mapHandlers = {};
@@ -1277,7 +1279,15 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             },
             TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
             polyline: (_c, opts) => {
-                const line = { color: opts?.color, addTo() { return this; }, bringToFront() {}, setStyle(s) { if (s?.color) { this.color = s.color; polylineStyles.push(s.color); } } };
+                const handlers = {};
+                const line = {
+                    color: opts?.color,
+                    addTo() { polylineObjects.push(this); return this; },
+                    bringToFront() {},
+                    on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); },
+                    _trigger(ev) { return Promise.all((handlers[ev] || []).map(fn => fn())); },
+                    setStyle(s) { if (s?.color) { this.color = s.color; polylineStyles.push(s.color); } }
+                };
                 return line;
             },
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
@@ -1293,7 +1303,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1315,7 +1325,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     }
     return {
         ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep,
-        sharedStorage, sharedIdb, systemUiCalls, polylineStyles, getMapInitCount: () => mapInitCount,
+        sharedStorage, sharedIdb, systemUiCalls, polylineStyles, polylineObjects, getMapInitCount: () => mapInitCount,
         triggerSystemDark: (d) => { currentSystemDark = Boolean(d); mediaListeners.forEach(fn => fn({ matches: currentSystemDark })); }
     };
 }
@@ -1868,4 +1878,330 @@ test('Theme PR 5: offline zero-network switch, zero map reinit during active nav
     assert.equal(fetchCount, fetchesBeforeTheme);
     assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
     assert.equal(h.getEl('nav-maneuver-text').textContent, maneuverBefore);
+});
+
+test('Route Prefs PR 1: preference validation, persistence, and summary formatting', () => {
+    const rt = loadAppRuntime();
+    const { XMapsRoutePrefs } = rt.ctx.window;
+    const norm = v => JSON.parse(JSON.stringify(v));
+
+    assert.deepEqual(norm(XMapsRoutePrefs.normalize(null)), {
+        preference: 'fastest',
+        avoidTolls: false,
+        avoidHighways: false,
+        avoidFerries: false,
+        avoidMode: 'strict'
+    });
+    assert.deepEqual(norm(XMapsRoutePrefs.normalize({
+        preference: 'invalid',
+        avoidTolls: 1,
+        avoidHighways: 'yes',
+        avoidFerries: 0,
+        avoidMode: 'penalty'
+    })), {
+        preference: 'fastest',
+        avoidTolls: true,
+        avoidHighways: true,
+        avoidFerries: false,
+        avoidMode: 'penalty'
+    });
+
+    rt.ctx.window.localStorage.setItem('xmaps_prefs', JSON.stringify({ units: 'imperial', themeMode: 'dark' }));
+    XMapsRoutePrefs.save({ preference: 'shortest', avoidTolls: true, avoidFerries: true, avoidMode: 'strict' }, rt.ctx.window.localStorage);
+    const raw = JSON.parse(rt.ctx.window.localStorage.getItem('xmaps_prefs'));
+    assert.equal(raw.units, 'imperial');
+    assert.equal(raw.themeMode, 'dark');
+    assert.deepEqual(norm(XMapsRoutePrefs.load(rt.ctx.window.localStorage)), {
+        preference: 'shortest',
+        avoidTolls: true,
+        avoidHighways: false,
+        avoidFerries: true,
+        avoidMode: 'strict'
+    });
+    assert.equal(XMapsRoutePrefs.hasAvoidance(raw.routePrefs), true);
+    assert.equal(XMapsRoutePrefs.describeSummary(raw.routePrefs), 'Shortest · avoid tolls, ferries');
+});
+
+test('Route Prefs PR 2: online alternatives, shortest sorting, supported OSRM exclude, and fallback warning', async () => {
+    const urls = [];
+    const rt = loadAppRuntime({
+        fetchImpl: async (url) => {
+            const u = String(url);
+            urls.push(u);
+            if (u.includes('exclude=toll,motorway')) {
+                return {
+                    ok: false,
+                    status: 400,
+                    async json() { return { code: 'InvalidOptions' }; }
+                };
+            }
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        code: 'Ok',
+                        routes: [
+                            {
+                                distance: 5000,
+                                duration: 300,
+                                geometry: { coordinates: [[77.59, 12.97], [77.60, 12.98], [77.61, 12.99]] },
+                                legs: [{ steps: [{ distance: 5000, duration: 300, name: 'Expressway', maneuver: { type: 'depart', location: [77.59, 12.97] } }, { distance: 0, duration: 0, name: 'End', maneuver: { type: 'arrive', location: [77.61, 12.99] } }] }]
+                            },
+                            {
+                                distance: 3800,
+                                duration: 360,
+                                geometry: { coordinates: [[77.59, 12.97], [77.595, 12.98], [77.61, 12.99]] },
+                                legs: [{ steps: [{ distance: 3800, duration: 360, name: 'Market Street', maneuver: { type: 'depart', location: [77.59, 12.97] } }, { distance: 0, duration: 0, name: 'End', maneuver: { type: 'arrive', location: [77.61, 12.99] } }] }]
+                            }
+                        ]
+                    };
+                }
+            };
+        }
+    });
+
+    const router = new rt.ctx.window.NavigatorsRouter();
+    const shortRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true,
+        mode: 'driving',
+        routePrefs: { preference: 'shortest' }
+    });
+    assert.equal(shortRes.success, true);
+    assert.equal(shortRes.routes.length, 2);
+    assert.equal(shortRes.routes[0].distance_m, 3800);
+    assert.match(shortRes.routes[0].viaSummary, /Market Street/);
+    assert.match(shortRes.routes[1].viaSummary, /Expressway/);
+
+    const fallbackRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest', avoidTolls: true, avoidHighways: true, avoidMode: 'penalty' }
+    });
+    assert.equal(fallbackRes.success, true);
+    assert.equal(fallbackRes.routes[0].distance_m, 5000);
+    assert.equal(fallbackRes.routes[0].excludeApplied, false);
+    assert.ok(fallbackRes.warnings.some(w => /cannot be guaranteed/i.test(w)));
+    assert.ok(urls.some(u => u.includes('exclude=toll,motorway')));
+    const beforeStrict = urls.length;
+    const strictRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true, mode: 'driving',
+        routePrefs: { avoidTolls: true, avoidHighways: true, avoidMode: 'strict' }
+    });
+    assert.equal(strictRes.success, false);
+    assert.match(strictRes.error, /strict avoidance/i);
+    assert.equal(urls.length, beforeStrict + 1);
+});
+
+test('Route Prefs PR 3: offline A* fastest vs shortest, strict avoidance, alternatives, and missing toll warning', async () => {
+    const rt = loadAppRuntime();
+    const { NavigatorsRouter, LocalMap } = rt.ctx.window;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midFast = { lat: 12.9760, lon: 77.6060 };
+    const midShort = { lat: 12.9755, lon: 77.5960 };
+    const dest = { lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const lm = new LocalMap({
+        origin,
+        bounds: [12.95, 77.57, 13.0, 77.63],
+        roads: [
+            { id: 'h1', name: 'Ring Expressway', highway: 'motorway', speed_limit: 100, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midFast.lat, midFast.lon), toLocal(dest.lat, dest.lon)] },
+            { id: 'l1', name: 'Town Street', highway: 'residential', speed_limit: 20, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midShort.lat, midShort.lon), toLocal(dest.lat, dest.lon)] }
+        ],
+        pois: []
+    });
+
+    const router = new NavigatorsRouter();
+    const fastRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest' }
+    });
+    assert.equal(fastRes.success, true);
+    assert.match(fastRes.viaSummary, /Ring Expressway/);
+    assert.equal(fastRes.routes.length, 2);
+    assert.match(fastRes.routes[1].viaSummary, /Town Street/);
+
+    const shortRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'shortest' }
+    });
+    assert.equal(shortRes.success, true);
+    assert.match(shortRes.viaSummary, /Town Street/);
+    assert.ok(shortRes.distance_m < fastRes.distance_m);
+
+    const noHwyRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest', avoidHighways: true, avoidTolls: true, avoidMode: 'strict' }
+    });
+    assert.equal(noHwyRes.success, true);
+    assert.match(noHwyRes.viaSummary, /Town Street/);
+    assert.equal(noHwyRes.routes.length, 1);
+    assert.ok(noHwyRes.warnings.some(w => /Toll metadata unavailable/i.test(w)));
+
+    const ferryOnly = new LocalMap({
+        origin,
+        bounds: [12.95, 77.57, 13.0, 77.63],
+        roads: [
+            { id: 'f1', name: 'River Ferry', highway: 'primary', ferry: true, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }
+        ],
+        pois: []
+    });
+    const strictBlocked = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, ferryOnly, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { avoidFerries: true, avoidMode: 'strict' }
+    });
+    assert.equal(strictBlocked.success, false);
+    assert.match(strictBlocked.error, /avoid/i);
+
+    const penaltyFallback = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, ferryOnly, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { avoidFerries: true, avoidMode: 'penalty' }
+    });
+    assert.equal(penaltyFallback.success, true);
+    assert.ok(penaltyFallback.warnings.some(w => /penalized fallback/i.test(w)));
+});
+
+test('Route Prefs PR 4: route UI chips, map-polyline alternative selection, and warning indicator', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midFast = { lat: 12.9760, lon: 77.6060 };
+    const midShort = { lat: 12.9755, lon: 77.5960 };
+    const dest = { name: 'Library', lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-rp4',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'h1', name: 'Ring Expressway', highway: 'motorway', speed_limit: 100, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midFast.lat, midFast.lon), toLocal(dest.lat, dest.lon)] },
+                { id: 'l1', name: 'Town Street', highway: 'residential', speed_limit: 20, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midShort.lat, midShort.lon), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'Center');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    assert.equal(h.getEl('route-alternatives-list').children.length, 2);
+    assert.match(h.getEl('route-status-text').textContent, /2 options/);
+    const altCards = h.getEl('route-alternatives-list').children;
+    assert.match(altCards[0].innerHTML, /Ring Expressway/);
+    assert.match(altCards[1].innerHTML, /Town Street/);
+
+    const latestTwoLines = h.polylineObjects.slice(-2);
+    await latestTwoLines[1]._trigger('click');
+    assert.match(h.getEl('route-alternatives-list').children[1].className, /\bselected\b/);
+
+    await h.getEl('pref-shortest')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('pref-shortest').classList.contains('active'), true);
+    assert.match(h.getEl('route-alternatives-list').children[0].innerHTML, /Town Street/);
+
+    await h.getEl('pref-avoid-tolls')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('route-pref-warning').classList.contains('hidden'), false);
+    assert.match(h.getEl('route-pref-warning').textContent, /Toll metadata unavailable/i);
+});
+
+test('Route Prefs PR 5: multi-stop offline avoidance reroute, walking toggle, and restart persistence', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const stop1 = { name: 'Cafe', lat: 12.9722, lon: 77.5946 };
+    const dest = { name: 'Station', lat: 12.9770, lon: 77.5946 };
+    const midOff = { lat: 12.9722, lon: 77.5996 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h1.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-rp5',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 4,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'r1', name: 'Local One', highway: 'residential', toll: 'no', speed_limit: 25, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stop1.lat, stop1.lon)] },
+                { id: 'r2', name: 'Express Link', highway: 'motorway', toll: 'yes', speed_limit: 100, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(12.9746, 77.5975), toLocal(dest.lat, dest.lon)] },
+                { id: 'r3', name: 'Green St', highway: 'secondary', toll: 'no', speed_limit: 35, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(12.9746, 77.5930), toLocal(dest.lat, dest.lon)] },
+                { id: 'r4', name: 'Detour St', highway: 'residential', toll: 'no', speed_limit: 30, one_way: false, points: [toLocal(midOff.lat, midOff.lon), toLocal(12.9746, 77.5930)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h1.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h1.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    h1.ctx.window.xmapsStops.add(stop1);
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await h1.getEl('pref-shortest')._trigger('click');
+    await h1.getEl('pref-avoid-highways')._trigger('click');
+    await h1.getEl('pref-avoid-tolls')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    await h1.getEl('mode-walk-btn')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h1.getEl('pref-avoid-highways').disabled, true);
+    assert.equal(h1.getEl('pref-avoid-tolls').disabled, true);
+    await h1.getEl('mode-drive-btn')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h1.getEl('pref-avoid-highways').disabled, false);
+    assert.match(h1.getEl('route-alternatives-list').children[0].innerHTML, /Green St/);
+
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h1.pushStep(midOff.lat, midOff.lon, 5, 5, 30000);
+    await h1.pushStep(midOff.lat, midOff.lon, 5, 5, 30500);
+    await h1.pushStep(midOff.lat, midOff.lon, 5, 5, 31000);
+    await h1.pushStep(midOff.lat, midOff.lon, 5, 5, 31500);
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h1.ctx.window.xmapsStops.getRemainingWaypoints().length, 2);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 40));
+    const prefs2 = h2.ctx.window.xmapsRoutePrefs.get();
+    assert.equal(prefs2.preference, 'shortest');
+    assert.equal(prefs2.avoidHighways, true);
+    assert.equal(prefs2.avoidTolls, true);
+    assert.equal(h2.getEl('pref-shortest').classList.contains('active'), true);
+    assert.equal(h2.getEl('pref-avoid-highways').classList.contains('active'), true);
 });
