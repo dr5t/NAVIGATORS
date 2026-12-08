@@ -6,6 +6,10 @@ android/app/build/
 android/build/
 android/capacitor-android/build/
 android/capacitor-cordova-android-plugins/build/
+www/model.onnx
+www/model.onnx.data
+www/model.contract.json
+www/norm_stats.json
 *.apk
 *.aab
 *.jks

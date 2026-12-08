@@ -4,7 +4,9 @@
   "description": "X MAPS Offline-Resilient Android Navigation Application",
   "private": true,
   "scripts": {
-    "sync": "npx cap sync android"
+    "sync-model": "node scripts/sync-model.mjs",
+    "postinstall": "node scripts/sync-model.mjs",
+    "sync": "node scripts/sync-model.mjs && npx cap sync android"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.4",

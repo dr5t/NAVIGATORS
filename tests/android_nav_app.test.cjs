@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -264,6 +266,13 @@ function makeSampleLocalMap(ctx) {
 }
 
 test('model contract and normalization files match Android WebView requirements', () => {
+    execFileSync(process.execPath, [path.join(ROOT, 'android-app', 'scripts', 'sync-model.mjs')]);
+    const simDir = path.join(ROOT, 'simulator');
+    for (const file of ['model.onnx', 'model.onnx.data', 'model.contract.json', 'norm_stats.json']) {
+        const srcHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(simDir, file))).digest('hex');
+        const dstHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(WWW, file))).digest('hex');
+        assert.equal(dstHash, srcHash, `Synced ${file} checksum must match canonical simulator/ artifact`);
+    }
     const contract = JSON.parse(fs.readFileSync(path.join(WWW, 'model.contract.json'), 'utf8'));
     const norm = JSON.parse(fs.readFileSync(path.join(WWW, 'norm_stats.json'), 'utf8'));
     assert.equal(contract.window_size, 200);

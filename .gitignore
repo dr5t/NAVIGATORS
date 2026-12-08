@@ -37,7 +37,10 @@ android-app/android/capacitor-cordova-android-plugins/build/
 runs/
 checkpoints/
 checkpoints_candidate/
-simulator/model.onnx
+android-app/www/model.onnx
+android-app/www/model.onnx.data
+android-app/www/model.contract.json
+android-app/www/norm_stats.json
 data/phone_recordings/
 data/IO-VNBD/
 Important Documents/
