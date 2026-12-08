@@ -93,15 +93,54 @@
         <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-icon" width="34" height="34">
         <span class="brand-name">X MAPS</span>
       </a>
-      <button type="button" id="navDownloadBtn" class="nav-cta-btn" data-open-prereg data-platform="both">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 4v12"/>
-          <path d="m7 11 5 5 5-5"/>
-          <path d="M5 20h14"/>
-        </svg>
-        <span>Download App</span>
-      </button>
+      <nav class="site-nav-links" aria-label="Primary navigation">
+        <a href="#features" class="nav-link-btn" data-liquid-btn data-liquid-variant="nav">Features</a>
+        <a href="#how-it-works" class="nav-link-btn" data-liquid-btn data-liquid-variant="nav">How It Works</a>
+        <a href="#the-map" class="nav-link-btn" data-liquid-btn data-liquid-variant="nav">The Map</a>
+        <a href="#technology" class="nav-link-btn" data-liquid-btn data-liquid-variant="nav">Technology</a>
+        <a href="#research" class="nav-link-btn" data-liquid-btn data-liquid-variant="nav">About</a>
+      </nav>
+      <div class="site-nav-actions">
+        <button type="button" id="navDownloadBtn" class="nav-cta-btn creepy-btn" data-open-prereg data-platform="both">
+          <span class="creepy-back" aria-hidden="true">
+            <span class="creepy-eyes">
+              <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+              <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+            </span>
+          </span>
+          <span class="creepy-cover">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 4v12"/>
+              <path d="m7 11 5 5 5-5"/>
+              <path d="M5 20h14"/>
+            </svg>
+            <span>Download App</span>
+          </span>
+          <span class="creepy-sizer" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v12"/>
+              <path d="m7 11 5 5 5-5"/>
+              <path d="M5 20h14"/>
+            </svg>
+            <span>Download App</span>
+          </span>
+        </button>
+        <button type="button" id="mobileMenuBtn" class="nav-menu-btn" data-liquid-btn data-liquid-variant="nav" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobileNavDrawer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <line x1="4" y1="17" x2="20" y2="17"/>
+          </svg>
+        </button>
+      </div>
     </div>
+    <nav id="mobileNavDrawer" class="mobile-nav-drawer" aria-label="Mobile navigation" aria-hidden="true">
+      <a href="#features" class="mobile-nav-link" data-liquid-btn data-liquid-variant="nav">Features</a>
+      <a href="#how-it-works" class="mobile-nav-link" data-liquid-btn data-liquid-variant="nav">How It Works</a>
+      <a href="#the-map" class="mobile-nav-link" data-liquid-btn data-liquid-variant="nav">The Map</a>
+      <a href="#technology" class="mobile-nav-link" data-liquid-btn data-liquid-variant="nav">Technology</a>
+      <a href="#research" class="mobile-nav-link" data-liquid-btn data-liquid-variant="nav">About</a>
+    </nav>
   </header>
 
   <main id="top">
@@ -263,7 +302,7 @@
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
+          <div id="the-map" class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">The Map.</span></span></h2>
               <p class="sub-copy">Built on OpenStreetMap road geometry so estimated movement stays aligned with real highways, intersections, and winding hill corridors.</p>
@@ -316,7 +355,7 @@
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
+          <div id="the-map" class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Go beyond the familiar.</span></span></h2>
               <p class="sub-copy">Whether crossing stacked urban highway flyovers or winding through remote mountain valleys, your navigation keeps pace with the road.</p>
@@ -425,17 +464,45 @@
             <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Your next journey starts here.</span></span></h2>
             <p class="sub-copy">We're working on it. Be among the first to experience X MAPS when it launches.</p>
             <div class="download-btn-row">
-              <button type="button" id="downloadAndroidBtn" class="btn-action btn-action--primary" data-open-prereg data-platform="android">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M17.5 14.4c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m-11 0c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m11.4-5.4 1.9-3.3c.1-.2 0-.5-.2-.6-.2-.1-.5 0-.6.2l-1.9 3.4C15.6 8 13.9 7.6 12 7.6s-3.6.4-5.1 1.1L5 5.3c-.1-.2-.4-.3-.6-.2-.2.1-.3.4-.2.6L6.1 9C3.4 10.5 1.6 13.1 1.4 16.2h21.2c-.2-3.1-2-5.7-4.7-7.2Z"/>
-                </svg>
-                <span>Download for Android</span>
+              <button type="button" id="downloadAndroidBtn" class="btn-action btn-action--primary creepy-btn" data-open-prereg data-platform="android">
+                <span class="creepy-back" aria-hidden="true">
+                  <span class="creepy-eyes">
+                    <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+                    <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+                  </span>
+                </span>
+                <span class="creepy-cover">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M17.5 14.4c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m-11 0c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m11.4-5.4 1.9-3.3c.1-.2 0-.5-.2-.6-.2-.1-.5 0-.6.2l-1.9 3.4C15.6 8 13.9 7.6 12 7.6s-3.6.4-5.1 1.1L5 5.3c-.1-.2-.4-.3-.6-.2-.2.1-.3.4-.2.6L6.1 9C3.4 10.5 1.6 13.1 1.4 16.2h21.2c-.2-3.1-2-5.7-4.7-7.2Z"/>
+                  </svg>
+                  <span>Download for Android</span>
+                </span>
+                <span class="creepy-sizer" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M17.5 14.4c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m-11 0c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m11.4-5.4 1.9-3.3c.1-.2 0-.5-.2-.6-.2-.1-.5 0-.6.2l-1.9 3.4C15.6 8 13.9 7.6 12 7.6s-3.6.4-5.1 1.1L5 5.3c-.1-.2-.4-.3-.6-.2-.2.1-.3.4-.2.6L6.1 9C3.4 10.5 1.6 13.1 1.4 16.2h21.2c-.2-3.1-2-5.7-4.7-7.2Z"/>
+                  </svg>
+                  <span>Download for Android</span>
+                </span>
               </button>
-              <button type="button" id="downloadIosBtn" class="btn-action btn-action--secondary" data-open-prereg data-platform="ios">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.5-.9-2.5-3.6M14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z"/>
-                </svg>
-                <span>Download for iOS</span>
+              <button type="button" id="downloadIosBtn" class="btn-action btn-action--secondary creepy-btn" data-open-prereg data-platform="ios">
+                <span class="creepy-back" aria-hidden="true">
+                  <span class="creepy-eyes">
+                    <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+                    <span class="creepy-eye"><span class="creepy-pupil"></span></span>
+                  </span>
+                </span>
+                <span class="creepy-cover">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.5-.9-2.5-3.6M14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z"/>
+                  </svg>
+                  <span>Download for iOS</span>
+                </span>
+                <span class="creepy-sizer" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.5-.9-2.5-3.6M14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z"/>
+                  </svg>
+                  <span>Download for iOS</span>
+                </span>
               </button>
             </div>
           </div>
@@ -477,7 +544,7 @@
 
   <div id="preregModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="preregModalTitle" aria-hidden="true">
     <div class="modal-sheet">
-      <button type="button" id="preregCloseBtn" class="modal-close-btn" aria-label="Close pre-registration modal">
+      <button type="button" id="preregCloseBtn" class="modal-close-btn" data-liquid-btn data-liquid-variant="subtle" aria-label="Close pre-registration modal">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18"/>
           <line x1="6" y1="6" x2="18" y2="18"/>
@@ -493,9 +560,9 @@
         <p class="modal-desc">We're working on it! Be among the first to know when X MAPS is ready for your next adventure.</p>
 
         <div class="platform-selector" role="radiogroup" aria-label="Preferred platform">
-          <button type="button" class="platform-option" role="radio" aria-checked="false" data-platform-choice="android">Android</button>
-          <button type="button" class="platform-option" role="radio" aria-checked="false" data-platform-choice="ios">iOS</button>
-          <button type="button" class="platform-option is-selected" role="radio" aria-checked="true" data-platform-choice="both">Both</button>
+          <button type="button" class="platform-option" data-liquid-btn data-liquid-variant="segment" role="radio" aria-checked="false" data-platform-choice="android">Android</button>
+          <button type="button" class="platform-option" data-liquid-btn data-liquid-variant="segment" role="radio" aria-checked="false" data-platform-choice="ios">iOS</button>
+          <button type="button" class="platform-option is-selected" data-liquid-btn data-liquid-variant="segment" role="radio" aria-checked="true" data-platform-choice="both">Both</button>
         </div>
 
         <form id="preregForm" class="modal-form" novalidate>
@@ -504,7 +571,7 @@
             <input type="text" id="preregWebsiteTrap" name="website" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true">
           </div>
           <div id="preregFeedback" class="modal-feedback" role="alert"></div>
-          <button type="submit" id="preregSubmitBtn" class="btn-action btn-action--primary modal-submit-btn"><span class="modal-submit-text">Count me in</span></button>
+          <button type="submit" id="preregSubmitBtn" class="btn-action btn-action--primary modal-submit-btn" data-liquid-btn data-liquid-variant="primary">Count me in</button>
           <p class="modal-privacy-note">
             No spam. Just launch updates and exciting news.
             <a href="./privacy.html" class="text-link">Privacy Policy</a>
@@ -522,7 +589,7 @@
         <p class="modal-desc">Thanks for joining the X MAPS journey. We'll let you know when it's time to explore.</p>
         <p id="preregDeliveryNote" class="success-delivery-note"></p>
         <div style="margin-top: 22px;">
-          <button type="button" id="preregDoneBtn" class="btn-action btn-action--primary modal-submit-btn">Back to exploring</button>
+          <button type="button" id="preregDoneBtn" class="btn-action btn-action--primary modal-submit-btn" data-liquid-btn data-liquid-variant="primary">Back to exploring</button>
         </div>
       </div>
     </div>

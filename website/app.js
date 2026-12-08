@@ -86,26 +86,94 @@
 
   let modalOpen = false;
 
-  if (!reducedMotion && !isTouchDevice) {
-    const parallaxNodes = Array.from(document.querySelectorAll('[data-parallax]')).map((el) => ({
-      el,
-      speed: parseFloat(el.getAttribute('data-parallax-speed') || '0.05'),
-      rot: parseFloat(el.getAttribute('data-parallax-rot') || '0')
-    }));
-    const photoParallaxNodes = Array.from(document.querySelectorAll('[data-photo-parallax]')).map((el) => ({
-      el,
-      host: el.closest('svg') || el,
-      range: parseFloat(el.getAttribute('data-photo-parallax') || '10')
+  if (!reducedMotion) {
+    const panelCards = [];
+    document.querySelectorAll('.two-panel-row').forEach((row) => {
+      const panels = row.querySelectorAll('.pastel-panel');
+      if (panels[0]) panelCards.push({ el: panels[0], dir: -1 });
+      if (panels[1]) panelCards.push({ el: panels[1], dir: 1 });
+    });
+
+    const stackGroups = Array.from(document.querySelectorAll('.stacked-cards')).map((host) => ({
+      host,
+      left: host.querySelector('.stack-card--left'),
+      right: host.querySelector('.stack-card--right'),
+      center: host.querySelector('.stack-card--center')
     }));
 
-    let parallaxScheduled = false;
+    const mosaicGroups = Array.from(document.querySelectorAll('.journal-mosaic')).map((host) => ({
+      host,
+      leftCards: Array.from(host.querySelectorAll('.mosaic-col:first-child .mosaic-card')),
+      rightCards: Array.from(host.querySelectorAll('.mosaic-col--offset .mosaic-card'))
+    }));
 
-    function updateParallax() {
-      parallaxScheduled = false;
+    const tileGroups = Array.from(document.querySelectorAll('.tiles-grid-preview')).map((host) => ({
+      host,
+      oddTiles: Array.from(host.querySelectorAll('.mini-tile:nth-child(odd)')),
+      evenTiles: Array.from(host.querySelectorAll('.mini-tile:nth-child(even)'))
+    }));
+
+    const parallaxNodes = !isTouchDevice
+      ? Array.from(document.querySelectorAll('[data-parallax]')).map((el) => ({
+          el,
+          speed: parseFloat(el.getAttribute('data-parallax-speed') || '0.05'),
+          rot: parseFloat(el.getAttribute('data-parallax-rot') || '0')
+        }))
+      : [];
+
+    const photoParallaxNodes = !isTouchDevice
+      ? Array.from(document.querySelectorAll('[data-photo-parallax]')).map((el) => ({
+          el,
+          host: el.closest('svg') || el,
+          range: parseFloat(el.getAttribute('data-photo-parallax') || '10')
+        }))
+      : [];
+
+    let scrollRafScheduled = false;
+
+    function progressForTop(top, startY, endY) {
+      const raw = (startY - top) / (startY - endY);
+      const clamped = Math.max(0, Math.min(1, raw));
+      return 1 - Math.pow(1 - clamped, 3);
+    }
+
+    function applyCardStyle(el, x, y, rot, scale, op) {
+      if (!el) return;
+      el.style.setProperty('--card-x', `${x.toFixed(1)}px`);
+      el.style.setProperty('--card-y', `${y.toFixed(1)}px`);
+      el.style.setProperty('--card-rot', `${rot.toFixed(2)}deg`);
+      el.style.setProperty('--card-scale', scale.toFixed(3));
+      el.style.setProperty('--card-op', op.toFixed(3));
+    }
+
+    function updateScrollEffects() {
+      scrollRafScheduled = false;
       if (document.hidden || modalOpen) return;
 
       const vh = window.innerHeight || 900;
+      const vw = window.innerWidth || 1440;
       const halfVh = vh * 0.5;
+      const compact = vw <= 640;
+
+      const panelMeasures = panelCards.map((item) => ({
+        item,
+        top: item.el.getBoundingClientRect().top
+      }));
+
+      const stackMeasures = stackGroups.map((group) => ({
+        group,
+        top: group.host.getBoundingClientRect().top
+      }));
+
+      const mosaicMeasures = mosaicGroups.map((group) => ({
+        group,
+        top: group.host.getBoundingClientRect().top
+      }));
+
+      const tileMeasures = tileGroups.map((group) => ({
+        group,
+        top: group.host.getBoundingClientRect().top
+      }));
 
       const elemMeasures = parallaxNodes.map((item) => {
         const rect = item.el.getBoundingClientRect();
@@ -127,6 +195,54 @@
         };
       });
 
+      const panelAmpX = compact ? 38 : 86;
+      const panelRot = compact ? 1.5 : 2.6;
+      panelMeasures.forEach(({ item, top }) => {
+        const ease = progressForTop(top, vh * 1.02, vh * 0.56);
+        const rem = 1 - ease;
+        applyCardStyle(
+          item.el,
+          item.dir * panelAmpX * rem,
+          18 * rem,
+          item.dir * panelRot * rem,
+          1 - 0.035 * rem,
+          0.18 + 0.82 * ease
+        );
+      });
+
+      const stackAmpX = compact ? 30 : 52;
+      stackMeasures.forEach(({ group, top }) => {
+        const ease = progressForTop(top, vh * 0.98, vh * 0.52);
+        const rem = 1 - ease;
+        applyCardStyle(group.left, -stackAmpX * rem, 16 * rem, -3.5 * rem, 1, 0.92 * (0.2 + 0.8 * ease));
+        applyCardStyle(group.right, stackAmpX * rem, 16 * rem, 3.5 * rem, 1, 0.92 * (0.2 + 0.8 * ease));
+        applyCardStyle(group.center, 0, 24 * rem, 0, 1 - 0.05 * rem, 0.25 + 0.75 * ease);
+      });
+
+      const mosaicAmpX = compact ? 24 : 44;
+      mosaicMeasures.forEach(({ group, top }) => {
+        const ease = progressForTop(top, vh * 0.98, vh * 0.54);
+        const rem = 1 - ease;
+        group.leftCards.forEach((card) => {
+          applyCardStyle(card, -mosaicAmpX * rem, 14 * rem, -1.8 * rem, 1 - 0.025 * rem, 0.2 + 0.8 * ease);
+        });
+        group.rightCards.forEach((card) => {
+          applyCardStyle(card, mosaicAmpX * rem, 14 * rem, 1.8 * rem, 1 - 0.025 * rem, 0.2 + 0.8 * ease);
+        });
+      });
+
+      const tileAmpX = compact ? 18 : 28;
+      tileMeasures.forEach(({ group, top }) => {
+        const ease = progressForTop(top, vh * 0.98, vh * 0.54);
+        const rem = 1 - ease;
+        group.oddTiles.forEach((tile) => {
+          applyCardStyle(tile, -tileAmpX * rem, 10 * rem, 0, 1 - 0.025 * rem, 0.25 + 0.75 * ease);
+        });
+        group.evenTiles.forEach((tile) => {
+          applyCardStyle(tile, tileAmpX * rem, 10 * rem, 0, 1 - 0.025 * rem, 0.25 + 0.75 * ease);
+        });
+      });
+
       elemMeasures.forEach(({ item, visible, offset }) => {
         if (!visible) return;
         const shift = Math.max(-22, Math.min(22, -offset * item.speed));
@@ -143,15 +259,15 @@
       });
     }
 
-    function scheduleParallax() {
-      if (parallaxScheduled) return;
-      parallaxScheduled = true;
-      window.requestAnimationFrame(updateParallax);
+    function scheduleScrollEffects() {
+      if (scrollRafScheduled) return;
+      scrollRafScheduled = true;
+      window.requestAnimationFrame(updateScrollEffects);
     }
 
-    window.addEventListener('scroll', scheduleParallax, { passive: true });
-    window.addEventListener('resize', scheduleParallax, { passive: true });
-    scheduleParallax();
+    window.addEventListener('scroll', scheduleScrollEffects, { passive: true });
+    window.addEventListener('resize', scheduleScrollEffects, { passive: true });
+    updateScrollEffects();
   }
 
   const trailLayer = document.getElementById('cursorTrailLayer');
@@ -366,6 +482,546 @@
     window.__clearXmapsTrail = clearTrail;
   }
 
+  const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+  const mobileNavDrawer = document.getElementById('mobileNavDrawer');
+
+  function setMobileMenu(open) {
+    if (!mobileMenuBtn || !mobileNavDrawer) return;
+    mobileNavDrawer.classList.toggle('is-open', open);
+    mobileNavDrawer.setAttribute('aria-hidden', String(!open));
+    mobileMenuBtn.setAttribute('aria-expanded', String(open));
+  }
+
+  if (mobileMenuBtn && mobileNavDrawer) {
+    mobileMenuBtn.addEventListener('click', () => {
+      const currentlyOpen = mobileNavDrawer.classList.contains('is-open');
+      setMobileMenu(!currentlyOpen);
+    });
+    mobileNavDrawer.querySelectorAll('a[href]').forEach((link) => {
+      link.addEventListener('click', () => setMobileMenu(false));
+    });
+    window.addEventListener(
+      'resize',
+      () => {
+        if (window.innerWidth > 960 && mobileNavDrawer.classList.contains('is-open')) {
+          setMobileMenu(false);
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const BASE_FREQ_X = 0.035;
+  const BASE_FREQ_Y = 0.08;
+  const liquidButtonsState = [];
+
+  function clampVal(v, min, max) {
+    return Math.min(max, Math.max(min, v));
+  }
+
+  function cloneInvertedContent(source, dest) {
+    const fragment = document.createDocumentFragment();
+    source.childNodes.forEach((node) => {
+      const clone = node.cloneNode(true);
+      if (clone instanceof Element) {
+        clone.removeAttribute('id');
+        clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+      }
+      fragment.append(clone);
+    });
+    fragment.normalize();
+    fragment.querySelectorAll('svg title, svg desc').forEach((el) => el.remove());
+
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+    for (let i = 0; i < textNodes.length; i += 1) {
+      const text = textNodes[i];
+      if (!text.data.trim() || text.parentNode instanceof SVGElement) continue;
+      const label = document.createElement('span');
+      label.setAttribute('data-liquid-text', text.data);
+      text.replaceWith(label);
+    }
+    dest.replaceChildren(fragment);
+  }
+
+  function createSvgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs).forEach((k) => el.setAttribute(k, String(attrs[k])));
+    return el;
+  }
+
+  function initLiquidButton(btn, idx) {
+    btn.classList.add('liquid-btn');
+    const instanceId = `liquid-ink-btn-${idx}`;
+    const filterId = `${instanceId}-filter`;
+    const clipPathId = `${instanceId}-clip`;
+
+    const contentSpan = document.createElement('span');
+    contentSpan.className = 'liquid-content';
+    contentSpan.setAttribute('data-liquid-content', '');
+    while (btn.firstChild) {
+      contentSpan.appendChild(btn.firstChild);
+    }
+
+    const svg = createSvgEl('svg', {
+      class: 'liquid-svg',
+      'aria-hidden': 'true',
+      focusable: 'false'
+    });
+    const defs = createSvgEl('defs', {});
+    const filter = createSvgEl('filter', {
+      id: filterId,
+      x: '-35%',
+      y: '-45%',
+      width: '170%',
+      height: '190%',
+      colorInterpolationFilters: 'sRGB'
+    });
+    const turbulence = createSvgEl('feTurbulence', {
+      type: 'fractalNoise',
+      baseFrequency: `${BASE_FREQ_X} ${BASE_FREQ_Y}`,
+      numOctaves: '2',
+      seed: '8',
+      result: 'liquid-noise'
+    });
+    const displacement = createSvgEl('feDisplacementMap', {
+      in: 'SourceGraphic',
+      in2: 'liquid-noise',
+      scale: '5',
+      xChannelSelector: 'R',
+      yChannelSelector: 'G'
+    });
+    filter.appendChild(turbulence);
+    filter.appendChild(displacement);
+
+    const clipPath = createSvgEl('clipPath', {
+      id: clipPathId,
+      clipPathUnits: 'userSpaceOnUse'
+    });
+    const clipEllipse = createSvgEl('ellipse', { cx: '0', cy: '0', rx: '0', ry: '0' });
+    clipPath.appendChild(clipEllipse);
+    defs.appendChild(filter);
+    defs.appendChild(clipPath);
+
+    const blob = createSvgEl('ellipse', {
+      class: 'liquid-blob',
+      filter: `url(#${filterId})`,
+      cx: '0',
+      cy: '0',
+      rx: '0',
+      ry: '0'
+    });
+    const ripple = createSvgEl('circle', {
+      class: 'liquid-ripple',
+      filter: `url(#${filterId})`,
+      cx: '0',
+      cy: '0',
+      r: '0'
+    });
+    ripple.style.strokeWidth = '2.4px';
+
+    svg.appendChild(defs);
+    svg.appendChild(blob);
+    svg.appendChild(ripple);
+
+    const invertedSpan = document.createElement('span');
+    invertedSpan.className = 'liquid-inverted';
+    invertedSpan.setAttribute('data-liquid-inverted', '');
+    invertedSpan.setAttribute('aria-hidden', 'true');
+    invertedSpan.style.clipPath = `url(#${clipPathId})`;
+    invertedSpan.style.webkitClipPath = `url(#${clipPathId})`;
+
+    btn.appendChild(svg);
+    btn.appendChild(contentSpan);
+    btn.appendChild(invertedSpan);
+
+    cloneInvertedContent(contentSpan, invertedSpan);
+    const observer = new MutationObserver(() => {
+      cloneInvertedContent(contentSpan, invertedSpan);
+    });
+    observer.observe(contentSpan, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true
+    });
+
+    const state = {
+      btn,
+      x: 0,
+      y: 0,
+      radius: 0,
+      radiusVelocity: 0,
+      pointerActive: false,
+      focusActive: false,
+      targetSpeed: 0,
+      speed: 0,
+      targetAngle: 0,
+      angle: 0,
+      stretch: 1,
+      frame: 0,
+      lastFrame: 0,
+      lastPointerTime: 0,
+      lastPointerX: 0,
+      lastPointerY: 0,
+      time: 0,
+      unstableJitterX: 0,
+      unstableJitterY: 0,
+      randomSeed: 8,
+      ringProgress: 0,
+      ringPhase: 0,
+      ringX: 0,
+      ringY: 0,
+      ringEscapeAngle: 0,
+      ringPeakScale: 0.58,
+      ringDipRatio: 0.86,
+      ringSpeedMult: 1.0
+    };
+    liquidButtonsState.push(state);
+
+    function getDimensions() {
+      const rect = svg.getBoundingClientRect();
+      return { width: btn.clientWidth, height: btn.clientHeight, rect };
+    }
+
+    function toLocalPoint(clientX, clientY) {
+      const dims = getDimensions();
+      if (!dims.rect || dims.width <= 0 || dims.height <= 0 || dims.rect.width <= 0 || dims.rect.height <= 0) {
+        return null;
+      }
+      return {
+        x: clampVal(((clientX - dims.rect.left) * dims.width) / dims.rect.width, 0, dims.width),
+        y: clampVal(((clientY - dims.rect.top) * dims.height) / dims.rect.height, 0, dims.height),
+        width: dims.width,
+        height: dims.height
+      };
+    }
+
+    function setEllipseAttrs(el, rx, ry, angle) {
+      const rxPos = Math.max(0, rx);
+      const ryPos = Math.max(0, ry);
+      const renderX = state.x + state.unstableJitterX;
+      const renderY = state.y + state.unstableJitterY;
+      el.setAttribute('cx', String(renderX));
+      el.setAttribute('cy', String(renderY));
+      el.setAttribute('rx', String(rxPos));
+      el.setAttribute('ry', String(ryPos));
+      el.setAttribute('transform', `rotate(${angle} ${renderX} ${renderY})`);
+    }
+
+    function renderShape() {
+      const dims = getDimensions();
+      if (dims.width <= 0 || dims.height <= 0) return;
+      const axisScale = Math.sqrt(state.stretch);
+      const rx = state.radius * axisScale;
+      const ry = state.radius / axisScale;
+
+      setEllipseAttrs(blob, rx, ry, state.angle);
+      setEllipseAttrs(clipEllipse, rx, ry, state.angle);
+
+      if (!reducedMotion) {
+        const breathing = 1 + Math.sin(state.time * 2.5) * 0.12;
+        turbulence.setAttribute(
+          'baseFrequency',
+          `${(BASE_FREQ_X * breathing).toFixed(4)} ${(BASE_FREQ_Y * (2 - breathing)).toFixed(4)}`
+        );
+      }
+
+      const shimmer = Math.sin(state.time * 4) * 1.5;
+      const ringTurb = state.ringPhase > 0 ? (1 - state.ringProgress) * 18 : 0;
+      const dispScale = reducedMotion ? 0 : 4.5 + state.speed * 18 + shimmer + ringTurb;
+      displacement.setAttribute('scale', dispScale.toFixed(2));
+
+      if (state.ringPhase > 0) {
+        const baseDim = Math.min(dims.width, dims.height);
+        const peakRadius = baseDim * state.ringPeakScale;
+        const recoilDipRadius = peakRadius * state.ringDipRatio;
+        let currentRadius = 0;
+        let currentOpacity = 0;
+        let currentStroke = 2.4;
+
+        if (state.ringPhase === 1) {
+          const easeOut = 1 - Math.pow(1 - state.ringProgress, 3);
+          currentRadius = easeOut * peakRadius;
+          currentOpacity = 0.95 - state.ringProgress * 0.12;
+          currentStroke = 2.6 - state.ringProgress * 0.3;
+        } else if (state.ringPhase === 2) {
+          const recoil = Math.sin(state.ringProgress * Math.PI);
+          currentRadius = peakRadius - recoil * (peakRadius - recoilDipRadius);
+          currentOpacity = 0.88;
+          currentStroke = 2.3;
+        } else if (state.ringPhase === 3) {
+          const p = state.ringProgress;
+          currentRadius = recoilDipRadius + p * Math.max(dims.width, dims.height) * 0.85;
+          currentOpacity = Math.max(0, 0.88 * (1 - p));
+          currentStroke = Math.max(1, 2.3 * (1 - p * 0.6));
+        }
+
+        ripple.setAttribute('cx', String(state.ringX + state.unstableJitterX * 0.5));
+        ripple.setAttribute('cy', String(state.ringY + state.unstableJitterY * 0.5));
+        ripple.setAttribute('r', String(Math.max(0, currentRadius)));
+        ripple.setAttribute('opacity', String(Math.max(0, currentOpacity)));
+        ripple.style.strokeWidth = `${currentStroke.toFixed(2)}px`;
+        ripple.style.display = 'block';
+      } else {
+        ripple.style.display = 'none';
+      }
+    }
+
+    function maxCornerDistance(width, height, x, y) {
+      return Math.max(
+        Math.hypot(x, y),
+        Math.hypot(width - x, y),
+        Math.hypot(x, height - y),
+        Math.hypot(width - x, height - y)
+      );
+    }
+
+    function tick(now) {
+      state.frame = 0;
+      const dt =
+        state.lastFrame === 0
+          ? 1 / 60
+          : clampVal((now - state.lastFrame) / 1000, 1 / 240, 1 / 30);
+      state.lastFrame = now;
+      state.time += dt;
+
+      const dims = getDimensions();
+      if (dims.width <= 0 || dims.height <= 0) return;
+
+      if (reducedMotion) {
+        state.unstableJitterX = 0;
+        state.unstableJitterY = 0;
+        state.ringPhase = 0;
+        state.ringProgress = 0;
+      } else {
+        const t = state.time;
+        state.unstableJitterX =
+          Math.sin(t * 3.7) * 2.2 + Math.sin(t * 7.1 + 1.2) * 1.4 + Math.cos(t * 11.3) * 0.8;
+        state.unstableJitterY =
+          Math.cos(t * 3.1) * 1.8 + Math.sin(t * 6.3 + 2.4) * 1.2 + Math.sin(t * 13.1) * 0.6;
+      }
+
+      const speedLerp = 1 - Math.exp(-dt / 0.105);
+      state.speed += (state.targetSpeed - state.speed) * speedLerp;
+      state.targetSpeed = 0;
+
+      const breathingStretch = reducedMotion ? 0 : Math.sin(state.time * 2.8) * 0.04;
+      const desiredStretch = 1 + state.speed * 0.55 + (state.pointerActive ? breathingStretch : 0);
+      state.stretch += (desiredStretch - state.stretch) * (1 - Math.exp(-dt / 0.08));
+
+      const angleDelta = ((state.targetAngle - state.angle + 540) % 360) - 180;
+      state.angle += angleDelta * (1 - Math.exp(-dt / 0.075));
+
+      if (!reducedMotion) {
+        if (state.ringPhase === 1) {
+          state.ringProgress += dt * 3.8 * state.ringSpeedMult;
+          if (state.ringProgress >= 1) {
+            state.ringPhase = 2;
+            state.ringProgress = 0;
+          }
+        } else if (state.ringPhase === 2) {
+          state.ringProgress += dt * 7.8 * state.ringSpeedMult;
+          if (state.ringProgress >= 1) {
+            state.ringPhase = 3;
+            state.ringProgress = 0;
+          }
+        } else if (state.ringPhase === 3) {
+          state.ringProgress += dt * 3.5 * state.ringSpeedMult;
+          const glideSpeed = Math.max(dims.width, dims.height) * 1.55 * dt * state.ringSpeedMult;
+          state.ringX += Math.cos(state.ringEscapeAngle) * glideSpeed;
+          state.ringY += Math.sin(state.ringEscapeAngle) * glideSpeed;
+          if (state.ringProgress >= 1) {
+            state.ringPhase = 0;
+            state.ringProgress = 0;
+          }
+        }
+      }
+
+      const active = (state.pointerActive || state.focusActive) && !btn.disabled;
+      const targetRadius = active
+        ? maxCornerDistance(dims.width, dims.height, state.x, state.y) * Math.sqrt(state.stretch) * 1.14
+        : 0;
+
+      if (reducedMotion) {
+        state.radius = targetRadius;
+        state.radiusVelocity = 0;
+      } else {
+        const spring = 150;
+        const damping = 24;
+        const acceleration = (targetRadius - state.radius) * spring - state.radiusVelocity * damping;
+        state.radiusVelocity += acceleration * dt;
+        state.radius += state.radiusVelocity * dt;
+      }
+
+      if (state.radius < 0) {
+        state.radius = 0;
+        state.radiusVelocity = 0;
+      }
+
+      renderShape();
+
+      if (active || state.ringPhase > 0 || Math.abs(state.radius) > 0.1) {
+        state.frame = window.requestAnimationFrame(tick);
+      } else {
+        state.lastFrame = 0;
+        state.radius = 0;
+        state.radiusVelocity = 0;
+        state.stretch = 1;
+        state.speed = 0;
+        state.ringPhase = 0;
+        renderShape();
+      }
+    }
+
+    function scheduleFrame() {
+      if (state.frame === 0) {
+        state.frame = window.requestAnimationFrame(tick);
+      }
+    }
+
+    state.scheduleFrame = scheduleFrame;
+
+    function setOrigin(clientX, clientY) {
+      const point = toLocalPoint(clientX, clientY);
+      if (!point) return;
+      state.x = point.x;
+      state.y = point.y;
+      renderShape();
+    }
+
+    function updateVelocity(e) {
+      const now = performance.now();
+      if (state.lastPointerTime > 0) {
+        const elapsed = Math.max(8, now - state.lastPointerTime);
+        const dx = e.clientX - state.lastPointerX;
+        const dy = e.clientY - state.lastPointerY;
+        const pxPerMs = Math.hypot(dx, dy) / elapsed;
+        state.targetSpeed = clampVal(pxPerMs / 1.65, 0, 1);
+        if (Math.hypot(dx, dy) > 0.5) {
+          state.targetAngle = Math.atan2(dy, dx) * (180 / Math.PI);
+        }
+      }
+      state.lastPointerTime = now;
+      state.lastPointerX = e.clientX;
+      state.lastPointerY = e.clientY;
+    }
+
+    function triggerClickImpulse(clientX, clientY) {
+      const point = toLocalPoint(clientX, clientY);
+      if (!point) return;
+      state.ringX = point.x;
+      state.ringY = point.y;
+      state.ringPhase = 1;
+      state.ringProgress = 0;
+      state.randomSeed = Math.floor(Math.random() * 9999) + 1;
+      turbulence.setAttribute('seed', String(state.randomSeed));
+      state.ringPeakScale = 0.56 + Math.random() * 0.09;
+      state.ringDipRatio = 0.82 + Math.random() * 0.08;
+      state.ringSpeedMult = 0.92 + Math.random() * 0.22;
+
+      const dx = point.x - point.width * 0.5;
+      const dy = point.y - point.height * 0.5;
+      const baseAngle = Math.hypot(dx, dy) > 2 ? Math.atan2(dy, dx) : -Math.PI * 0.5;
+      state.ringEscapeAngle = baseAngle + (Math.random() - 0.5) * 0.85;
+      state.radiusVelocity += 130 + Math.random() * 50;
+      scheduleFrame();
+    }
+
+    btn.addEventListener('pointerenter', (e) => {
+      if (btn.disabled || e.pointerType === 'touch') return;
+      state.pointerActive = true;
+      setOrigin(e.clientX, e.clientY);
+      updateVelocity(e);
+      scheduleFrame();
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (btn.disabled || e.pointerType === 'touch') return;
+      setOrigin(e.clientX, e.clientY);
+      updateVelocity(e);
+      scheduleFrame();
+    });
+
+    btn.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'touch') {
+        setOrigin(e.clientX, e.clientY);
+      }
+      state.pointerActive = false;
+      state.lastPointerTime = 0;
+      btn.classList.remove('is-pressed');
+      scheduleFrame();
+    });
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (btn.disabled) return;
+      state.pointerActive = true;
+      btn.classList.add('is-pressed');
+      setOrigin(e.clientX, e.clientY);
+      triggerClickImpulse(e.clientX, e.clientY);
+    });
+
+    btn.addEventListener('pointerup', (e) => {
+      btn.classList.remove('is-pressed');
+      if (e.pointerType === 'touch') {
+        state.pointerActive = false;
+        scheduleFrame();
+      }
+    });
+
+    btn.addEventListener('pointercancel', () => {
+      state.pointerActive = false;
+      state.lastPointerTime = 0;
+      btn.classList.remove('is-pressed');
+      scheduleFrame();
+    });
+
+    btn.addEventListener('focus', () => {
+      const focusVisible = btn.matches(':focus-visible') && !btn.disabled;
+      state.focusActive = Boolean(focusVisible);
+      if (focusVisible) {
+        const dims = getDimensions();
+        state.x = dims.width * 0.5;
+        state.y = dims.height * 0.5;
+        renderShape();
+        scheduleFrame();
+      }
+    });
+
+    btn.addEventListener('blur', () => {
+      state.focusActive = false;
+      scheduleFrame();
+    });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        const dims = getDimensions();
+        if (state.x === 0 && state.y === 0 && dims.width > 0) {
+          state.x = dims.width * 0.5;
+          state.y = dims.height * 0.5;
+        }
+        renderShape();
+      });
+      ro.observe(btn);
+    }
+  }
+
+  document.querySelectorAll('[data-liquid-btn]').forEach((btn, idx) => {
+    initLiquidButton(btn, idx);
+  });
+
+  window.addEventListener('blur', () => {
+    liquidButtonsState.forEach((state) => {
+      state.pointerActive = false;
+      state.focusActive = false;
+      state.lastPointerTime = 0;
+      state.btn.classList.remove('is-pressed');
+      if (state.scheduleFrame) state.scheduleFrame();
+    });
+  });
+
   const modal = document.getElementById('preregModal');
   const closeBtn = document.getElementById('preregCloseBtn');
   const doneBtn = document.getElementById('preregDoneBtn');
@@ -376,24 +1032,15 @@
   const trapInput = document.getElementById('preregWebsiteTrap');
   const feedbackEl = document.getElementById('preregFeedback');
   const submitBtn = document.getElementById('preregSubmitBtn');
-  const submitLabel = submitBtn ? submitBtn.querySelector('.modal-submit-text') : null;
 
   function setSubmitLabel(text) {
     if (!submitBtn) return;
-    if (reducedMotion || !submitLabel) {
-      if (submitLabel) {
-        submitLabel.textContent = text;
-      } else {
-        submitBtn.textContent = text;
-      }
-      return;
+    const contentEl = submitBtn.querySelector('.liquid-content');
+    if (contentEl) {
+      contentEl.textContent = text;
+    } else {
+      submitBtn.textContent = text;
     }
-    if (submitLabel.textContent === text) return;
-    submitBtn.classList.add('is-morphing');
-    window.setTimeout(() => {
-      submitLabel.textContent = text;
-      submitBtn.classList.remove('is-morphing');
-    }, 110);
   }
   const deliveryNoteEl = document.getElementById('preregDeliveryNote');
   const platformButtons = Array.from(document.querySelectorAll('[data-platform-choice]'));
@@ -455,11 +1102,75 @@
     }, 90);
   }
 
+  const creepyButtons = Array.from(document.querySelectorAll('.creepy-btn'));
+
+  function updateCreepyEyes(btn, clientX, clientY) {
+    const eyesEl = btn.querySelector('.creepy-eyes');
+    if (!eyesEl) return;
+    const eyesRect = eyesEl.getBoundingClientRect();
+    const eyesCenterX = eyesRect.left + eyesRect.width * 0.5;
+    const eyesCenterY = eyesRect.top + eyesRect.height * 0.5;
+    const dx = clientX - eyesCenterX;
+    const dy = clientY - eyesCenterY;
+    const angle = Math.atan2(-dy, dx) + Math.PI * 0.5;
+    const visionRangeX = 180;
+    const visionRangeY = 75;
+    const distance = Math.hypot(dx, dy);
+    const x = (Math.sin(angle) * Math.min(distance, visionRangeX)) / visionRangeX;
+    const y = (Math.cos(angle) * Math.min(distance, visionRangeY)) / visionRangeY;
+    btn.style.setProperty('--px', `${(x * 50).toFixed(2)}%`);
+    btn.style.setProperty('--py', `${(y * 50).toFixed(2)}%`);
+  }
+
+  function resetCreepyButton(btn) {
+    btn.classList.remove('is-peeking');
+    btn.style.setProperty('--px', '0%');
+    btn.style.setProperty('--py', '0%');
+  }
+
+  if (!reducedMotion) {
+    creepyButtons.forEach((btn) => {
+      btn.addEventListener('mousemove', (e) => {
+        btn.classList.add('is-peeking');
+        updateCreepyEyes(btn, e.clientX, e.clientY);
+      });
+      btn.addEventListener(
+        'touchstart',
+        (e) => {
+          btn.classList.add('is-peeking');
+          if (e.touches && e.touches[0]) {
+            updateCreepyEyes(btn, e.touches[0].clientX, e.touches[0].clientY);
+          }
+        },
+        { passive: true }
+      );
+      btn.addEventListener(
+        'touchmove',
+        (e) => {
+          if (e.touches && e.touches[0]) {
+            updateCreepyEyes(btn, e.touches[0].clientX, e.touches[0].clientY);
+          }
+        },
+        { passive: true }
+      );
+      btn.addEventListener('pointerdown', (e) => {
+        btn.classList.add('is-peeking');
+        updateCreepyEyes(btn, e.clientX, e.clientY);
+      });
+      btn.addEventListener('mouseleave', () => resetCreepyButton(btn));
+      btn.addEventListener('focus', () => {
+        if (btn.matches(':focus-visible')) btn.classList.add('is-peeking');
+      });
+      btn.addEventListener('blur', () => resetCreepyButton(btn));
+    });
+  }
+
   function closeModal() {
     if (!modal || !modalOpen) return;
     modalOpen = false;
     modal.classList.remove('is-open');
     modal.setAttribute('aria-hidden', 'true');
+    creepyButtons.forEach(resetCreepyButton);
 
     document.body.style.position = '';
     document.body.style.top = '';
@@ -482,6 +1193,9 @@
   document.querySelectorAll('[data-open-prereg]').forEach((btn) => {
     btn.addEventListener('click', (event) => {
       event.preventDefault();
+      if (!reducedMotion && btn.classList.contains('creepy-btn')) {
+        btn.classList.add('is-peeking');
+      }
       openModal(btn.getAttribute('data-platform') || 'both', btn);
     });
   });
