@@ -46,10 +46,18 @@ import java.io.File;
                 Manifest.permission.ACCESS_COARSE_LOCATION
             },
             alias = "location"
+        ),
+        @Permission(
+            strings = {
+                Manifest.permission.POST_NOTIFICATIONS
+            },
+            alias = "notifications"
         )
     }
 )
 public class XMapsNativePlugin extends Plugin implements SensorEventListener {
+
+    private static final int BG_BATCH_LATENCY_US = 100000;
 
     private SensorManager sensorManager;
     private LocationManager locationManager;
@@ -68,6 +76,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     private boolean hasAccelSample = false;
     private boolean hasGyroSample = false;
     private boolean sensorsActive = false;
+    private volatile boolean navigationSessionActive = false;
 
     private Handler emitterHandler;
     private Runnable imuEmitRunnable;
@@ -155,6 +164,20 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         return ret;
     }
 
+    private boolean hasNotificationPermission() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(
+            getContext(), Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private JSObject buildNotificationPermissionPayload() {
+        boolean required = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        JSObject ret = new JSObject();
+        ret.put("granted", hasNotificationPermission());
+        ret.put("required", required);
+        return ret;
+    }
+
     @PluginMethod
     public void checkLocationPermission(PluginCall call) {
         call.resolve(buildPermissionPayload());
@@ -172,6 +195,26 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     @PermissionCallback
     private void locationPermissionCallback(PluginCall call) {
         call.resolve(buildPermissionPayload());
+    }
+
+    @PluginMethod
+    public void checkNotificationPermission(PluginCall call) {
+        call.resolve(buildNotificationPermissionPayload());
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            getPermissionState("notifications") == PermissionState.GRANTED) {
+            call.resolve(buildNotificationPermissionPayload());
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "notificationPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void notificationPermissionCallback(PluginCall call) {
+        call.resolve(buildNotificationPermissionPayload());
     }
 
     @PluginMethod
@@ -195,6 +238,8 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         ret.put("hasRotationVector", rotSensor != null);
         ret.put("online", isOnlineNow());
         ret.put("permission", buildPermissionPayload());
+        ret.put("notifications", buildNotificationPermissionPayload());
+        ret.put("foregroundServiceRunning", navigationSessionActive && XMapsNavigationService.isRunning());
         ret.put("storage", readStorageStats());
         call.resolve(ret);
     }
@@ -236,27 +281,33 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         call.resolve(readStorageStats());
     }
 
-    @PluginMethod
-    public void startSensors(PluginCall call) {
-        if (sensorsActive) {
-            call.resolve();
-            return;
+    private boolean hasAnyLocationPermission() {
+        Context ctx = getContext();
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void registerImuListeners(int maxBatchUs) {
+        if (sensorManager == null) return;
+        sensorManager.unregisterListener(this);
+        if (accelSensor != null) {
+            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
         }
+        if (gyroSensor != null) {
+            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
+        }
+        if (rotSensor != null) {
+            sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
+        }
+    }
+
+    private void startSensorsInternal() {
+        if (sensorsActive) return;
         sensorsActive = true;
         hasAccelSample = false;
         hasGyroSample = false;
 
-        if (sensorManager != null) {
-            if (accelSensor != null) {
-                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-            if (gyroSensor != null) {
-                sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-            if (rotSensor != null) {
-                sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-        }
+        registerImuListeners(0);
 
         if (imuEmitRunnable == null) {
             imuEmitRunnable = new Runnable() {
@@ -285,8 +336,12 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         }
         emitterHandler.removeCallbacks(imuEmitRunnable);
         emitterHandler.post(imuEmitRunnable);
-
         startLocationUpdates();
+    }
+
+    @PluginMethod
+    public void startSensors(PluginCall call) {
+        startSensorsInternal();
         call.resolve();
     }
 
@@ -312,10 +367,26 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
 
                 @Override
                 public void onProviderEnabled(@NonNull String provider) {
+                    emitProviderState(true);
                 }
 
                 @Override
                 public void onProviderDisabled(@NonNull String provider) {
+                    boolean any = false;
+                    try {
+                        any = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                            || locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+                    } catch (Exception ignored) {
+                    }
+                    if (!any) {
+                        emitProviderState(false);
+                        if (navigationSessionActive && XMapsNavigationService.isRunning()) {
+                            Intent update = new Intent(getContext(), XMapsNavigationService.class);
+                            update.setAction(XMapsNavigationService.ACTION_UPDATE);
+                            update.putExtra(XMapsNavigationService.EXTRA_POS_MODE, "Navigation Interrupted");
+                            getContext().startService(update);
+                        }
+                    }
                 }
             };
         }
@@ -341,6 +412,12 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         });
     }
 
+    private void emitProviderState(boolean enabled) {
+        JSObject data = new JSObject();
+        data.put("enabled", enabled);
+        notifyListeners("providerState", data, true);
+    }
+
     private void emitLocation(Location loc) {
         JSObject data = new JSObject();
         data.put("lat", loc.getLatitude());
@@ -353,6 +430,90 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         data.put("provider", loc.getProvider() != null ? loc.getProvider() : "unknown");
         data.put("timestamp", loc.getTime());
         notifyListeners("gnssFix", data, false);
+    }
+
+    private void fillNotificationExtras(Intent intent, PluginCall call) {
+        if (call.hasOption("maneuver")) intent.putExtra(XMapsNavigationService.EXTRA_MANEUVER, call.getString("maneuver", "Follow route"));
+        if (call.hasOption("maneuverDistance")) intent.putExtra(XMapsNavigationService.EXTRA_MANEUVER_DIST, call.getString("maneuverDistance", "--"));
+        if (call.hasOption("remainingDistance")) intent.putExtra(XMapsNavigationService.EXTRA_REM_DIST, call.getString("remainingDistance", "--"));
+        if (call.hasOption("remainingTime")) intent.putExtra(XMapsNavigationService.EXTRA_REM_TIME, call.getString("remainingTime", "--"));
+        if (call.hasOption("positioningMode")) intent.putExtra(XMapsNavigationService.EXTRA_POS_MODE, call.getString("positioningMode", "GPS Active"));
+        if (call.hasOption("destination")) intent.putExtra(XMapsNavigationService.EXTRA_DEST, call.getString("destination", ""));
+        if (call.hasOption("muted")) intent.putExtra(XMapsNavigationService.EXTRA_MUTED, Boolean.TRUE.equals(call.getBoolean("muted", false)));
+        if (call.hasOption("hideDestination")) intent.putExtra(XMapsNavigationService.EXTRA_HIDE_DEST, Boolean.TRUE.equals(call.getBoolean("hideDestination", false)));
+    }
+
+    @PluginMethod
+    public void startBackgroundNavigation(PluginCall call) {
+        if (!hasAnyLocationPermission()) {
+            call.reject("Location permission required to start foreground navigation service");
+            return;
+        }
+        Context ctx = getContext();
+        navigationSessionActive = true;
+        XMapsNavigationService.setDelegate(new XMapsNavigationService.ActionDelegate() {
+            @Override
+            public void onToggleMute(boolean muted) {
+                XMapsTtsPlugin.setGlobalMuted(muted);
+                JSObject ev = new JSObject();
+                ev.put("action", "toggleMute");
+                ev.put("muted", muted);
+                notifyListeners("navigationCommand", ev, true);
+            }
+
+            @Override
+            public void onEndNavigation() {
+                emitterHandler.post(() -> {
+                    navigationSessionActive = false;
+                    stopInternal();
+                    XMapsTtsPlugin.setGlobalMuted(false);
+                    JSObject ev = new JSObject();
+                    ev.put("action", "end");
+                    notifyListeners("navigationCommand", ev, true);
+                });
+            }
+        });
+
+        startSensorsInternal();
+        Intent svc = new Intent(ctx, XMapsNavigationService.class);
+        svc.setAction(XMapsNavigationService.isRunning() ? XMapsNavigationService.ACTION_UPDATE : XMapsNavigationService.ACTION_START);
+        fillNotificationExtras(svc, call);
+        ContextCompat.startForegroundService(ctx, svc);
+
+        JSObject out = new JSObject();
+        out.put("started", true);
+        out.put("notificationPermitted", hasNotificationPermission());
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void updateNavigationNotification(PluginCall call) {
+        if (!navigationSessionActive || !XMapsNavigationService.isRunning()) {
+            call.resolve();
+            return;
+        }
+        Intent svc = new Intent(getContext(), XMapsNavigationService.class);
+        svc.setAction(XMapsNavigationService.ACTION_UPDATE);
+        fillNotificationExtras(svc, call);
+        getContext().startService(svc);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopBackgroundNavigation(PluginCall call) {
+        stopBackgroundServiceInternal();
+        call.resolve();
+    }
+
+    private void stopBackgroundServiceInternal() {
+        navigationSessionActive = false;
+        XMapsNavigationService.setDelegate(null);
+        Context ctx = getContext();
+        if (XMapsNavigationService.isRunning()) {
+            Intent svc = new Intent(ctx, XMapsNavigationService.class);
+            svc.setAction(XMapsNavigationService.ACTION_STOP);
+            ctx.startService(svc);
+        }
     }
 
     @PluginMethod
@@ -406,6 +567,12 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
 
     @Override
     protected void handleOnPause() {
+        if (navigationSessionActive && XMapsNavigationService.isRunning() && hasAnyLocationPermission()) {
+            if (sensorsActive) {
+                registerImuListeners(BG_BATCH_LATENCY_US);
+            }
+            return;
+        }
         if (sensorsActive && sensorManager != null) {
             sensorManager.unregisterListener(this);
             if (emitterHandler != null && imuEmitRunnable != null) {
@@ -422,12 +589,17 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
 
     @Override
     protected void handleOnResume() {
+        if (navigationSessionActive && !hasAnyLocationPermission()) {
+            stopBackgroundServiceInternal();
+            stopInternal();
+            JSObject ev = new JSObject();
+            ev.put("action", "interrupted");
+            ev.put("reason", "permission_revoked");
+            notifyListeners("navigationCommand", ev, true);
+            return;
+        }
         if (sensorsActive) {
-            if (sensorManager != null) {
-                if (accelSensor != null) sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
-                if (gyroSensor != null) sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
-                if (rotSensor != null) sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
+            registerImuListeners(0);
             if (emitterHandler != null && imuEmitRunnable != null) {
                 emitterHandler.removeCallbacks(imuEmitRunnable);
                 emitterHandler.post(imuEmitRunnable);
@@ -438,6 +610,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
 
     @Override
     protected void handleOnDestroy() {
+        stopBackgroundServiceInternal();
         stopInternal();
         if (connectivityManager != null && networkCallback != null) {
             try {
