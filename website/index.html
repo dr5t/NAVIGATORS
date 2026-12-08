@@ -28,6 +28,7 @@
   <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/InterDisplay-SemiBold.woff2" crossorigin>
   <link rel="preload" as="image" href="./assets/photos/mountain-road.webp">
+  <script>document.documentElement.classList.add('js-anim');</script>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body class="has-preloader is-locked">
@@ -45,6 +46,44 @@
       <div class="preloader-sub">Go anywhere. Anytime.</div>
     </div>
   </div>
+
+  <svg class="svg-defs-hidden" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <clipPath id="trail-shape-triangle" clipPathUnits="objectBoundingBox">
+        <path d="M 0.440 0.090 Q 0.500 -0.010 0.560 0.090 L 0.940 0.780 Q 0.990 0.890 0.870 0.890 L 0.130 0.890 Q 0.010 0.890 0.060 0.780 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-star4" clipPathUnits="objectBoundingBox">
+        <path d="M 0.500 0.030 C 0.545 0.030 0.610 0.335 0.648 0.352 C 0.665 0.390 0.970 0.455 0.970 0.500 C 0.970 0.545 0.665 0.610 0.648 0.648 C 0.610 0.665 0.545 0.970 0.500 0.970 C 0.455 0.970 0.390 0.665 0.352 0.648 C 0.335 0.610 0.030 0.545 0.030 0.500 C 0.030 0.455 0.335 0.390 0.352 0.352 C 0.390 0.335 0.455 0.030 0.500 0.030 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-star5" clipPathUnits="objectBoundingBox">
+        <path d="M 0.472 0.122 Q 0.500 0.060 0.528 0.122 L 0.606 0.291 Q 0.629 0.342 0.685 0.348 L 0.870 0.370 Q 0.937 0.378 0.887 0.424 L 0.750 0.550 Q 0.709 0.588 0.720 0.643 L 0.757 0.825 Q 0.770 0.892 0.711 0.859 L 0.549 0.767 Q 0.500 0.740 0.451 0.767 L 0.289 0.859 Q 0.230 0.892 0.243 0.825 L 0.280 0.643 Q 0.291 0.588 0.250 0.550 L 0.113 0.424 Q 0.063 0.378 0.130 0.370 L 0.315 0.348 Q 0.371 0.342 0.394 0.291 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-diamond" clipPathUnits="objectBoundingBox">
+        <path d="M 0.430 0.060 Q 0.500 0.000 0.570 0.060 L 0.940 0.430 Q 1.000 0.500 0.940 0.570 L 0.570 0.940 Q 0.500 1.000 0.430 0.940 L 0.060 0.570 Q 0.000 0.500 0.060 0.430 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-scallop" clipPathUnits="objectBoundingBox">
+        <path d="M 0.870 0.500 Q 0.990 0.703 0.762 0.762 Q 0.703 0.990 0.500 0.870 Q 0.297 0.990 0.238 0.762 Q 0.010 0.703 0.130 0.500 Q 0.010 0.297 0.238 0.238 Q 0.297 0.010 0.500 0.130 Q 0.703 0.010 0.762 0.238 Q 0.990 0.297 0.870 0.500 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-flower" clipPathUnits="objectBoundingBox">
+        <path d="M 0.359 0.326 C 0.301 0.051 0.699 0.051 0.641 0.326 C 0.885 0.185 1.008 0.564 0.728 0.594 C 0.937 0.783 0.615 1.017 0.500 0.760 C 0.385 1.017 0.063 0.783 0.272 0.594 C -0.008 0.564 0.115 0.185 0.359 0.326 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-blob" clipPathUnits="objectBoundingBox">
+        <path d="M 0.180 0.210 C 0.340 0.040 0.690 0.050 0.850 0.230 C 0.990 0.390 0.950 0.740 0.770 0.870 C 0.580 1.000 0.240 0.970 0.100 0.780 C -0.020 0.620 0.030 0.370 0.180 0.210 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-hexagon" clipPathUnits="objectBoundingBox">
+        <path d="M 0.923 0.419 Q 0.970 0.500 0.923 0.581 L 0.782 0.826 Q 0.735 0.907 0.641 0.907 L 0.359 0.907 Q 0.265 0.907 0.218 0.826 L 0.077 0.581 Q 0.030 0.500 0.077 0.419 L 0.218 0.174 Q 0.265 0.093 0.359 0.093 L 0.641 0.093 Q 0.735 0.093 0.782 0.174 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-butterfly" clipPathUnits="objectBoundingBox">
+        <path d="M 0.210 0.080 C 0.350 0.080 0.460 0.200 0.500 0.330 C 0.540 0.200 0.650 0.080 0.790 0.080 C 0.940 0.080 0.990 0.260 0.940 0.440 C 0.910 0.520 0.850 0.560 0.800 0.580 C 0.860 0.630 0.900 0.740 0.850 0.850 C 0.790 0.970 0.610 0.950 0.530 0.810 C 0.510 0.770 0.500 0.740 0.500 0.710 C 0.500 0.740 0.490 0.770 0.470 0.810 C 0.390 0.950 0.210 0.970 0.150 0.850 C 0.100 0.740 0.140 0.630 0.200 0.580 C 0.150 0.560 0.090 0.520 0.060 0.440 C 0.010 0.260 0.060 0.080 0.210 0.080 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-asymmetric" clipPathUnits="objectBoundingBox">
+        <path d="M 0.140 0.290 C 0.190 0.070 0.540 0.030 0.790 0.140 C 0.970 0.220 0.990 0.550 0.840 0.770 C 0.690 0.980 0.310 0.980 0.130 0.830 C -0.020 0.700 0.090 0.500 0.140 0.290 Z"/>
+      </clipPath>
+      <clipPath id="trail-shape-arrow" clipPathUnits="objectBoundingBox">
+        <path d="M 0.440 0.060 Q 0.500 -0.010 0.560 0.060 L 0.920 0.440 Q 0.980 0.510 0.900 0.560 L 0.720 0.560 L 0.720 0.870 Q 0.720 0.950 0.640 0.950 L 0.360 0.950 Q 0.280 0.950 0.280 0.870 L 0.280 0.560 L 0.100 0.560 Q 0.020 0.510 0.080 0.440 Z"/>
+      </clipPath>
+    </defs>
+  </svg>
 
   <div id="cursorTrailLayer" class="cursor-trail-layer" aria-hidden="true"></div>
 
@@ -73,7 +112,7 @@
           <span class="hero-line-mask hero-line-mask--circle">
             <span class="hero-line-inner hero-line-inner--2">
               <span class="circled-word">
-                Anytime.
+                <span class="hero-word-clip"><span class="hero-word-inner">Anytime.</span></span>
                 <svg class="circled-svg" viewBox="0 0 290 96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                   <path class="circled-path" d="M22 52 C10 26, 72 8, 152 10 C238 12, 282 28, 276 52 C270 76, 204 86, 132 84 C50 82, 8 66, 16 42 C24 22, 92 14, 174 16 C236 18, 268 28, 274 44" stroke="#4242F5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
@@ -84,26 +123,26 @@
         <p class="hero-tagline">You choose the destination. We'll take care of the rest.</p>
       </div>
 
-      <div class="hero-chevron-wrap">
+      <div class="hero-chevron-wrap" data-parallax data-parallax-speed="0.06">
         <svg class="hero-chevron-svg" viewBox="0 0 560 510" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Winding mountain road photograph framed inside a stacked downward-pointing directional silhouette">
           <defs>
             <clipPath id="heroChevronMask">
               <path d="M68 10 H492 C522 10, 534 34, 516 58 L392 222 H494 C526 222, 538 248, 518 274 L318 486 C298 508, 262 508, 242 486 L42 274 C22 248, 34 222, 66 222 H168 L44 58 C26 34, 38 10, 68 10 Z"/>
             </clipPath>
           </defs>
-          <image class="mask-photo-el" href="./assets/photos/mountain-road.webp" x="0" y="0" width="560" height="510" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroChevronMask)"/>
+          <image class="mask-photo-el hero-photo-el" data-photo-parallax="12" href="./assets/photos/mountain-road.webp" x="0" y="0" width="560" height="510" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroChevronMask)"/>
         </svg>
       </div>
     </section>
 
-    <section id="features" class="section-gap" data-fade>
+    <section id="features" class="section-gap" data-reveal="features">
       <div class="container">
         <div class="centered-head">
           <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Every journey deserves a better map.</span></span></h2>
           <p class="sub-copy">Explore further, navigate confidently and stay connected to your journey.</p>
         </div>
 
-        <div class="two-panel-row">
+        <div class="two-panel-row" data-reveal-group>
           <article class="pastel-panel pastel-panel--peach">
             <div class="panel-visual">
               <div class="preview-card-single">
@@ -126,21 +165,21 @@
           <article class="pastel-panel pastel-panel--blue">
             <div class="panel-visual">
               <div class="stacked-cards" aria-hidden="true">
-                <div class="stack-card stack-card--left">
+                <div class="stack-card stack-card--left" data-parallax data-parallax-speed="-0.03">
                   <div class="stack-card-title">Sensors</div>
                   <div class="stack-card-list">
                     <div class="stack-row"><span>Motion</span><span>Active</span></div>
                     <div class="stack-row"><span>Heading</span><span>Aligned</span></div>
                   </div>
                 </div>
-                <div class="stack-card stack-card--right">
+                <div class="stack-card stack-card--right" data-parallax data-parallax-speed="0.04">
                   <div class="stack-card-title">Roads</div>
                   <div class="stack-card-list">
                     <div class="stack-row"><span>Map Pack</span><span>Local</span></div>
                     <div class="stack-row"><span>Corridor</span><span>Matched</span></div>
                   </div>
                 </div>
-                <div class="stack-card stack-card--center">
+                <div class="stack-card stack-card--center" data-parallax data-parallax-speed="0.02">
                   <div class="stack-card-title">Continuity Concept</div>
                   <div class="stack-card-list">
                     <div class="stack-row stack-row--blue"><span>GNSS Status</span><span>Monitored</span></div>
@@ -159,9 +198,9 @@
       </div>
     </section>
 
-    <section class="transition-band" data-fade>
+    <section class="transition-band" data-reveal="transition">
       <div class="transition-stage">
-        <svg class="organic-bg-svg" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <svg class="organic-bg-svg" data-parallax data-parallax-speed="0.07" data-parallax-rot="4" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <defs>
             <clipPath id="starCutoutMask">
               <path d="M180 18 C206 18, 224 46, 240 62 C258 46, 288 46, 304 70 C320 94, 304 126, 314 148 C338 158, 344 188, 326 212 C308 236, 322 264, 302 288 C282 312, 248 302, 228 318 C210 342, 150 342, 132 318 C112 302, 78 312, 58 288 C38 264, 52 236, 34 212 C16 188, 22 158, 46 148 C56 126, 40 94, 56 70 C72 46, 102 46, 120 62 C136 46, 154 18, 180 18 Z"/>
@@ -179,7 +218,7 @@
       </div>
     </section>
 
-    <section id="how-it-works" class="section-gap" data-fade>
+    <section id="how-it-works" class="section-gap" data-reveal="editorial-left-media">
       <div class="container">
         <div class="cream-story-box">
           <div class="cream-visual-wrap">
@@ -189,9 +228,9 @@
                   <path d="M206 24 C218 4, 242 4, 254 24 L446 346 C458 366, 444 390, 420 390 H40 C16 390, 2 366, 14 346 Z"/>
                 </clipPath>
               </defs>
-              <image class="mask-photo-el" href="./assets/photos/tunnel-road.webp" x="0" y="0" width="460" height="390" preserveAspectRatio="xMidYMid slice" clip-path="url(#triangleUpMask)"/>
+              <image class="mask-photo-el" data-photo-parallax="10" href="./assets/photos/tunnel-road.webp" x="0" y="0" width="460" height="390" preserveAspectRatio="xMidYMid slice" clip-path="url(#triangleUpMask)"/>
             </svg>
-            <div class="triangle-badge">Smartphone sensors keep tracking motion inside tunnels</div>
+            <div class="triangle-badge" data-parallax data-parallax-speed="-0.03">Smartphone sensors keep tracking motion inside tunnels</div>
           </div>
           <div class="cream-copy-wrap">
             <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Keep moving when GPS disappears.</span></span></h2>
@@ -204,7 +243,7 @@
     <section class="section-gap">
       <div class="container">
         <div class="mint-story-box">
-          <div class="mint-feature-row" data-fade>
+          <div class="mint-feature-row" data-reveal="editorial-row">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Everything you need for the road ahead.</span></span></h2>
               <p class="sub-copy">From sudden tunnels to dense downtown streets, X MAPS pairs motion intelligence with real map geometry so your route stays clear.</p>
@@ -219,12 +258,12 @@
                 <g opacity="0.22" transform="translate(18, 12)">
                   <path d="M40 24 H132 C142 24, 150 30, 154 40 L204 176 L204 42 C204 30, 214 24, 226 24 H304 C314 24, 322 30, 326 40 L376 176 L376 42 C376 30, 386 24, 398 24 H426 C440 24, 450 38, 444 52 L352 316 C346 330, 336 336, 322 336 H292 C280 336, 272 330, 268 320 L220 186 L220 318 C220 330, 210 336, 198 336 H120 C110 336, 102 330, 98 320 L20 52 C14 38, 24 24, 40 24 Z" fill="#16140E"/>
                 </g>
-                <image class="mask-photo-el" href="./assets/photos/mountain-road.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#wChevronMask)"/>
+                <image class="mask-photo-el" data-photo-parallax="10" href="./assets/photos/mountain-road.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#wChevronMask)"/>
               </svg>
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse" data-fade>
+          <div class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">The Map.</span></span></h2>
               <p class="sub-copy">Built on OpenStreetMap road geometry so estimated movement stays aligned with real highways, intersections, and winding hill corridors.</p>
@@ -236,13 +275,13 @@
                     <path d="M96 34 C128 34, 152 54, 162 72 C176 44, 206 30, 234 36 C256 40, 272 56, 282 72 C294 46, 324 30, 354 36 C398 44, 424 94, 404 148 L364 252 C350 288, 314 306, 282 296 C268 292, 256 282, 248 272 C234 298, 204 312, 174 304 C156 298, 142 284, 134 270 C118 298, 86 312, 56 300 C18 284, 6 238, 22 194 L56 96 C66 58, 78 34, 96 34 Z"/>
                   </clipPath>
                 </defs>
-                <image class="mask-photo-el" href="./assets/photos/osm-map.webp" x="0" y="0" width="460" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#scallopMapMask)"/>
+                <image class="mask-photo-el" data-photo-parallax="10" href="./assets/photos/osm-map.webp" x="0" y="0" width="460" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#scallopMapMask)"/>
               </svg>
               <p class="map-caption-credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" class="text-link">OpenStreetMap</a> contributors</p>
             </div>
           </div>
 
-          <div class="mint-feature-row" data-fade>
+          <div class="mint-feature-row" data-reveal="editorial-mosaic">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Intelligence that travels with you.</span></span></h2>
               <p class="sub-copy">Smartphone accelerometers and gyroscopes work alongside on-device estimation and GNSS reliability checks without depending on continuous cloud processing.</p>
@@ -277,7 +316,7 @@
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse" data-fade>
+          <div class="mint-feature-row mint-feature-row--reverse" data-reveal="editorial-row-reverse">
             <div class="mint-copy-col">
               <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Go beyond the familiar.</span></span></h2>
               <p class="sub-copy">Whether crossing stacked urban highway flyovers or winding through remote mountain valleys, your navigation keeps pace with the road.</p>
@@ -289,7 +328,7 @@
                     <path d="M148 36 L190 96 L230 36 L270 96 L312 36 L432 166 C444 178, 444 196, 432 208 L312 324 L270 264 L230 324 L190 264 L148 324 L28 208 C16 196, 16 178, 28 166 Z"/>
                   </clipPath>
                 </defs>
-                <image class="mask-photo-el" href="./assets/photos/urban-interchange.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#diamondNotchMask)"/>
+                <image class="mask-photo-el" data-photo-parallax="10" href="./assets/photos/urban-interchange.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#diamondNotchMask)"/>
               </svg>
             </div>
           </div>
@@ -297,9 +336,9 @@
       </div>
     </section>
 
-    <section class="transition-band" data-fade>
+    <section class="transition-band" data-reveal="transition">
       <div class="transition-stage">
-        <svg class="organic-bg-svg" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <svg class="organic-bg-svg" data-parallax data-parallax-speed="0.07" data-parallax-rot="-4" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <defs>
             <clipPath id="butterflyMask">
               <path d="M72 34 C118 34, 162 64, 180 102 C198 64, 242 34, 288 34 C324 34, 340 72, 340 180 C340 288, 324 326, 288 326 C242 326, 198 296, 180 258 C162 296, 118 326, 72 326 C36 326, 20 288, 20 180 C20 72, 36 34, 72 34 Z"/>
@@ -317,7 +356,7 @@
       </div>
     </section>
 
-    <section class="section-gap" data-fade>
+    <section class="section-gap" data-reveal="tiles">
       <div class="container">
         <div class="two-panel-row">
           <article class="pastel-panel pastel-panel--cream">
@@ -377,7 +416,7 @@
       </div>
     </section>
 
-    <section id="download" class="section-gap" data-fade>
+    <section id="download" class="section-gap" data-reveal="cta">
       <div class="container">
         <div class="download-cta-box">
           <div class="download-cta-inner">
@@ -404,7 +443,7 @@
       </div>
     </section>
 
-    <footer id="about" class="editorial-footer-section" data-fade>
+    <footer id="about" class="editorial-footer-section" data-reveal="footer">
       <div class="container">
         <div id="technology" class="editorial-columns">
           <div class="editorial-col">
@@ -465,7 +504,7 @@
             <input type="text" id="preregWebsiteTrap" name="website" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true">
           </div>
           <div id="preregFeedback" class="modal-feedback" role="alert"></div>
-          <button type="submit" id="preregSubmitBtn" class="btn-action btn-action--primary modal-submit-btn">Count me in</button>
+          <button type="submit" id="preregSubmitBtn" class="btn-action btn-action--primary modal-submit-btn"><span class="modal-submit-text">Count me in</span></button>
           <p class="modal-privacy-note">
             No spam. Just launch updates and exciting news.
             <a href="./privacy.html" class="text-link">Privacy Policy</a>
