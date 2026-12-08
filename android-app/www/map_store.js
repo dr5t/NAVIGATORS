@@ -16,6 +16,7 @@ class XMapsMapStore {
             : DEFAULT_OFFLINE_QUOTA_BYTES;
         this.db = null;
         this.memoryTileIndex = new Map();
+        this.activeDownloads = new Map();
     }
 
     _readPrefs() {
@@ -457,16 +458,186 @@ class XMapsMapStore {
         return 4800 * 1024;
     }
 
-    async downloadRegion({ id, name, lat, lon, radiusMeters = 1000, onProgress, signal }) {
+    _bboxOverlapRatio(bboxA, bboxB) {
+        if (!Array.isArray(bboxA) || !Array.isArray(bboxB) || bboxA.length !== 4 || bboxB.length !== 4) return 0;
+        const interS = Math.max(bboxA[0], bboxB[0]);
+        const interW = Math.max(bboxA[1], bboxB[1]);
+        const interN = Math.min(bboxA[2], bboxB[2]);
+        const interE = Math.min(bboxA[3], bboxB[3]);
+        if (interN <= interS || interE <= interW) return 0;
+        const areaA = Math.max(1e-12, (bboxA[2] - bboxA[0]) * (bboxA[3] - bboxA[1]));
+        const interArea = (interN - interS) * (interE - interW);
+        return Math.min(1, interArea / areaA);
+    }
+
+    async _readResponseJsonWithProgress(resp, regionId, onProgress, signal) {
+        const rawLen = typeof resp.headers?.get === 'function' ? resp.headers.get('content-length') : null;
+        const contentLength = rawLen ? Number(rawLen) : 0;
+        const hasMeasurableLength = Number.isFinite(contentLength) && contentLength > 0;
+
+        if (resp.body && typeof resp.body.getReader === 'function') {
+            const reader = resp.body.getReader();
+            const chunks = [];
+            let received = 0;
+            const onAbort = () => {
+                try { reader.cancel('aborted'); } catch (e) {}
+            };
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+            try {
+                while (true) {
+                    if (signal?.aborted) {
+                        const err = new Error('Download aborted');
+                        err.name = 'AbortError';
+                        throw err;
+                    }
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (value) {
+                        chunks.push(value);
+                        received += value.byteLength || value.length || 0;
+                        if (onProgress) {
+                            if (hasMeasurableLength) {
+                                const pct = Math.min(90, Math.max(1, Math.round((received / contentLength) * 90)));
+                                onProgress(pct, `Downloading map data (${Math.round(received / 1024)} KB)...`, {
+                                    indeterminate: false,
+                                    bytesReceived: received,
+                                    totalBytes: contentLength,
+                                    regionId
+                                });
+                            } else {
+                                onProgress(null, `Downloading map data (${Math.round(received / 1024)} KB)...`, {
+                                    indeterminate: true,
+                                    bytesReceived: received,
+                                    totalBytes: null,
+                                    regionId
+                                });
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (signal) signal.removeEventListener('abort', onAbort);
+            }
+            let totalLen = 0;
+            for (const c of chunks) totalLen += c.byteLength || c.length || 0;
+            const merged = new Uint8Array(totalLen);
+            let offset = 0;
+            for (const c of chunks) {
+                merged.set(c instanceof Uint8Array ? c : new Uint8Array(c), offset);
+                offset += c.byteLength || c.length || 0;
+            }
+            let text = '';
+            if (typeof TextDecoder !== 'undefined') {
+                text = new TextDecoder('utf-8').decode(merged);
+            } else {
+                const chars = [];
+                for (let i = 0; i < merged.length; i++) chars.push(String.fromCharCode(merged[i]));
+                text = decodeURIComponent(escape(chars.join('')));
+            }
+            return { json: JSON.parse(text), bytesReceived: totalLen };
+        }
+
+        if (onProgress) {
+            onProgress(null, 'Downloading map data...', {
+                indeterminate: true,
+                bytesReceived: 0,
+                totalBytes: hasMeasurableLength ? contentLength : null,
+                regionId
+            });
+        }
+        const json = await resp.json();
+        return { json, bytesReceived: hasMeasurableLength ? contentLength : 0 };
+    }
+
+    cancelDownload(regionId) {
+        const entry = this.activeDownloads.get(regionId);
+        if (entry?.controller) {
+            entry.controller.abort();
+            return true;
+        }
+        return false;
+    }
+
+    async renameRegion(id, newName) {
+        const trimmed = typeof newName === 'string' ? newName.trim().slice(0, 80) : '';
+        if (!trimmed) throw new Error('Region name cannot be empty.');
+        const existing = await this.getRegion(id);
+        if (!existing) throw new Error('Region not found.');
+        const updated = { ...existing, name: trimmed, updatedAt: new Date().toISOString() };
+        await this._tx('regions', 'readwrite', s => s.put(updated));
+        return updated;
+    }
+
+    async retryRegionDownload(id, options = {}) {
+        const existing = await this.getRegion(id);
+        if (!existing) throw new Error('Region not found.');
+        return this.downloadRegion({
+            id: existing.id,
+            name: options.name || existing.name,
+            lat: existing.origin?.lat,
+            lon: existing.origin?.lon,
+            radiusMeters: existing.radiusMeters || 1000,
+            overwrite: true,
+            onProgress: options.onProgress,
+            signal: options.signal
+        });
+    }
+
+    async downloadRegion({ id, name, lat, lon, radiusMeters = 1000, overwrite = false, onProgress, signal }) {
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
             throw new Error('Choose a valid geographic center.');
+        }
+
+        const radius = Number.isFinite(Number(radiusMeters)) && Number(radiusMeters) > 0 ? Number(radiusMeters) : 1000;
+        const scale = 6371000 * Math.PI / 180;
+        const dlat = radius / scale;
+        const dlon = dlat / Math.max(0.2, Math.cos(lat * Math.PI / 180));
+        const bounds = [lat - dlat, lon - dlon, lat + dlat, lon + dlon];
+
+        const existing = await this.listRegions();
+        const existingTarget = id ? existing.find(r => r.id === id) : null;
+        if (id && this.activeDownloads.has(id)) {
+            throw new Error('This region download is already in progress.');
+        }
+
+        const duplicate = existing.find((r) => {
+            if (id && r.id === id) return true;
+            if (!r.origin) return false;
+            const dLat = (r.origin.lat - lat) * 111320;
+            const dLon = (r.origin.lon - lon) * 111320 * Math.cos(lat * Math.PI / 180);
+            const closeCenter = Math.hypot(dLat, dLon) < Math.min(r.radiusMeters || 1000, radius) * 0.45
+                && Math.abs((r.radiusMeters || 1000) - radius) < 300;
+            const overlapRatio = this._bboxOverlapRatio(bounds, r.bbox);
+            return closeCenter || overlapRatio >= 0.70;
+        });
+
+        if (duplicate && !id && !overwrite) {
+            if (duplicate.status === 'downloading') {
+                throw new Error(`Region "${duplicate.name}" is already downloading.`);
+            }
+            if (duplicate.status === 'ready') {
+                const overlapPct = Math.round(this._bboxOverlapRatio(bounds, duplicate.bbox) * 100);
+                throw new Error(`Area overlaps existing region "${duplicate.name}" (${overlapPct}%). Use Update instead.`);
+            }
+        }
+
+        const targetId = id || (duplicate && overwrite ? duplicate.id : `reg_${Date.now()}`);
+        const regionLabel = (typeof name === 'string' && name.trim()) ? name.trim().slice(0, 80) : `${lat.toFixed(3)}, ${lon.toFixed(3)}`;
+        const preserveExistingReady = existingTarget?.status === 'ready' || (duplicate && overwrite && duplicate.status === 'ready');
+
+        const usage = await this.getCacheUsage();
+        const estBytes = this.estimateRegionSizeBytes(radius);
+        const existingBytes = (existingTarget?.sizeBytes || (duplicate && overwrite ? duplicate.sizeBytes : 0) || 0);
+        const projectedTotal = Math.max(0, usage.totalBytes - existingBytes) + estBytes;
+        if (projectedTotal > usage.totalQuotaBytes) {
+            throw new Error('Offline storage limit exceeded. Increase quota or delete unused regions.');
         }
 
         const nativePlugin = typeof window !== 'undefined' && window.Capacitor?.Plugins?.XMapsNative;
         if (nativePlugin) {
             try {
                 const storage = await nativePlugin.getStorageStats();
-                const needed = this.estimateRegionSizeBytes(radiusMeters) + 20 * 1024 * 1024;
+                const needed = estBytes + 20 * 1024 * 1024;
                 if (storage && Number.isFinite(storage.freeBytes) && storage.freeBytes > 0 && storage.freeBytes < needed) {
                     throw new Error('Insufficient device storage available for this map region.');
                 }
@@ -475,132 +646,205 @@ class XMapsMapStore {
             }
         }
 
-        const existing = await this.listRegions();
-        const duplicate = existing.find((r) => {
-            if (id && r.id === id) return true;
-            if (!r.origin) return false;
-            const dLat = (r.origin.lat - lat) * 111320;
-            const dLon = (r.origin.lon - lon) * 111320 * Math.cos(lat * Math.PI / 180);
-            return Math.hypot(dLat, dLon) < Math.min(r.radiusMeters || 1000, radiusMeters) * 0.35 && Math.abs((r.radiusMeters || 1000) - radiusMeters) < 250;
-        });
-
-        const scale = 6371000 * Math.PI / 180;
-        const dlat = radiusMeters / scale;
-        const dlon = dlat / Math.max(0.2, Math.cos(lat * Math.PI / 180));
-        const bounds = [lat - dlat, lon - dlon, lat + dlat, lon + dlon];
-
-        if (onProgress) onProgress(15, 'Requesting OpenStreetMap road data...');
-        const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
-
-        const resp = await fetch('https://overpass-api.de/api/interpreter', {
-            method: 'POST',
-            body: new URLSearchParams({ data: query }),
-            signal
-        });
-        if (!resp.ok) {
-            throw new Error(`Map server error (${resp.status}). Check connection and retry.`);
+        const internalController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const effectiveSignal = internalController ? internalController.signal : signal;
+        if (signal && internalController) {
+            if (signal.aborted) internalController.abort();
+            else signal.addEventListener('abort', () => internalController.abort(), { once: true });
         }
+        this.activeDownloads.set(targetId, { controller: internalController, name: regionLabel, startedAt: Date.now() });
 
-        if (onProgress) onProgress(55, 'Parsing road network & intersections...');
-        const result = await resp.json();
-        if (result.remark) {
-            throw new Error('Map server returned partial data. Try a smaller area.');
-        }
+        const persistStatus = async (status, extra = {}) => {
+            if (preserveExistingReady) return;
+            const stub = {
+                id: targetId,
+                schemaVersion: REGION_SCHEMA_VERSION,
+                name: regionLabel,
+                origin: { lat, lon },
+                radiusMeters: radius,
+                bbox: bounds,
+                downloadedAt: existingTarget?.downloadedAt || new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                sizeBytes: 0,
+                roadCount: 0,
+                poiCount: 0,
+                status,
+                data: null,
+                ...extra
+            };
+            await this._tx('regions', 'readwrite', s => s.put(stub)).catch(() => {});
+        };
 
-        const roads = (result.elements || [])
-            .filter(el => el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2)
-            .map(way => {
-                const tags = way.tags || {};
-                const slApi = typeof globalThis !== 'undefined' ? (globalThis.XMapsSpeedLimit || globalThis.window?.XMapsSpeedLimit) : null;
-                const speedMeta = slApi
-                    ? slApi.parseRoadSpeedMetadata(tags)
-                    : { legalLimit: null, legalForward: null, legalBackward: null, hasConditionalOnly: false, rawMaxspeed: tags.maxspeed || '' };
-                const routingKmh = speedMeta.legalLimit?.valueKmh
-                    || speedMeta.legalForward?.valueKmh
-                    || speedMeta.legalBackward?.valueKmh
-                    || (Number.isFinite(parseFloat(tags.maxspeed)) ? parseFloat(tags.maxspeed) : 50.0);
-                return {
-                    id: String(way.id),
-                    name: tags.name || tags.highway || 'Road',
-                    highway: tags.highway || '',
-                    access: tags.access || '',
-                    foot: tags.foot || '',
-                    motor_vehicle: tags.motor_vehicle || '',
-                    vehicle: tags.vehicle || '',
-                    junction: tags.junction || '',
-                    toll: tags.toll || '',
-                    route: tags.route || '',
-                    ferry: tags.route === 'ferry' || tags.highway === 'ferry',
-                    maxspeed_raw: speedMeta.rawMaxspeed,
-                    legal_speed_limit: speedMeta.legalLimit,
-                    maxspeed_forward: speedMeta.legalForward,
-                    maxspeed_backward: speedMeta.legalBackward,
-                    maxspeed_conditional_only: speedMeta.hasConditionalOnly,
-                    maxspeed_conditional_present: Boolean(speedMeta.hasConditional),
-                    speed_limit: routingKmh,
-                    one_way: tags.oneway === '-1' ? -1 : (tags.oneway === 'yes' || tags.junction === 'roundabout'),
-                    points: way.geometry.map(pt => [
-                        (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
-                        (pt.lat - lat) * scale
-                    ])
-                };
+        try {
+            await persistStatus('downloading', { error: null, bytesReceived: 0 });
+            if (onProgress) {
+                onProgress(null, 'Requesting OpenStreetMap road data...', {
+                    indeterminate: true,
+                    bytesReceived: 0,
+                    totalBytes: null,
+                    regionId: targetId
+                });
+            }
+
+            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
+            const resp = await fetch('https://overpass-api.de/api/interpreter', {
+                method: 'POST',
+                body: new URLSearchParams({ data: query }),
+                signal: effectiveSignal
             });
+            if (!resp.ok) {
+                throw new Error(`Map server error (${resp.status}). Check connection and retry.`);
+            }
 
-        if (!roads.length) {
-            throw new Error('No roads found in the selected area. Pan to a town or highway corridor.');
-        }
+            const { json: result, bytesReceived } = await this._readResponseJsonWithProgress(resp, targetId, onProgress, effectiveSignal);
+            if (!result || typeof result !== 'object') {
+                throw new Error('Corrupt map server payload.');
+            }
+            if (result.remark) {
+                throw new Error('Map server returned partial data. Try a smaller area.');
+            }
 
-        const categoryMap = {
-            fuel: 'fuel', gas_station: 'fuel',
-            hospital: 'hospital', clinic: 'hospital',
-            pharmacy: 'pharmacy',
-            atm: 'atm', bank: 'atm',
-            parking: 'parking',
-            restaurant: 'restaurant', cafe: 'restaurant', fast_food: 'restaurant',
-            charging_station: 'charging_station'
-        };
+            if (onProgress) {
+                onProgress(92, 'Parsing road network & intersections...', {
+                    indeterminate: false,
+                    bytesReceived,
+                    totalBytes: bytesReceived || null,
+                    regionId: targetId
+                });
+            }
 
-        const pois = (result.elements || [])
-            .filter(el => el.type === 'node' && (el.tags?.amenity || el.tags?.charging_station))
-            .map(node => {
-                const raw = node.tags?.amenity || 'charging_station';
-                const cat = categoryMap[raw] || 'landmark';
-                return {
-                    id: String(node.id),
-                    name: node.tags?.name || (cat.charAt(0).toUpperCase() + cat.slice(1).replace('_', ' ')),
-                    category: cat,
-                    lat: node.lat,
-                    lon: node.lon,
-                    source: 'osm'
-                };
+            const roads = (result.elements || [])
+                .filter(el => el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2)
+                .map(way => {
+                    const tags = way.tags || {};
+                    const slApi = typeof globalThis !== 'undefined' ? (globalThis.XMapsSpeedLimit || globalThis.window?.XMapsSpeedLimit) : null;
+                    const speedMeta = slApi
+                        ? slApi.parseRoadSpeedMetadata(tags)
+                        : { legalLimit: null, legalForward: null, legalBackward: null, hasConditionalOnly: false, rawMaxspeed: tags.maxspeed || '' };
+                    const routingKmh = speedMeta.legalLimit?.valueKmh
+                        || speedMeta.legalForward?.valueKmh
+                        || speedMeta.legalBackward?.valueKmh
+                        || (Number.isFinite(parseFloat(tags.maxspeed)) ? parseFloat(tags.maxspeed) : 50.0);
+                    return {
+                        id: String(way.id),
+                        name: tags.name || tags.highway || 'Road',
+                        highway: tags.highway || '',
+                        access: tags.access || '',
+                        foot: tags.foot || '',
+                        motor_vehicle: tags.motor_vehicle || '',
+                        vehicle: tags.vehicle || '',
+                        junction: tags.junction || '',
+                        toll: tags.toll || '',
+                        route: tags.route || '',
+                        ferry: tags.route === 'ferry' || tags.highway === 'ferry',
+                        maxspeed_raw: speedMeta.rawMaxspeed,
+                        legal_speed_limit: speedMeta.legalLimit,
+                        maxspeed_forward: speedMeta.legalForward,
+                        maxspeed_backward: speedMeta.legalBackward,
+                        maxspeed_conditional_only: speedMeta.hasConditionalOnly,
+                        maxspeed_conditional_present: Boolean(speedMeta.hasConditional),
+                        speed_limit: routingKmh,
+                        one_way: tags.oneway === '-1' ? -1 : (tags.oneway === 'yes' || tags.junction === 'roundabout'),
+                        points: way.geometry.map(pt => [
+                            (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
+                            (pt.lat - lat) * scale
+                        ])
+                    };
+                });
+
+            if (!roads.length) {
+                throw new Error('No roads found in the selected area. Pan to a town or highway corridor.');
+            }
+
+            const categoryMap = {
+                fuel: 'fuel', gas_station: 'fuel',
+                hospital: 'hospital', clinic: 'hospital',
+                pharmacy: 'pharmacy',
+                atm: 'atm', bank: 'atm',
+                parking: 'parking',
+                restaurant: 'restaurant', cafe: 'restaurant', fast_food: 'restaurant',
+                charging_station: 'charging_station'
+            };
+
+            const pois = (result.elements || [])
+                .filter(el => el.type === 'node' && (el.tags?.amenity || el.tags?.charging_station))
+                .map(node => {
+                    const raw = node.tags?.amenity || 'charging_station';
+                    const cat = categoryMap[raw] || 'landmark';
+                    return {
+                        id: String(node.id),
+                        name: node.tags?.name || (cat.charAt(0).toUpperCase() + cat.slice(1).replace('_', ' ')),
+                        category: cat,
+                        lat: node.lat,
+                        lon: node.lon,
+                        source: 'osm'
+                    };
+                });
+
+            if (onProgress) {
+                onProgress(96, 'Verifying integrity & saving offline package...', {
+                    indeterminate: false,
+                    bytesReceived,
+                    totalBytes: bytesReceived || null,
+                    regionId: targetId
+                });
+            }
+
+            const regionData = {
+                origin: { lat, lon },
+                bounds,
+                downloaded_at: new Date().toISOString(),
+                roads,
+                pois
+            };
+            const sizeBytes = this._measureJsonBytes(regionData);
+            const usageBeforeSave = await this.getCacheUsage();
+            const committedWithoutTarget = Math.max(0, usageBeforeSave.totalBytes - existingBytes);
+            if (committedWithoutTarget + sizeBytes > usageBeforeSave.totalQuotaBytes) {
+                throw new Error('Offline storage limit exceeded while saving region.');
+            }
+
+            const regionRecord = {
+                id: targetId,
+                schemaVersion: REGION_SCHEMA_VERSION,
+                name: regionLabel,
+                origin: { lat, lon },
+                radiusMeters: radius,
+                bbox: bounds,
+                downloadedAt: regionData.downloaded_at,
+                updatedAt: regionData.downloaded_at,
+                sizeBytes,
+                roadCount: roads.length,
+                poiCount: pois.length,
+                status: 'ready',
+                error: null,
+                integrityError: null,
+                data: regionData
+            };
+            const check = this.validateRegionRecord(regionRecord);
+            if (!check.valid) {
+                throw new Error(`Region integrity verification failed (${check.reason}).`);
+            }
+
+            await this._tx('regions', 'readwrite', s => s.put(regionRecord));
+            if (onProgress) {
+                onProgress(100, 'Offline region saved', {
+                    indeterminate: false,
+                    bytesReceived: sizeBytes,
+                    totalBytes: sizeBytes,
+                    regionId: targetId
+                });
+            }
+            return regionRecord;
+        } catch (err) {
+            const isAbort = err?.name === 'AbortError' || effectiveSignal?.aborted;
+            await persistStatus(isAbort ? 'cancelled' : 'failed', {
+                error: isAbort ? 'Download cancelled' : (err?.message || 'Download failed')
             });
-
-        if (onProgress) onProgress(85, 'Verifying integrity & saving offline package...');
-        const regionData = {
-            origin: { lat, lon },
-            bounds,
-            downloaded_at: new Date().toISOString(),
-            roads,
-            pois
-        };
-        const jsonStr = JSON.stringify(regionData);
-        const sizeBytes = new Blob([jsonStr]).size;
-        const regionRecord = {
-            id: duplicate ? duplicate.id : (id || `reg_${Date.now()}`),
-            name: name || `${lat.toFixed(3)}, ${lon.toFixed(3)}`,
-            origin: { lat, lon },
-            radiusMeters,
-            bbox: bounds,
-            downloadedAt: regionData.downloaded_at,
-            sizeBytes,
-            roadCount: roads.length,
-            poiCount: pois.length,
-            data: regionData
-        };
-
-        await this._tx('regions', 'readwrite', s => s.put(regionRecord));
-        if (onProgress) onProgress(100, 'Offline region saved');
-        return regionRecord;
+            throw err;
+        } finally {
+            this.activeDownloads.delete(targetId);
+        }
     }
 
     async deleteRegion(id) {

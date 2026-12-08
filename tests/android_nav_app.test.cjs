@@ -196,6 +196,9 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
                 this._data = str;
             }
         },
+        TextDecoder,
+        TextEncoder,
+        Uint8Array,
         URL,
         URLSearchParams,
         AbortController,
@@ -1250,6 +1253,9 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         },
         indexedDB: sharedIdb,
         Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
+        TextDecoder,
+        TextEncoder,
+        Uint8Array,
         fetch: fetchImpl || (async () => { throw new Error('offline'); }),
         matchMedia: () => ({
             matches: currentSystemDark,
@@ -2579,4 +2585,160 @@ test('PR1 offline storage quota persistence, comprehensive accounting, and legac
     assert.equal(store2.getTotalQuotaBytes(), 100 * 1024 * 1024);
     const persistedRegions = await store2.listRegions();
     assert.equal(persistedRegions.find(r => r.id === 'legacy_v1_valid').schemaVersion, 2);
+});
+
+test('PR2 download lifecycle: measurable vs indeterminate progress, cancel, retry, overlap & quota guards', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    let fetchMode = 'stream-sized';
+    const sampleOverpass = JSON.stringify({
+        elements: [{
+            type: 'way',
+            id: 101,
+            tags: { name: 'Lifecycle Way', highway: 'primary', maxspeed: '50' },
+            geometry: [{ lat: 12.9716, lon: 77.5946 }, { lat: 12.9736, lon: 77.5946 }]
+        }]
+    });
+
+    const mockFetch = async (url, opts = {}) => {
+        if (fetchMode === 'network-fail') {
+            return { ok: false, status: 503 };
+        }
+        if (fetchMode === 'cancel-midway') {
+            const bytes = new TextEncoder().encode(sampleOverpass);
+            const half = Math.floor(bytes.length / 2);
+            let step = 0;
+            return {
+                ok: true,
+                headers: { get: () => String(bytes.length) },
+                body: {
+                    getReader: () => ({
+                        cancel() {},
+                        async read() {
+                            if (opts.signal?.aborted) {
+                                const e = new Error('aborted');
+                                e.name = 'AbortError';
+                                throw e;
+                            }
+                            if (step === 0) {
+                                step++;
+                                return { done: false, value: bytes.slice(0, half) };
+                            }
+                            await new Promise(r => setTimeout(r, 40));
+                            if (opts.signal?.aborted) {
+                                const e = new Error('aborted');
+                                e.name = 'AbortError';
+                                throw e;
+                            }
+                            if (step === 1) {
+                                step++;
+                                return { done: false, value: bytes.slice(half) };
+                            }
+                            return { done: true };
+                        }
+                    })
+                }
+            };
+        }
+        const bytes = new TextEncoder().encode(sampleOverpass);
+        const includeLength = fetchMode === 'stream-sized';
+        let sent = false;
+        return {
+            ok: true,
+            headers: { get: (k) => (includeLength && k.toLowerCase() === 'content-length' ? String(bytes.length) : null) },
+            body: {
+                getReader: () => ({
+                    cancel() {},
+                    async read() {
+                        if (!sent) {
+                            sent = true;
+                            return { done: false, value: bytes };
+                        }
+                        return { done: true };
+                    }
+                })
+            }
+        };
+    };
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, fetchImpl: mockFetch });
+    const store = new h.ctx.XMapsMapStore();
+
+    const sizedEvents = [];
+    const saved = await store.downloadRegion({
+        name: 'Central Hub',
+        lat: 12.9716,
+        lon: 77.5946,
+        radiusMeters: 1000,
+        onProgress: (pct, msg, meta) => sizedEvents.push({ pct, msg, meta })
+    });
+    assert.equal(saved.status, 'ready');
+    assert.equal(saved.schemaVersion, 2);
+    assert.ok(sizedEvents.some(e => e.meta && e.meta.indeterminate === false && Number.isFinite(e.pct)));
+
+    await assert.rejects(
+        () => store.downloadRegion({ name: 'Overlap Dup', lat: 12.9720, lon: 77.5948, radiusMeters: 1000 }),
+        /overlaps existing region/i
+    );
+
+    fetchMode = 'network-fail';
+    await assert.rejects(
+        () => store.downloadRegion({ id: saved.id, name: saved.name, lat: 12.9716, lon: 77.5946, radiusMeters: 1000 }),
+        /503/
+    );
+    const preserved = await store.getRegion(saved.id);
+    assert.equal(preserved.status, 'ready');
+    assert.equal(preserved.roadCount, 1);
+
+    await store.setTotalQuotaBytes(32 * 1024 * 1024);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_quota_filler',
+        schemaVersion: 2,
+        name: 'Huge Seeded Area',
+        origin: { lat: 14.0, lon: 78.0 },
+        radiusMeters: 2000,
+        bbox: [13.98, 77.98, 14.02, 78.02],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 31 * 1024 * 1024,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: { origin: { lat: 14.0, lon: 78.0 }, bounds: [13.98, 77.98, 14.02, 78.02], roads: [{ id: 'f1', name: 'F', points: [[0, 0], [10, 0]] }], pois: [] }
+    }));
+    await assert.rejects(
+        () => store.downloadRegion({ name: 'Quota Too Big', lat: 13.5, lon: 78.0, radiusMeters: 2000 }),
+        /Offline storage limit exceeded/i
+    );
+    await store.deleteRegion('reg_quota_filler');
+    await store.setTotalQuotaBytes(100 * 1024 * 1024);
+
+    fetchMode = 'cancel-midway';
+    const cancelCtrl = new AbortController();
+    const cancelPromise = store.downloadRegion({
+        id: 'reg_cancel_test',
+        name: 'South Zone',
+        lat: 12.85,
+        lon: 77.55,
+        radiusMeters: 1000,
+        signal: cancelCtrl.signal
+    });
+    setTimeout(() => store.cancelDownload('reg_cancel_test'), 10);
+    await assert.rejects(() => cancelPromise);
+
+    const allAfterCancel = await store.listRegions();
+    const cancelledRec = allAfterCancel.find(r => r.id === 'reg_cancel_test');
+    assert.equal(cancelledRec.status, 'cancelled');
+    assert.equal((await store.listRegions({ validOnly: true })).some(r => r.id === 'reg_cancel_test'), false);
+
+    fetchMode = 'stream-indeterminate';
+    const indetEvents = [];
+    const retried = await store.retryRegionDownload('reg_cancel_test', {
+        onProgress: (pct, msg, meta) => indetEvents.push({ pct, msg, meta })
+    });
+    assert.equal(retried.status, 'ready');
+    assert.ok(indetEvents.some(e => e.meta && e.meta.indeterminate === true && e.pct === null));
+
+    const renamed = await store.renameRegion('reg_cancel_test', 'South Zone Updated');
+    assert.equal(renamed.name, 'South Zone Updated');
+    assert.equal((await store.getRegion('reg_cancel_test')).name, 'South Zone Updated');
 });
