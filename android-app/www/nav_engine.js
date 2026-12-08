@@ -226,6 +226,9 @@ class XMapsNavEngine {
         this.gnssDistance = 0;
         this.lastGnssSample = null;
         this.lastGnssAcceptTime = 0;
+        this.powerProfile = 'explore';
+        this.backgroundPaused = false;
+        this._loopTick = 0;
 
         if (typeof ort !== 'undefined') {
             ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', document.baseURI).href;
@@ -497,6 +500,13 @@ class XMapsNavEngine {
         this.lastMotionTime = now;
         this.currentAccel = [sample.ax || 0, sample.ay || 0, sample.az || 0];
         this.currentGyro = [sample.gx || 0, sample.gy || 0, sample.gz || 0];
+        if (this.powerProfile === 'idle') {
+            const dynA = Math.abs(Math.hypot(this.currentAccel[0], this.currentAccel[1], this.currentAccel[2]) - 9.81);
+            const gMag = Math.hypot(this.currentGyro[0], this.currentGyro[1], this.currentGyro[2]);
+            if (dynA > 0.35 || gMag > 0.1) {
+                this.setPowerProfile('explore');
+            }
+        }
         if (sample.hasAccel === false) this.hasAccelerometer = false;
         if (sample.hasGyro === false) this.hasGyroscope = false;
         if (Number.isFinite(sample.headingRad)) {
@@ -530,6 +540,7 @@ class XMapsNavEngine {
     setGnssOutage(disabled) {
         this.gnssOutageForced = Boolean(disabled);
         if (this.gnssOutageForced) {
+            if (this.powerProfile === 'idle') this.setPowerProfile('explore');
             this.currentGnss = null;
             this.lastGnssTime = -Infinity;
             this.walker?.loseGps();
@@ -541,8 +552,27 @@ class XMapsNavEngine {
         }
     }
 
+    setPowerProfile(profile) {
+        const normalized = profile === 'nav' || profile === 'idle' ? profile : 'explore';
+        if (this.powerProfile === normalized) return normalized;
+        this.powerProfile = normalized;
+        if (this.nativePlugin && typeof this.nativePlugin.setPowerProfile === 'function') {
+            this.nativePlugin.setPowerProfile({ profile: normalized }).catch(() => {});
+        }
+        return normalized;
+    }
+
+    setBackgroundPaused(paused) {
+        this.backgroundPaused = Boolean(paused);
+    }
+
     async runInferenceLoop() {
         if (!this.isCapturing || this.inferenceRunning) return;
+        if (this.backgroundPaused && this.powerProfile !== 'nav') return;
+        this._loopTick++;
+        if (this.powerProfile === 'idle' && !this.gnssOutageForced && !this.walker && (this._loopTick % 3 !== 0)) {
+            return;
+        }
         this.inferenceRunning = true;
         try {
             if (this.walker) {

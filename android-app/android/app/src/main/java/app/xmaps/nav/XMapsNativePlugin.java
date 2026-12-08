@@ -72,6 +72,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     private Handler emitterHandler;
     private Runnable imuEmitRunnable;
     private LocationListener locationListener;
+    private String powerProfile = "explore";
 
     @Override
     public void load() {
@@ -236,6 +237,81 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         call.resolve(readStorageStats());
     }
 
+    private int sensorDelayForProfile() {
+        if ("nav".equals(powerProfile)) return SensorManager.SENSOR_DELAY_GAME;
+        if ("idle".equals(powerProfile)) return 200000;
+        return 50000;
+    }
+
+    private long emitIntervalForProfile() {
+        return "idle".equals(powerProfile) ? 300L : 100L;
+    }
+
+    private long gpsMinTimeForProfile() {
+        if ("nav".equals(powerProfile)) return 1000L;
+        if ("idle".equals(powerProfile)) return 6000L;
+        return 2500L;
+    }
+
+    private float gpsMinDistForProfile() {
+        if ("nav".equals(powerProfile)) return 0f;
+        if ("idle".equals(powerProfile)) return 10f;
+        return 3f;
+    }
+
+    private long netMinTimeForProfile() {
+        if ("nav".equals(powerProfile)) return 2500L;
+        if ("idle".equals(powerProfile)) return 15000L;
+        return 6000L;
+    }
+
+    private float netMinDistForProfile() {
+        if ("nav".equals(powerProfile)) return 5f;
+        if ("idle".equals(powerProfile)) return 25f;
+        return 15f;
+    }
+
+    private void registerSensorsForProfile() {
+        if (sensorManager == null) return;
+        sensorManager.unregisterListener(this);
+        int delayUs = sensorDelayForProfile();
+        if (accelSensor != null) {
+            sensorManager.registerListener(this, accelSensor, delayUs);
+        }
+        if (gyroSensor != null) {
+            sensorManager.registerListener(this, gyroSensor, delayUs);
+        }
+        if (rotSensor != null && !"idle".equals(powerProfile)) {
+            sensorManager.registerListener(this, rotSensor, delayUs);
+        }
+    }
+
+    @PluginMethod
+    public void setPowerProfile(PluginCall call) {
+        String req = call.getString("profile", "explore");
+        String normalized = ("nav".equals(req) || "idle".equals(req)) ? req : "explore";
+        if (normalized.equals(powerProfile)) {
+            call.resolve();
+            return;
+        }
+        powerProfile = normalized;
+        if (sensorsActive) {
+            registerSensorsForProfile();
+            if (locationManager != null && locationListener != null) {
+                try {
+                    locationManager.removeUpdates(locationListener);
+                } catch (SecurityException ignored) {
+                }
+            }
+            startLocationUpdates();
+            if (emitterHandler != null && imuEmitRunnable != null) {
+                emitterHandler.removeCallbacks(imuEmitRunnable);
+                emitterHandler.post(imuEmitRunnable);
+            }
+        }
+        call.resolve();
+    }
+
     @PluginMethod
     public void startSensors(PluginCall call) {
         if (sensorsActive) {
@@ -246,17 +322,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         hasAccelSample = false;
         hasGyroSample = false;
 
-        if (sensorManager != null) {
-            if (accelSensor != null) {
-                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-            if (gyroSensor != null) {
-                sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-            if (rotSensor != null) {
-                sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
-        }
+        registerSensorsForProfile();
 
         if (imuEmitRunnable == null) {
             imuEmitRunnable = new Runnable() {
@@ -279,7 +345,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
                         data.put("timestamp", System.currentTimeMillis());
                         notifyListeners("imuSample", data, false);
                     }
-                    emitterHandler.postDelayed(this, 100L);
+                    emitterHandler.postDelayed(this, emitIntervalForProfile());
                 }
             };
         }
@@ -323,14 +389,14 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         emitterHandler.post(() -> {
             try {
                 if (fine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locationListener, Looper.getMainLooper());
+                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsMinTimeForProfile(), gpsMinDistForProfile(), locationListener, Looper.getMainLooper());
                     Location lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
                     if (lastGps != null && (System.currentTimeMillis() - lastGps.getTime()) < 15000L) {
                         emitLocation(lastGps);
                     }
                 }
                 if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 5f, locationListener, Looper.getMainLooper());
+                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, netMinTimeForProfile(), netMinDistForProfile(), locationListener, Looper.getMainLooper());
                     Location lastNet = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
                     if (lastNet != null && (System.currentTimeMillis() - lastNet.getTime()) < 20000L) {
                         emitLocation(lastNet);
@@ -423,11 +489,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     @Override
     protected void handleOnResume() {
         if (sensorsActive) {
-            if (sensorManager != null) {
-                if (accelSensor != null) sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
-                if (gyroSensor != null) sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
-                if (rotSensor != null) sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME);
-            }
+            registerSensorsForProfile();
             if (emitterHandler != null && imuEmitRunnable != null) {
                 emitterHandler.removeCallbacks(imuEmitRunnable);
                 emitterHandler.post(imuEmitRunnable);
@@ -439,6 +501,9 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     @Override
     protected void handleOnDestroy() {
         stopInternal();
+        if (emitterHandler != null) {
+            emitterHandler.removeCallbacksAndMessages(null);
+        }
         if (connectivityManager != null && networkCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(networkCallback);

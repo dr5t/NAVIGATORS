@@ -711,6 +711,14 @@
 
         renderStatusBanner(gState, payload);
 
+        const gnssOutage = gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED' || gState === 'REACQUIRING';
+        if (engine) {
+            const desiredProfile = (state.uiMode === 'nav' || gnssOutage)
+                ? 'nav'
+                : (payload.motion_state === 'STATIONARY' && gState === 'NORMAL' ? 'idle' : 'explore');
+            engine.setPowerProfile(desiredProfile);
+        }
+
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
             updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
@@ -988,6 +996,9 @@
 
     function setUiMode(mode) {
         state.uiMode = mode;
+        if (engine) {
+            engine.setPowerProfile(mode === 'nav' ? 'nav' : 'explore');
+        }
         if (mode === 'nav') {
             syncProtectedRegions();
             mapStore.listRegions({ validOnly: true }).then(syncProtectedRegions).catch(() => {});
@@ -3014,8 +3025,17 @@
         }
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
-                if (state.uiMode === 'nav') persistNavigation();
+                if (state.uiMode === 'nav') {
+                    persistNavigation();
+                } else if (engine) {
+                    engine.setBackgroundPaused(true);
+                    engine.setPowerProfile('idle');
+                }
             } else {
+                if (engine) {
+                    engine.setBackgroundPaused(false);
+                    engine.setPowerProfile(state.uiMode === 'nav' ? 'nav' : 'explore');
+                }
                 checkPermissionsAndCapabilities();
                 if (state.themeMode === 'auto') resolveAndApplyTheme(false);
             }
