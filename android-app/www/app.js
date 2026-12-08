@@ -890,6 +890,8 @@
                     mapStore.saveActiveRoute({
                         origin: getCurrentOrigin(),
                         destination: state.selectedDest,
+                        stops: mapStore.normalizeStopList(state.stops),
+                        optimizeStops: Boolean(state.optimizeStops),
                         mode: state.navMode,
                         routes: state.routes.map(({ _index, ...rest }) => rest),
                         selectedRouteIdx: idx,
@@ -977,20 +979,20 @@
         }
     }
 
+    let lastStopNavUiKey = '';
     function updateStopNavUi() {
         const pending = getRemainingStops();
+        const show = pending.length > 0 && state.uiMode === 'nav';
+        const text = show ? ` · Stop ${state.stops.length - pending.length + 1}/${state.stops.length}: ${pending[0].name}` : '';
+        const key = `${show ? 1 : 0}|${text}`;
+        if (key === lastStopNavUiKey) return;
+        lastStopNavUiKey = key;
         const skipBtn = $('btn-nav-skip-stop');
-        if (skipBtn) skipBtn.classList.toggle('hidden', pending.length === 0 || state.uiMode !== 'nav');
+        if (skipBtn) skipBtn.classList.toggle('hidden', !show);
         const chip = $('nav-stop-chip');
         if (chip) {
-            if (pending.length > 0 && state.uiMode === 'nav') {
-                const doneCount = state.stops.length - pending.length;
-                chip.textContent = ` · Stop ${doneCount + 1}/${state.stops.length}: ${pending[0].name}`;
-                chip.classList.remove('hidden');
-            } else {
-                chip.textContent = '';
-                chip.classList.add('hidden');
-            }
+            chip.textContent = text;
+            chip.classList.toggle('hidden', !show);
         }
     }
 
@@ -1464,11 +1466,13 @@
         state.selectedDest = saved.destination;
         state.stops = mapStore.normalizeStopList(saved.stops);
         state.activeStopIdx = Number.isInteger(saved.activeStopIdx) ? Math.max(0, Math.min(saved.activeStopIdx, state.stops.length)) : 0;
+        currentPendingStop();
         state.optimizeStops = Boolean(saved.optimizeStops);
         state.navMode = saved.mode || 'driving';
         state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
         state.activeRoute = validRoutes[activeIdx];
+        await ensureLocalMapForPoints([state.selectedOrigin, ...state.stops, state.selectedDest].filter(Boolean));
 
         const restoredApp = RouteProgress.validAppearance(saved.appearance, state.activeRoute.coordinates.length)
             ? saved.appearance
@@ -1479,7 +1483,10 @@
         if (destMarker && map) map.removeLayer(destMarker);
         if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
         setUiMode('nav');
+        lastStopNavUiKey = '';
+        renderRouteStopsList();
         drawRoutePolylines();
+        updateStopNavUi();
         const { index } = state.nav;
         const summary = RouteProgress.summary(index, state.nav.appearance, state.navMode);
         const along = state.nav.appearance ? state.nav.appearance.along : 0;
@@ -2366,9 +2373,11 @@
         if (!restored) {
             await releaseNavigation(previous);
             const savedRoute = await mapStore.getActiveRoute();
-            if (savedRoute && savedRoute.destination && savedRoute.route) {
+            if (!state.selectedDest && !state.routes.length && savedRoute && savedRoute.destination && savedRoute.route) {
                 state.selectedDest = savedRoute.destination;
                 state.selectedOrigin = savedRoute.origin || null;
+                if (Array.isArray(savedRoute.stops)) state.stops = mapStore.normalizeStopList(savedRoute.stops);
+                if (savedRoute.optimizeStops !== undefined) state.optimizeStops = Boolean(savedRoute.optimizeStops);
                 state.navMode = savedRoute.mode || 'driving';
                 state.routes = Array.isArray(savedRoute.routes) && savedRoute.routes.length
                     ? savedRoute.routes
@@ -2378,6 +2387,7 @@
                     savedRoute.selectedRouteIdx < state.routes.length
                     ? savedRoute.selectedRouteIdx
                     : 0;
+                renderRouteStopsList();
             }
             await engine.start('vehicle', state.stepLength);
         }

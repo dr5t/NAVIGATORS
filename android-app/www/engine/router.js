@@ -44,10 +44,13 @@ class NavigatorsRouter {
     }
 
     static optimizeStopOrder(origin, stops, finalDest) {
-        if (!origin || !Array.isArray(stops) || stops.length < 2) {
-            return Array.isArray(stops) ? [...stops] : [];
+        const clean = (Array.isArray(stops) ? stops : []).filter(
+            s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon)
+        );
+        if (!origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lon) || clean.length < 2) {
+            return [...clean];
         }
-        const remaining = [...stops];
+        const remaining = [...clean];
         const ordered = [];
         let cursor = origin;
         while (remaining.length) {
@@ -91,9 +94,20 @@ class NavigatorsRouter {
     }
 
     async routeMultiStop(waypoints, localMap = null, options = {}) {
-        const list = (Array.isArray(waypoints) ? waypoints : []).filter(
+        const filtered = (Array.isArray(waypoints) ? waypoints : []).filter(
             w => w && Number.isFinite(w.lat) && Number.isFinite(w.lon)
         );
+        const list = [];
+        for (let i = 0; i < filtered.length; i++) {
+            const pt = filtered[i];
+            const prev = list[list.length - 1];
+            const isLast = i === filtered.length - 1;
+            if (!prev || geoMeters([prev.lat, prev.lon], [pt.lat, pt.lon]) >= 1) {
+                list.push(pt);
+            } else if (isLast && list.length > 1) {
+                list[list.length - 1] = pt;
+            }
+        }
         if (list.length < 2) {
             return { success: false, error: 'Choose at least an origin and destination.' };
         }

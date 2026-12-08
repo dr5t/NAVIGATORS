@@ -1621,3 +1621,90 @@ test('multi-stop navigation prevents false stop arrival on unreliable positionin
     assert.equal(getEl('btn-nav-skip-stop').classList.contains('hidden'), true);
     assert.ok(ttsCalls.some(t => t.includes('Skipped Library') && t.includes('Station')));
 });
+
+test('Multi-stop PR 5: duplicate waypoint resilience, offline reroute stop preservation, and restart recovery', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946, name: 'Origin' };
+    const stop1 = { lat: 12.9722, lon: 77.5946, name: 'Cafe' };
+    const stop2 = { lat: 12.9750, lon: 77.5946, name: 'Museum' };
+    const finalDest = { lat: 12.9780, lon: 77.5946, name: 'Terminal' };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (lat, lon) => [(lon - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (lat - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ online: false, sharedStorage, sharedIdb });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h1.ctx.XMapsMapStore(100);
+
+    const router = new h1.ctx.window.NavigatorsRouter();
+    const lm = new h1.ctx.window.LocalMap({
+        origin,
+        bounds: [12.96, 77.58, 13.0, 77.61],
+        roads: [
+            { id: 'r1', name: 'Oak Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stop1.lat, stop1.lon)] },
+            { id: 'r_off', name: 'Bypass Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon + 0.005), toLocal(stop2.lat, stop2.lon)] },
+            { id: 'r2', name: 'Elm Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(stop2.lat, stop2.lon)] },
+            { id: 'r3', name: 'Pine Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop2.lat, stop2.lon), toLocal(finalDest.lat, finalDest.lon)] }
+        ],
+        pois: []
+    });
+    const dupRes = await router.routeMultiStop([origin, stop1, { ...stop1 }, stop2, finalDest], lm, { forceOffline: true });
+    assert.equal(dupRes.success, true);
+    assert.equal(dupRes.routes[0].legs.length, 3);
+    assert.equal(h1.ctx.window.NavigatorsRouter.optimizeStopOrder(origin, [{ bad: true }, stop2], finalDest).length, 1);
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-ms-persist',
+        name: 'Central Offline',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.96, 77.58, 13.0, 77.61],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 3,
+        poiCount: 0,
+        data: lm.data
+    }));
+
+    assert.equal(h1.ctx.window.xmapsStops.add({ name: 'Broken' }), false);
+    for (let i = 0; i < 8; i++) {
+        h1.ctx.window.xmapsStops.add({ lat: 12.972 + i * 0.001, lon: 77.5946, name: `S${i}` });
+    }
+    assert.equal(h1.ctx.window.xmapsStops.add({ lat: 12.999, lon: 77.5946, name: 'Overflow' }), false);
+    while (h1.ctx.window.xmapsStops.getAll().length) h1.ctx.window.xmapsStops.remove(0);
+
+    await h1.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h1.ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    h1.ctx.window.xmapsStops.add(stop1);
+    h1.ctx.window.xmapsStops.add(stop2);
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h1.pushStep(stop1.lat, stop1.lon, 5, 5, 5000);
+    await h1.pushStep(stop1.lat, stop1.lon, 5, 5, 500);
+    assert.equal(h1.ctx.window.xmapsNavControls.getStopsState().activeStopIdx, 1);
+    assert.equal(h1.ctx.window.xmapsStops.getRemainingWaypoints().length, 2); // Museum + Terminal
+
+    // Off-route triggers reroute while offline -> preserves remaining pending stop + finalDest
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 30000);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 30500);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 31000);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 31500);
+    await new Promise(r => setTimeout(r, 40));
+    const afterReroute = h1.ctx.window.xmapsStops.getRemainingWaypoints();
+    assert.equal(afterReroute.length, 2);
+    assert.equal(afterReroute[0].name, 'Museum');
+
+    // Restart app from shared storage & IndexedDB
+    const h2 = createInteractiveDomHarness({ online: false, sharedStorage, sharedIdb });
+    await new Promise(r => setTimeout(r, 40));
+    const restored = h2.ctx.window.xmapsNavControls.getStopsState();
+    assert.equal(restored.activeStopIdx, 1);
+    assert.equal(restored.stops.length, 2);
+    assert.equal(restored.stops[0].status, 'completed');
+    assert.equal(restored.stops[1].name, 'Museum');
+    assert.equal(h2.getEl('btn-nav-skip-stop').classList.contains('hidden'), false);
+    assert.match(h2.getEl('nav-stop-chip').textContent, /Stop 2\/2: Museum/);
+});
