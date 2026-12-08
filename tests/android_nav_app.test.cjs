@@ -13,7 +13,8 @@ function createMockIndexedDb() {
     const stores = {
         tiles: new Map(),
         regions: new Map(),
-        routes: new Map()
+        routes: new Map(),
+        corridors: new Map()
     };
 
     function makeReq(executor) {
@@ -229,6 +230,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/map_matcher.js',
         'engine/pedestrian.js',
         'engine/router.js',
+        'engine/route_progress.js',
         'device_profiler.js',
         'local_map.js',
         'map_store.js',
@@ -564,4 +566,420 @@ test('router handles OSRM driving/walking profiles with alternatives and offline
     const offlineWalk = await router.route(12.9716, 77.5946, destLat, destLon, localMap, { mode: 'walking', forceOffline: true, isOnline: false });
     assert.equal(offlineDrive.source, 'local_astar');
     assert.ok(offlineWalk.duration_s > offlineDrive.duration_s);
+});
+
+test('RouteProgress tracks named properties, scaled duration, DR safety, and VoiceCoach off-route alerts', () => {
+    const rt = loadAppRuntime();
+    const { RouteProgress, VoiceCoach } = rt.ctx.window;
+
+    const coords = [[12.9716, 77.5946], [12.9761, 77.5946], [12.9806, 77.5946]];
+    const route = {
+        source: 'osrm_online',
+        mode: 'driving',
+        distance_m: 1000,
+        duration_s: 120,
+        coordinates: coords,
+        steps: [
+            { instruction: 'Head north', type: 'depart', distance_m: 500, duration_s: 60, location: coords[0] },
+            { instruction: 'Continue straight', type: 'continue', distance_m: 500, duration_s: 60, location: coords[1] },
+            { instruction: 'Arrive at destination', type: 'arrive', distance_m: 0, duration_s: 0, location: coords[2] }
+        ]
+    };
+
+    const index = RouteProgress.index(route);
+    assert.equal(RouteProgress.validAppearance([1, 2, 3, 4, 5, 6, 0, 0], coords.length), false);
+
+    const first = RouteProgress.advance(index, null, {
+        lat: 12.9716, lon: 77.5946, heading: 0, speed: 10, positionError: 5
+    }, { canAdvance: true, teleported: true });
+    assert.ok(RouteProgress.validAppearance(first.appearance, coords.length));
+    assert.ok(first.appearance.along <= 5);
+
+    const mid = RouteProgress.advance(index, first.appearance, {
+        lat: 12.9761, lon: 77.5946, heading: 0, speed: 10, positionError: 18
+    }, { canAdvance: true, drMode: true, teleported: false });
+    assert.equal(mid.appearance.along, first.appearance.along);
+
+    const drStep = RouteProgress.advance(index, first.appearance, {
+        lat: 12.9718, lon: 77.5946, heading: 0, speed: 10, positionError: 18
+    }, { canAdvance: true, drMode: true, teleported: false });
+    assert.ok(drStep.appearance.along > 15 && drStep.appearance.along < 40);
+
+    const halfwaySummary = RouteProgress.summary(index, {
+        lat: coords[1][0], lon: coords[1][1], snapped: coords[1], along: index.total / 2, offset: 0, seg: 1, offRoute: false
+    }, 'driving');
+    assert.ok(halfwaySummary.remainingDuration >= 55 && halfwaySummary.remainingDuration <= 65);
+    assert.notEqual(Math.round(halfwaySummary.remainingDuration), Math.round(halfwaySummary.remaining));
+
+    assert.equal(RouteProgress.advance(index, drStep.appearance, null, { canAdvance: false }).appearance, drStep.appearance);
+
+    const coach = new VoiceCoach();
+    const offMsg = coach.select({ off: { key: 'off:1', phrase: 'You have left the route' } }, 1000);
+    assert.equal(offMsg, 'You have left the route');
+    const finalMsg = coach.select({ final: { key: 'final:1', phrase: 'Turn left now' } }, 2700);
+    assert.equal(finalMsg, 'Turn left now');
+});
+
+test('offline router enforces one-way, access, and vehicle-mode restrictions and hashes geometry without collisions', async () => {
+    const rt = loadAppRuntime();
+    const { NavigatorsRouter, LocalMap } = rt.ctx.window;
+    const router = new NavigatorsRouter();
+
+    const hDrive = NavigatorsRouter.hashRoute([[12.9716, 77.5946], [12.9726, 77.5946]], 'local_astar', 'driving');
+    const hWalk = NavigatorsRouter.hashRoute([[12.9716, 77.5946], [12.9726, 77.5946]], 'local_astar', 'walking');
+    const hDiffMid = NavigatorsRouter.hashRoute([[12.9716, 77.5946], [12.9720, 77.5950], [12.9726, 77.5946]], 'local_astar', 'driving');
+    assert.notEqual(hDrive, hWalk);
+    assert.notEqual(hDrive, hDiffMid);
+
+    const restrictedMap = new LocalMap({
+        origin: { lat: 12.9716, lon: 77.5946 },
+        bounds: [12.9616, 77.5846, 12.9816, 77.6046],
+        downloaded_at: '2026-12-09T00:00:00Z',
+        roads: [
+            { id: 'f1', name: 'Foot Path', highway: 'footway', points: [[0, 0], [0, 150]] },
+            { id: 'o1', name: 'One Way West', one_way: -1, points: [[0, 0], [150, 0]] },
+            { id: 'p1', name: 'Private Drive', access: 'private', points: [[0, 150], [150, 150]] },
+            { id: 'm1', name: 'Expressway', highway: 'motorway', points: [[150, 0], [150, 150]] }
+        ],
+        pois: []
+    });
+
+    const [nLat, nLon] = restrictedMap.toLatLon([150, 150]);
+    const driveBlocked = await router.route(12.9716, 77.5946, nLat, nLon, restrictedMap, { mode: 'driving', forceOffline: true, isOnline: false });
+    assert.equal(driveBlocked.success, false);
+
+    const [fLat, fLon] = restrictedMap.toLatLon([0, 150]);
+    const walkFootway = await router.route(12.9716, 77.5946, fLat, fLon, restrictedMap, { mode: 'walking', forceOffline: true, isOnline: false });
+    assert.equal(walkFootway.success, true);
+
+    const [oLat, oLon] = restrictedMap.toLatLon([150, 0]);
+    const driveAgainstOneWay = await router.route(12.9716, 77.5946, oLat, oLon, restrictedMap, { mode: 'driving', forceOffline: true, isOnline: false });
+    assert.equal(driveAgainstOneWay.success, false);
+    const driveWithOneWay = await router.route(oLat, oLon, 12.9716, 77.5946, restrictedMap, { mode: 'driving', forceOffline: true, isOnline: false });
+    assert.equal(driveWithOneWay.success, true);
+});
+
+test('map store bounds corridor storage and preserves regions while releasing navigation resources', async () => {
+    const rt = loadAppRuntime();
+    const store = new rt.ctx.window.XMapsMapStore(100);
+    store.corridorLimitBytes = 250;
+
+    await store._tx('regions', 'readwrite', s => s.put({ id: 'keep_reg', name: 'Bengaluru', sizeBytes: 500, origin: { lat: 12.97, lon: 77.59 }, downloadedAt: '2026-12-09T00:00:00Z' }));
+    const ok1 = await store.putCorridor('c1', { roads: [{ id: '1', name: 'A'.repeat(120) }] });
+    assert.equal(ok1, true);
+    await new Promise(r => setTimeout(r, 15));
+    const ok2 = await store.putCorridor('c2', { roads: [{ id: '2', name: 'B'.repeat(120) }] });
+    assert.equal(ok2, true);
+    assert.equal(await store._tx('corridors', 'readonly', s => s.get('c1')), null);
+    assert.ok(await store._tx('corridors', 'readonly', s => s.get('c2')));
+
+    const tooLarge = await store.putCorridor('c3', { roads: [{ id: '3', name: 'C'.repeat(400) }] });
+    assert.equal(tooLarge, false);
+
+    await store.releaseCorridors('c2');
+    assert.ok(await store._tx('corridors', 'readonly', s => s.get('c2')));
+    await store.releaseCorridors();
+    assert.equal(await store._tx('corridors', 'readonly', s => s.get('c2')), null);
+    assert.equal((await store.listRegions()).length, 1);
+});
+
+test('app.js prevents forceOffline reroutes, async race overwrites, premature stop arrival, and preserves restored alternative and arrival speech', async () => {
+    const elements = {};
+    const makeEl = (id) => {
+        const classes = new Set();
+        const handlers = {};
+        const children = [];
+        let htmlVal = '';
+        return {
+            id,
+            textContent: '',
+            get innerHTML() { return htmlVal; },
+            set innerHTML(v) { htmlVal = String(v); if (v === '') children.length = 0; },
+            value: '',
+            checked: true,
+            disabled: false,
+            dataset: {},
+            style: {},
+            children,
+            classList: {
+                add: (...c) => c.forEach(x => classes.add(x)),
+                remove: (...c) => c.forEach(x => classes.delete(x)),
+                toggle: (x, force) => {
+                    if (force === undefined) {
+                        if (classes.has(x)) classes.delete(x);
+                        else classes.add(x);
+                    } else if (force) classes.add(x);
+                    else classes.delete(x);
+                },
+                contains: (x) => classes.has(x)
+            },
+            addEventListener: (ev, fn) => {
+                handlers[ev] = handlers[ev] || [];
+                handlers[ev].push(fn);
+            },
+            setPointerCapture: () => {},
+            focus: () => {},
+            querySelectorAll: () => [],
+            querySelector: () => makeEl(`${id}_child`),
+            appendChild: (ch) => { children.push(ch); },
+            _trigger: (ev, payload = {}) => {
+                for (const fn of handlers[ev] || []) fn({ target: elements[id], ...payload });
+            }
+        };
+    };
+
+    const getEl = (id) => (elements[id] || (elements[id] = makeEl(id)));
+    const fetchLog = [];
+    let deferResolve = null;
+    let routeCallNum = 0;
+
+    function mountApp({ sharedIdb, online = true } = {}) {
+        const ttsCalls = [];
+        let ttsStopCount = 0;
+        const listeners = {};
+        const storage = new Map();
+        const intervalFns = [];
+        let nowMs = 10000;
+
+        const mockNative = {
+            async checkLocationPermission() { return { status: 'precise', fineGranted: true, coarseGranted: true }; },
+            async requestLocationPermission() { return this.checkLocationPermission(); },
+            async getCapabilities() {
+                return { hasAccelerometer: true, hasGyroscope: true, hasRotationVector: true, online, permission: { status: 'precise' }, storage: { freeBytes: 1e9 } };
+            },
+            async getStorageStats() { return { freeBytes: 1e9 }; },
+            async startSensors() { return { started: true }; },
+            async stopSensors() { return { started: false }; },
+            addListener(name, cb) { listeners[name] = cb; return { remove: () => {} }; }
+        };
+        const mockTts = {
+            async speak({ text }) { ttsCalls.push(text); },
+            async stop() { ttsStopCount++; },
+            async getVoices() { return { voices: [{ id: 'en-local', networkRequired: false }] }; },
+            async setVoice() {}
+        };
+
+        const bodyEl = makeEl('body');
+        const win = {
+            Capacitor: { Plugins: { XMapsNative: mockNative, XMapsTts: mockTts } },
+            navigator: { onLine: online },
+            addEventListener: () => {}
+        };
+        const doc = {
+            baseURI: 'https://localhost/',
+            readyState: 'complete',
+            hidden: false,
+            body: bodyEl,
+            getElementById: getEl,
+            querySelectorAll: (sel) => {
+                if (sel === '.mode-tab') return [getEl('mode-drive-btn'), getEl('mode-walk-btn')];
+                return [];
+            },
+            createElement: (tag) => makeEl(`${tag}_${Math.random()}`),
+            addEventListener: () => {}
+        };
+        getEl('mode-drive-btn').dataset.mode = 'driving';
+        getEl('mode-walk-btn').dataset.mode = 'walking';
+
+        const leafletStub = {
+            map: () => ({
+                on: () => {},
+                setView: () => {},
+                panTo: () => {},
+                fitBounds: () => {},
+                getZoom: () => 16,
+                getCenter: () => ({ lat: 12.9716, lng: 77.5946 }),
+                hasLayer: () => false,
+                addLayer: () => {},
+                removeLayer: () => {}
+            }),
+            TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
+            polyline: () => ({ addTo() { return this; }, bringToFront() {} }),
+            marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {} }),
+            divIcon: () => ({}),
+            canvas: () => ({}),
+            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            latLngBounds: (c) => c
+        };
+
+        const sb = {
+            window: win,
+            self: win,
+            globalThis: win,
+            document: doc,
+            navigator: win.navigator,
+            L: leafletStub,
+            indexedDB: sharedIdb,
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => storage.set(k, String(v)),
+                removeItem: (k) => storage.delete(k)
+            },
+            performance: { now: () => nowMs },
+            Blob: class B { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
+            URL,
+            URLSearchParams,
+            AbortController,
+            fetch: async (url) => {
+                fetchLog.push(url);
+                routeCallNum++;
+                if (url.includes('router.project-osrm.org')) {
+                    if (routeCallNum === 2) {
+                        return new Promise((resolve) => {
+                            deferResolve = () => resolve({
+                                ok: true,
+                                async json() {
+                                    return {
+                                        code: 'Ok',
+                                        routes: [{
+                                            distance: 900,
+                                            duration: 90,
+                                            geometry: { coordinates: [[77.5946, 12.9716], [77.5946, 12.9756], [77.5946, 12.9797]] },
+                                            legs: [{ steps: [{ distance: 900, duration: 90, name: 'Stale Ave', maneuver: { type: 'depart', location: [77.5946, 12.9716] } }] }]
+                                        }]
+                                    };
+                                }
+                            });
+                        });
+                    }
+                    return {
+                        ok: true,
+                        async json() {
+                            return {
+                                code: 'Ok',
+                                routes: [
+                                    {
+                                        distance: 900,
+                                        duration: 90,
+                                        geometry: { coordinates: [[77.5946, 12.9716], [77.5946, 12.9756], [77.5946, 12.9797]] },
+                                        legs: [{ steps: [
+                                            { distance: 450, duration: 45, name: 'Primary Rd', maneuver: { type: 'depart', location: [77.5946, 12.9716] } },
+                                            { distance: 450, duration: 45, name: 'Primary Rd', maneuver: { type: 'continue', location: [77.5946, 12.9756] } },
+                                            { distance: 0, duration: 0, name: 'Primary Rd', maneuver: { type: 'arrive', location: [77.5946, 12.9797] } }
+                                        ] }]
+                                    },
+                                    {
+                                        distance: 1100,
+                                        duration: 110,
+                                        geometry: { coordinates: [[77.5946, 12.9716], [77.5960, 12.9756], [77.5946, 12.9797]] },
+                                        legs: [{ steps: [
+                                            { distance: 550, duration: 55, name: 'Alt Rd', maneuver: { type: 'depart', location: [77.5946, 12.9716] } },
+                                            { distance: 550, duration: 55, name: 'Alt Rd', maneuver: { type: 'continue', location: [77.5960, 12.9756] } },
+                                            { distance: 0, duration: 0, name: 'Alt Rd', maneuver: { type: 'arrive', location: [77.5946, 12.9797] } }
+                                        ] }]
+                                    }
+                                ]
+                            };
+                        }
+                    };
+                }
+                return { ok: false, status: 503 };
+            },
+            setInterval: (fn) => { intervalFns.push(fn); return intervalFns.length; },
+            clearInterval: () => {},
+            setTimeout,
+            clearTimeout,
+            console,
+            Math,
+            Float32Array,
+            Array,
+            Object,
+            Promise,
+            Number,
+            String,
+            Boolean,
+            Error,
+            JSON,
+            Date
+        };
+        win.localStorage = sb.localStorage;
+        win.indexedDB = sb.indexedDB;
+        sb.window = win;
+
+        const ctx = vm.createContext(sb);
+        for (const rel of [
+            'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+            'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
+        ]) {
+            vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
+        }
+
+        async function pushStep(lat, lon, speed = 10, acc = 5, dtMs = 100) {
+            nowMs += dtMs;
+            if (listeners.imuSample) {
+                listeners.imuSample({
+                    ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02,
+                    hasAccel: true, hasGyro: true, headingRad: 0, timestamp: nowMs
+                });
+            }
+            if (listeners.gnssFix && acc !== null) {
+                listeners.gnssFix({
+                    lat, lon, accuracy: acc, speed, speedKnown: true, bearing: 0, bearingKnown: true, timestamp: nowMs
+                });
+            }
+            for (const fn of [...intervalFns]) await fn();
+        }
+
+        return { ctx, ttsCalls, getTtsStopCount: () => ttsStopCount, pushStep };
+    }
+
+    const sharedIdb = createMockIndexedDb();
+    const app1 = mountApp({ sharedIdb, online: true });
+    await new Promise(r => setTimeout(r, 30));
+
+    app1.ctx.window.setDestination(12.9797, 77.5946, 'Target Plaza', 'City');
+    getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(fetchLog.some(u => u.includes('router.project-osrm.org')));
+
+    await getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await app1.pushStep(12.9716, 77.5946, 0, 5);
+    assert.equal(getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    for (let i = 0; i < 4; i++) {
+        await app1.pushStep(12.9756, 77.6020, 12, 5);
+    }
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(fetchLog.filter(u => u.includes('router.project-osrm.org')).length >= 2, true);
+    getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    if (deferResolve) deferResolve();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(getEl('active-nav-bar').classList.contains('hidden'), true);
+
+    getEl('mode-drive-btn')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const altCards = getEl('route-alternatives-list').children;
+    assert.equal(altCards.length, 2);
+    altCards[1]._trigger('click');
+    await getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    for (let k = 1; k <= 14; k++) {
+        const f = k / 14;
+        await app1.pushStep(12.9716 + (12.9759 - 12.9716) * f, 77.5946 + (77.5959 - 77.5946) * f, 15, 5, 700);
+    }
+    await new Promise(r => setTimeout(r, 30));
+
+    const app2 = mountApp({ sharedIdb, online: true });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(getEl('active-nav-bar').classList.contains('hidden'), false);
+    assert.ok(!getEl('nav-rem-time').textContent.includes('--'));
+    assert.ok(parseInt(getEl('nav-progress-fill').style.width, 10) >= 40);
+
+    for (let k = 1; k <= 16; k++) {
+        const f = k / 16;
+        await app2.pushStep(12.9759 + (12.9797 - 12.9759) * f, 77.5959 + (77.5946 - 77.5959) * f, 15, 5, 600);
+    }
+    for (let k = 0; k < 10; k++) {
+        await app2.pushStep(12.9797, 77.5946, 0.5, 5, 600);
+    }
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(getEl('active-nav-bar').classList.contains('hidden'), true);
+    assert.equal(app2.ttsCalls[app2.ttsCalls.length - 1], 'You have arrived at your destination');
+    assert.equal(app2.getTtsStopCount(), 0);
 });

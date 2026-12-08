@@ -35,20 +35,29 @@ class NavigatorsRouter {
             return this.routeOffline(startLat, startLon, endLat, endLon, localMap, mode);
         }
 
-        if (isOnline) {
-            try {
-                const retry = await this.routeOnline(startLat, startLon, endLat, endLon, mode);
-                if (retry.success) return retry;
-            } catch (err) {
-            }
-        }
-
         return {
             success: false,
             error: isOnline
                 ? 'Routing service unavailable and no offline map covers this area.'
                 : 'Offline mode active and no downloaded road map covers this area.'
         };
+    }
+
+    static hashRoute(coords, source, mode) {
+        let h1 = 0x811c9dc5;
+        let h2 = 0x9e3779b9;
+        const mix = (str) => {
+            for (let i = 0; i < str.length; i++) {
+                const c = str.charCodeAt(i);
+                h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+                h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+            }
+        };
+        mix(`${source}|${mode}|${coords?.length || 0}`);
+        for (const pt of coords || []) {
+            mix(`${pt[0].toFixed(5)},${pt[1].toFixed(5)};`);
+        }
+        return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
     }
 
     static distanceMeters(coords) {
@@ -125,7 +134,7 @@ class NavigatorsRouter {
                     duration_s: route.duration,
                     coordinates,
                     steps,
-                    routeId: `${route.distance}|${route.duration}|${coordinates.length}`
+                    routeId: NavigatorsRouter.hashRoute(coordinates, 'osrm_online', mode)
                 };
             });
 
@@ -210,29 +219,50 @@ class NavigatorsRouter {
             return id;
         }
 
+        const nonMotorHighways = new Set(['footway', 'pedestrian', 'steps', 'path', 'cycleway', 'bridleway']);
+        const motorRestricted = new Set(['motorway', 'motorway_link', 'trunk', 'trunk_link']);
+        const blockedAccess = new Set(['no', 'private', 'restricted', 'customers', 'delivery']);
+
         for (const road of roads) {
             if (!road.points || road.points.length < 2) continue;
-            if (road.access === 'no' || road.access === 'private') continue;
-            if (mode === 'walking' && road.foot === 'no') continue;
-            if (mode !== 'walking' && road.motor_vehicle === 'no') continue;
-            const speed = Number.isFinite(road.speed_limit) && road.speed_limit > 0 ? road.speed_limit / 3.6 : assumedSpeedMps;
+            if (blockedAccess.has(road.access)) continue;
+            const hw = road.highway || '';
+            if (mode === 'walking') {
+                if (road.foot === 'no' || road.foot === 'private') continue;
+                if (motorRestricted.has(hw) && road.foot !== 'yes' && road.foot !== 'designated' && road.foot !== 'permissive') continue;
+            } else {
+                if (road.motor_vehicle === 'no' || road.motor_vehicle === 'private' || road.vehicle === 'no' || road.vehicle === 'private') continue;
+                if (nonMotorHighways.has(hw) && road.motor_vehicle !== 'yes' && road.vehicle !== 'yes') continue;
+            }
+            const speed = mode === 'walking'
+                ? assumedSpeedMps
+                : (Number.isFinite(road.speed_limit) && road.speed_limit > 0 ? Math.min(36, road.speed_limit / 3.6) : assumedSpeedMps);
+            const oneWayDir = road.one_way === -1 || road.one_way === '-1'
+                ? -1
+                : (road.one_way === true || road.one_way === 'yes' || road.junction === 'roundabout' ? 1 : 0);
             let prevNodeId = getOrCreateNode(road.points[0][0], road.points[0][1]);
             for (let i = 1; i < road.points.length; i++) {
                 const currNodeId = getOrCreateNode(road.points[i][0], road.points[i][1]);
                 if (currNodeId !== prevNodeId) {
                     const dist = Math.hypot(nodes[currNodeId].x - nodes[prevNodeId].x, nodes[currNodeId].y - nodes[prevNodeId].y);
-                    const forward = { id: currNodeId, dist, roadName: road.name, speed };
-                    nodes[prevNodeId].neighbors.push(forward);
-                    if (mode === 'walking' || !road.one_way) nodes[currNodeId].neighbors.push({ ...forward, id: prevNodeId });
+                    const edge = { id: currNodeId, dist, roadName: road.name, speed };
+                    if (mode === 'walking' || oneWayDir === 0) {
+                        nodes[prevNodeId].neighbors.push(edge);
+                        nodes[currNodeId].neighbors.push({ ...edge, id: prevNodeId });
+                    } else if (oneWayDir === 1) {
+                        nodes[prevNodeId].neighbors.push(edge);
+                    } else {
+                        nodes[currNodeId].neighbors.push({ ...edge, id: prevNodeId });
+                    }
                 }
                 prevNodeId = currNodeId;
             }
         }
 
-        const builtNodes = nodes.length;
+        const builtNodes = nodeCount;
 
-        if (nodes.length < 2) {
-            return { success: false, error: 'Insufficient local road vertices to compute offline route.' };
+        if (builtNodes < 2) {
+            return { success: false, error: 'Insufficient accessible road vertices to compute offline route.' };
         }
 
         let startNode = -1, endNode = -1;
@@ -272,6 +302,7 @@ class NavigatorsRouter {
                 }
             }
 
+            if (current === -1) break;
             if (current === endNode) {
                 const pathNodeIds = [current];
                 let walker = current;
@@ -281,7 +312,8 @@ class NavigatorsRouter {
                 }
 
                 const arrive = pathNodeIds[pathNodeIds.length - 1];
-                if (!gScore.has(arrive)) return { success: false, error: 'No connected local road path between these points.' };
+                const pathDist = gScore.get(arrive);
+                if (!Number.isFinite(pathDist)) return { success: false, error: 'No connected local road path between these points.' };
                 const pathEdges = [];
                 for (let i = 1; i < pathNodeIds.length; i++) {
                     const edge = nodes[pathNodeIds[i - 1]].neighbors.find(n => n.id === pathNodeIds[i]);
@@ -289,31 +321,41 @@ class NavigatorsRouter {
                 }
 
                 const coords = [[startLat, startLon]];
-                let totalDist = minStartDist;
+                let totalDist = minStartDist + pathDist + minEndDist;
+                let totalDur = (minStartDist + minEndDist) / assumedSpeedMps;
 
                 for (const id of pathNodeIds) {
                     const n = nodes[id];
                     coords.push([origin.lat + n.y / metersPerDegree, origin.lon + n.x / lonScale]);
                 }
                 coords.push([endLat, endLon]);
-                totalDist += gScore.get(arrive) + minEndDist;
 
+                for (const edge of pathEdges) {
+                    if (edge) totalDur += edge.dist / (edge.speed || assumedSpeedMps);
+                }
+
+                const firstEdge = pathEdges[0];
+                const departDist = minStartDist + (firstEdge ? firstEdge.dist : 0);
+                const departSpeed = firstEdge?.speed || assumedSpeedMps;
                 const steps = [{
-                    instruction: 'Head along the local road network',
+                    instruction: firstEdge?.roadName ? `Head on ${firstEdge.roadName}` : 'Head along the local road network',
                     type: 'depart',
                     modifier: '',
-                    distance_m: Math.max(0, totalDist),
-                    duration_s: Math.round(totalDist / assumedSpeedMps),
+                    roadName: firstEdge?.roadName || 'road',
+                    distance_m: Math.round(departDist),
+                    duration_s: Math.round(departDist / departSpeed),
                     location: coords[0]
                 }];
-                let lastRoad = '';
+                let lastRoad = firstEdge?.roadName || '';
                 let pendingEdge = null;
                 for (let i = 1; i < pathEdges.length; i++) {
                     const edge = pathEdges[i];
                     if (!edge || !edge.roadName) continue;
+                    const segSpeed = edge.speed || assumedSpeedMps;
+                    const segDur = edge.dist / segSpeed;
                     if (edge.roadName === lastRoad && pendingEdge) {
                         pendingEdge.distance_m += edge.dist;
-                        pendingEdge.duration_s = Math.round(pendingEdge.distance_m / assumedSpeedMps);
+                        pendingEdge.duration_s += segDur;
                         continue;
                     }
                     lastRoad = edge.roadName;
@@ -323,16 +365,20 @@ class NavigatorsRouter {
                         modifier: 'straight',
                         roadName: edge.roadName,
                         distance_m: edge.dist,
-                        duration_s: Math.round(edge.dist / assumedSpeedMps),
+                        duration_s: segDur,
                         location: coords[i + 1]
                     };
                     steps.push(pendingEdge);
+                }
+                for (const s of steps) {
+                    s.distance_m = Math.round(s.distance_m);
+                    s.duration_s = Math.round(s.duration_s);
                 }
                 steps.push({
                     instruction: 'Arrive at destination',
                     type: 'arrive',
                     modifier: '',
-                    distance_m: minEndDist,
+                    distance_m: Math.round(minEndDist),
                     duration_s: Math.round(minEndDist / assumedSpeedMps),
                     location: [endLat, endLon]
                 });
@@ -341,19 +387,21 @@ class NavigatorsRouter {
                     source: 'local_astar',
                     mode,
                     distance_m: Math.round(totalDist),
-                    duration_s: Math.max(15, Math.round(totalDist / assumedSpeedMps)),
+                    duration_s: Math.max(15, Math.round(totalDur)),
                     coordinates: coords,
                     steps,
-                    routeId: `local|${Math.round(totalDist)}|${pathNodeIds.length}`
+                    routeId: NavigatorsRouter.hashRoute(coords, 'local_astar', mode)
                 };
                 return { success: true, ...routeObj, routes: [routeObj] };
             }
 
             openSet.delete(current);
             const currNode = nodes[current];
+            const currentG = gScore.get(current);
+            if (!Number.isFinite(currentG)) continue;
             for (const neighbor of currNode.neighbors) {
                 const neighborId = neighbor.id;
-                const tentativeG = gScore.get(current) + neighbor.dist;
+                const tentativeG = currentG + neighbor.dist;
                 if (!gScore.has(neighborId) || tentativeG < gScore.get(neighborId)) {
                     cameFrom.set(neighborId, current);
                     cameFromEdge.set(neighborId, neighbor);

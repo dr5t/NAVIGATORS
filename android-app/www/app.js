@@ -254,8 +254,13 @@
     function cameraTarget() {
         const fix = state.lastFix;
         if (!fix) return null;
-        const nav = state.nav;
-        return nav && nav.appearance ? { lat: nav.appearance[2], lon: nav.appearance[3] } : fix;
+        const app = state.nav && state.nav.appearance;
+        if (app && Array.isArray(app.snapped) && Number.isFinite(app.snapped[0]) && Number.isFinite(app.snapped[1])) {
+            return { lat: app.snapped[0], lon: app.snapped[1] };
+        }
+        return app && Number.isFinite(app.lat) && Number.isFinite(app.lon)
+            ? { lat: app.lat, lon: app.lon }
+            : fix;
     }
 
     function followCamera(target) {
@@ -633,8 +638,9 @@
                 origin,
                 destination: dest,
                 mode: state.navMode,
-                route: state.routes[0],
-                corridorRoads: state.activeLocalMap?.data?.roads?.slice(0, 200) || []
+                routes: state.routes.map(({ _index, ...rest }) => rest),
+                selectedRouteIdx: state.selectedRouteIdx,
+                route: state.routes[state.selectedRouteIdx]
             });
         } catch (err) {
             $('route-status-text').textContent = err.message || 'No route found for current coverage';
@@ -663,6 +669,17 @@
                 state.selectedRouteIdx = idx;
                 renderRouteOptions();
                 drawRoutePolylines();
+                const chosen = state.routes[idx];
+                if (chosen && state.selectedDest) {
+                    mapStore.saveActiveRoute({
+                        origin: getCurrentOrigin(),
+                        destination: state.selectedDest,
+                        mode: state.navMode,
+                        routes: state.routes.map(({ _index, ...rest }) => rest),
+                        selectedRouteIdx: idx,
+                        route: chosen
+                    }).catch(() => {});
+                }
             });
             container.appendChild(card);
         });
@@ -715,14 +732,15 @@
         prepareRouteCorridor();
     }
 
-    async function exitTurnByTurnNavigation() {
+    async function exitTurnByTurnNavigation(options = {}) {
         state.activeRoute = null;
         state.nav = null;
         state.navFollowCamera = true;
         setRerouting(false);
-        silenceSpeech();
+        if (!options.preserveSpeech) silenceSpeech();
         await mapStore.releaseCorridors();
         await mapStore.clearNavigation('last_navigation');
+        await mapStore.clearActiveRoute();
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
             await engine.start('vehicle', state.stepLength);
@@ -741,9 +759,12 @@
         return {
             index: RouteProgress.index(route),
             appearance: appearance || null,
+            needsResync: Boolean(appearance),
             startedAt: Date.now(),
             elapsed: 0,
             routeVersion: 1,
+            rerouteSeq: 0,
+            lastPersistAt: 0,
             offCount: 0,
             lastRerouteAt: 0,
             rerouteTried: false,
@@ -758,7 +779,7 @@
         state.nav.arrived = true;
         speakText('You have arrived at your destination');
         showToast('Arrived at destination');
-        exitTurnByTurnNavigation();
+        exitTurnByTurnNavigation({ preserveSpeech: true });
     }
 
     function renderActiveStep(stepIdx, distToManeuver, remDist, remDur, speedMps, progress) {
@@ -812,13 +833,19 @@
     }
 
     function routeSample(payload) {
+        if (!payload || !Number.isFinite(payload.estimated_lat) || !Number.isFinite(payload.estimated_lon)) return null;
         const gState = payload.gnss_state || 'STANDBY';
-        const reliable = payload.status === 'active' && gState === 'NORMAL' && payload.gnss_available === true;
         const accuracy = Number.isFinite(payload.position_error) ? payload.position_error : (Number.isFinite(payload.gnss_accuracy) ? payload.gnss_accuracy : 40);
+        const normalGnss = payload.status === 'active' && gState === 'NORMAL' && payload.gnss_available === true;
+        const gnssTrusted = normalGnss && accuracy <= 30;
+        const drReliable = payload.status === 'active' &&
+            (gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED' || gState === 'REACQUIRING') &&
+            payload.has_imu === true && !payload.low_confidence && accuracy <= 45;
+        const canAdvance = normalGnss || drReliable;
         let heading = Number.isFinite(payload.heading) ? payload.heading : null;
         if (heading === null && payload.speed > 0.8 && state.activeRoute) {
             const idx = RouteProgress.index(state.activeRoute);
-            const seg = state.nav && state.nav.appearance ? state.nav.appearance.seg : 0;
+            const seg = state.nav && state.nav.appearance && Number.isInteger(state.nav.appearance.seg) ? state.nav.appearance.seg : 0;
             const a = idx.coords[seg];
             const b = idx.coords[seg + 1];
             if (a && b) heading = Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]);
@@ -827,37 +854,58 @@
             lat: payload.estimated_lat,
             lon: payload.estimated_lon,
             heading,
-            reliable,
-            teleported: Boolean(state.nav && !state.nav.appearance),
-            positionError: Math.min(250, Math.max(accuracy, reliable ? 15 : 45)),
+            reliable: normalGnss,
+            gnssTrusted,
+            drReliable,
+            canAdvance,
+            teleported: Boolean(state.nav && (!state.nav.appearance || (gnssTrusted && state.nav.needsResync))),
+            positionError: Math.min(250, Math.max(accuracy, normalGnss ? 15 : 45)),
             speed: payload.speed
         };
     }
 
-    function arrivalEligible(sample, summary) {
-        if (!sample.reliable || summary.remaining > 25) return false;
+    function arrivalEligible(sample, summary, index, along) {
+        if (!sample || !sample.gnssTrusted || !index || !summary) return false;
         const dest = state.selectedDest;
         if (!dest) return false;
-        return haversineMeters(sample.lat, sample.lon, dest.lat, dest.lon) <= 30;
+        const total = index.total || 0;
+        const completed = total <= 35 ? (along >= total * 0.5) : (along >= total * 0.85 && summary.remaining <= 25);
+        if (!completed) return false;
+        return haversineMeters(sample.lat, sample.lon, dest.lat, dest.lon) <= 25;
     }
 
     function updateActiveNavigationProgress(payload) {
         const nav = state.nav;
         if (!nav || !state.activeRoute) return;
-        if (!Number.isFinite(payload.estimated_lat) || !Number.isFinite(payload.estimated_lon)) return;
         const sample = routeSample(payload);
-        const advanced = RouteProgress.advance(nav.index, nav.appearance, sample, { reliable: sample.reliable, teleported: sample.teleported });
+        if (!sample) return;
+        const advanced = RouteProgress.advance(nav.index, nav.appearance, sample, {
+            canAdvance: sample.canAdvance,
+            drMode: !sample.gnssTrusted,
+            teleported: sample.teleported
+        });
         if (!advanced || !advanced.appearance) return;
-        if (sample.reliable || !nav.appearance) nav.appearance = advanced.appearance;
+        if (sample.canAdvance || !nav.appearance) {
+            nav.appearance = advanced.appearance;
+            if (sample.gnssTrusted) nav.needsResync = false;
+        }
 
         const summary = RouteProgress.summary(nav.index, nav.appearance, state.navMode);
-        const progress = nav.index.total > 0 ? nav.appearance.along / nav.index.total : 0;
+        const along = nav.appearance ? nav.appearance.along : 0;
+        const progress = nav.index.total > 0 ? along / nav.index.total : 0;
         renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload.speed, progress);
         followCamera(cameraTarget());
 
-        if (arrivalEligible(sample, summary)) {
+        if (arrivalEligible(sample, summary, nav.index, along)) {
             arrive();
             return;
+        }
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const stepChanged = nav.lastPersistedStep !== summary.maneuverIdx;
+        if (sample.canAdvance && (stepChanged || now - (nav.lastPersistAt || 0) >= 5000)) {
+            nav.lastPersistAt = now;
+            nav.lastPersistedStep = summary.maneuverIdx;
+            persistNavigation();
         }
         maybeReroute(sample, advanced, summary, payload);
         maybeVoice(payload, sample, advanced, summary);
@@ -939,35 +987,40 @@
         return Math.min(75, Math.max(30, sample.positionError * 1.6));
     }
 
-    async function rerouteWithLocal(origin, dest, mode) {
-        if (!state.activeLocalMap) return null;
-        return router.routeOffline(origin.lat, origin.lon, dest.lat, dest.lon, state.activeLocalMap, mode);
+    function sameDest(a, b) {
+        return Boolean(a && b && Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6);
     }
 
     async function requestReroute(origin) {
         const nav = state.nav;
         const dest = state.selectedDest;
-        if (!nav || !dest || nav.arrived) return;
+        if (!nav || !dest || nav.arrived || state.uiMode !== 'nav') return;
         const session = nav;
         const version = nav.routeVersion;
+        const reqId = (nav.rerouteSeq = (nav.rerouteSeq || 0) + 1);
         const mode = state.navMode === 'walking' ? 'walking' : 'driving';
         nav.rerouting = true;
         nav.rerouteTried = true;
         setRerouting(true);
         let result = null;
         try {
-            result = state.online
-                ? await router.route(origin.lat, origin.lon, dest.lat, dest.lon, null, { mode, isOnline: true })
-                : await rerouteWithLocal(origin, dest, mode);
+            result = await router.route(
+                origin.lat, origin.lon, dest.lat, dest.lon,
+                state.activeLocalMap,
+                { mode, isOnline: state.online, forceOffline: false }
+            );
         } catch (e) {
             result = null;
         }
-        if (state.nav !== session) return;
-        nav.rerouting = false;
+        if (!state.nav || state.nav !== session || session.arrived || state.uiMode !== 'nav' ||
+            session.routeVersion !== version || session.rerouteSeq !== reqId || !sameDest(state.selectedDest, dest)) {
+            return;
+        }
+        session.rerouting = false;
         setRerouting(false);
-        nav.lastRerouteAt = Date.now();
+        session.lastRerouteAt = Date.now();
         const route = result && result.success ? result.routes?.[0] : null;
-        if (nav.routeVersion !== version || state.selectedDest !== dest || !NavigatorsRouter.isValid(route, origin, dest)) {
+        if (!NavigatorsRouter.isValid(route, origin, dest)) {
             showToast(state.online
                 ? 'Could not update the route. Keeping current route.'
                 : (state.activeLocalMap ? 'Offline rerouting failed. Keeping current route.' : 'Offline rerouting unavailable: download this area.'), 4000);
@@ -976,10 +1029,10 @@
         state.activeRoute = route;
         state.routes = [route];
         state.selectedRouteIdx = 0;
-        nav.index = RouteProgress.index(route);
-        nav.appearance = null;
-        nav.offCount = 0;
-        nav.routeVersion = version + 1;
+        session.index = RouteProgress.index(route);
+        session.appearance = null;
+        session.offCount = 0;
+        session.routeVersion = version + 1;
         drawRoutePolylines();
         speakText('Rerouting complete. Continue on the new route');
         persistNavigation();
@@ -989,9 +1042,9 @@
     function maybeReroute(sample, advanced, summary) {
         const nav = state.nav;
         if (!nav || nav.rerouting || nav.arrived || state.uiMode !== 'nav') return;
-        const off = advanced.offRoute && advanced.offDistance > deviationThreshold(sample);
-        nav.offCount = off && sample.reliable ? nav.offCount + 1 : 0;
-        if (!sample.reliable || nav.offCount < 4) return;
+        const off = Boolean(sample?.gnssTrusted && advanced.offRoute && advanced.offDistance > deviationThreshold(sample));
+        nav.offCount = off ? nav.offCount + 1 : 0;
+        if (!sample?.gnssTrusted || nav.offCount < 4) return;
         if (Date.now() - nav.lastRerouteAt < 25000) return;
         if (summary.remaining < 30) return;
         requestReroute({ lat: sample.lat, lon: sample.lon });
@@ -1018,51 +1071,39 @@
         if (payload) await mapStore.saveNavigation('last_navigation', payload);
     }
 
-    function restoreNavigation(saved) {
+    async function restoreNavigation(saved) {
         if (!saved || !saved.destination || !Array.isArray(saved.routes) || !saved.routes.length) return false;
-        const routes = saved.routes.filter(r => NavigatorsRouter.isValid(r, null, null));
-        const activeIdx = Number.isInteger(saved.activeRoute) ? saved.activeRoute : saved.selectedRouteIdx;
-        if (!routes.length || activeIdx < 0 || activeIdx >= saved.routes.length) return false;
+        const validRoutes = saved.routes.filter(r => NavigatorsRouter.isValid(r, null, null));
+        const requestedIdx = Number.isInteger(saved.selectedRouteIdx) ? saved.selectedRouteIdx : saved.activeRoute;
+        const targetCandidate = Number.isInteger(requestedIdx) ? saved.routes[requestedIdx] : null;
+        let activeIdx = validRoutes.indexOf(targetCandidate);
+        if (activeIdx < 0) activeIdx = 0;
+        if (!validRoutes.length || !validRoutes[activeIdx]) return false;
+
         state.selectedOrigin = saved.origin || null;
         state.selectedDest = saved.destination;
         state.navMode = saved.mode || 'driving';
-        state.routes = saved.routes;
+        state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
-        state.activeRoute = saved.routes[activeIdx];
-        state.nav = newNavigation(state.activeRoute, RouteProgress.validAppearance(saved.appearance, state.activeRoute.coordinates.length) ? saved.appearance : null);
+        state.activeRoute = validRoutes[activeIdx];
+
+        const restoredApp = RouteProgress.validAppearance(saved.appearance, state.activeRoute.coordinates.length)
+            ? saved.appearance
+            : null;
+        state.nav = newNavigation(state.activeRoute, restoredApp);
         state.nav.corridor = saved.corridor || null;
         voice.reset();
+        if (destMarker && map) map.removeLayer(destMarker);
+        if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
         setUiMode('nav');
+        drawRoutePolylines();
         const { index } = state.nav;
-        renderActiveStep(0, index.maneuverAlong[0] || index.total, index.total, state.activeRoute.duration_s, 0, 0);
-        engine.start(state.navMode === 'walking' ? 'walking' : 'vehicle', state.stepLength);
+        const summary = RouteProgress.summary(index, state.nav.appearance, state.navMode);
+        const along = state.nav.appearance ? state.nav.appearance.along : 0;
+        const progress = index.total > 0 ? along / index.total : 0;
+        renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, 0, progress);
+        if (engine) await engine.start(state.navMode === 'walking' ? 'walking' : 'vehicle', state.stepLength);
         return true;
-    }
-
-    function tileY(lat, n) {
-        const rad = lat * Math.PI / 180;
-        return Math.floor((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n);
-    }
-
-    function corridorTileCoordinates(coords, radiusMeters) {
-        const keys = [];
-        const seen = new Set();
-        const n = Math.pow(2, 16);
-        for (const [lat, lon] of coords) {
-            const x = Math.floor((lon + 180) / 360 * n);
-            const y = tileY(Math.min(85.05, lat), n);
-            const extent = Math.min(2, Math.max(0, Math.ceil(radiusMeters / 500)));
-            for (let dx = -extent; dx <= extent; dx++) {
-                for (let dy = -extent; dy <= extent; dy++) {
-                    const key = `standard:16:${x + dx}:${y + dy}`;
-                    if (seen.has(key)) continue;
-                    if (keys.length >= 900) return keys;
-                    seen.add(key);
-                    keys.push(key);
-                }
-            }
-        }
-        return keys;
     }
 
     async function prepareRouteCorridor() {
@@ -1070,17 +1111,18 @@
         const route = state.activeRoute;
         if (!nav || !route || !route.coordinates) return;
         const radius = Math.min(2500, Math.max(400, Math.round((route.distance_m || 0) * 0.04)));
-        const key = `${route.source}|${state.navMode}|${route.distance_m}|${route.coordinates.length}|${route.coordinates[route.coordinates.length - 1].join(',')}`;
+        const hash = route.routeId || NavigatorsRouter.hashRoute(route.coordinates, route.source || 'route', state.navMode);
+        const key = `corridor:${state.navMode}:${hash}`;
         if (nav.corridor && nav.corridor.key === key) return;
-        const map = state.activeLocalMap;
-        const roads = map ? filterCorridorRoads(map, route.coordinates, radius) : [];
+        const lm = state.activeLocalMap;
+        const roads = lm ? filterCorridorRoads(lm, route.coordinates, radius) : [];
         if (!roads.length) {
             nav.corridor = { key, radius, roadCount: 0 };
             return;
         }
         const bytes = new Blob([JSON.stringify(roads)]).size;
         showToast(`Saving offline route corridor (${formatBytes(bytes)})`);
-        const saved = await mapStore.putCorridor(key, { roads, origin: map.data.origin });
+        const saved = await mapStore.putCorridor(key, { roads, origin: lm.data.origin });
         if (!saved) {
             showToast('Route corridor not saved: local storage budget full', 4000);
             return;
@@ -1089,12 +1131,13 @@
         await persistNavigation();
     }
 
-    function filterCorridorRoads(map, coords, radius) {
+    function filterCorridorRoads(lm, coords, radius) {
+        if (!lm || !lm.data || !Array.isArray(coords) || !coords.length) return [];
         const selected = [];
-        for (const road of map.data.roads || []) {
-            if (!Array.isArray(road.points)) continue;
+        for (const road of lm.data.roads || []) {
+            if (!Array.isArray(road.points) || !road.points.length) continue;
             const hits = road.points.some(p => {
-                const [lat, lon] = map.toLatLon(p);
+                const [lat, lon] = lm.toLatLon(p);
                 return coords.some(c => haversineMeters(lat, lon, c[0], c[1]) <= radius);
             });
             if (hits) selected.push(road);
@@ -1646,7 +1689,11 @@
         window.addEventListener('online', () => updateNetworkBadge(true));
         window.addEventListener('offline', () => updateNetworkBadge(false));
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) checkPermissionsAndCapabilities();
+            if (document.hidden) {
+                if (state.uiMode === 'nav') persistNavigation();
+            } else {
+                checkPermissionsAndCapabilities();
+            }
         });
     }
 
@@ -1683,7 +1730,7 @@
         }
 
         const previous = await mapStore.getNavigation('last_navigation');
-        const restored = restoreNavigation(previous);
+        const restored = await restoreNavigation(previous);
         if (!restored) {
             await releaseNavigation(previous);
             const savedRoute = await mapStore.getActiveRoute();
@@ -1691,8 +1738,14 @@
                 state.selectedDest = savedRoute.destination;
                 state.selectedOrigin = savedRoute.origin || null;
                 state.navMode = savedRoute.mode || 'driving';
-                state.routes = [savedRoute.route];
-                state.selectedRouteIdx = 0;
+                state.routes = Array.isArray(savedRoute.routes) && savedRoute.routes.length
+                    ? savedRoute.routes
+                    : [savedRoute.route];
+                state.selectedRouteIdx = Number.isInteger(savedRoute.selectedRouteIdx) &&
+                    savedRoute.selectedRouteIdx >= 0 &&
+                    savedRoute.selectedRouteIdx < state.routes.length
+                    ? savedRoute.selectedRouteIdx
+                    : 0;
             }
             await engine.start('vehicle', state.stepLength);
         }

@@ -57,7 +57,6 @@ class XMapsMapStore {
     async getTile(key) {
         try {
             const record = await this._tx('tiles', 'readonly', s => s.get(key));
-            if (record && record.pinned) return record.blob;
             if (record && record.blob) {
                 record.lastAccess = Date.now();
                 this._tx('tiles', 'readwrite', s => s.put(record)).catch(() => {});
@@ -136,7 +135,6 @@ class XMapsMapStore {
 
     async clearTileCache() {
         await this._tx('tiles', 'readwrite', s => s.clear());
-        await this._tx('corridors', 'readwrite', s => s.clear());
     }
 
     async listRegions() {
@@ -209,8 +207,14 @@ class XMapsMapStore {
             .map(way => ({
                 id: String(way.id),
                 name: way.tags?.name || way.tags?.highway || 'Road',
+                highway: way.tags?.highway || '',
+                access: way.tags?.access || '',
+                foot: way.tags?.foot || '',
+                motor_vehicle: way.tags?.motor_vehicle || '',
+                vehicle: way.tags?.vehicle || '',
+                junction: way.tags?.junction || '',
                 speed_limit: parseFloat(way.tags?.maxspeed) || 50.0,
-                one_way: way.tags?.oneway === 'yes',
+                one_way: way.tags?.oneway === '-1' ? -1 : (way.tags?.oneway === 'yes' || way.tags?.junction === 'roundabout'),
                 points: way.geometry.map(pt => [
                     (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
                     (pt.lat - lat) * scale

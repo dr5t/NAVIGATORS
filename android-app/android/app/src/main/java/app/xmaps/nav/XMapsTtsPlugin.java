@@ -19,7 +19,8 @@ import java.util.Set;
 public class XMapsTtsPlugin extends Plugin implements TextToSpeech.OnInitListener {
 
     private TextToSpeech engine;
-    private boolean ready = false;
+    private volatile boolean ready = false;
+    private String pendingText = null;
 
     @Override
     public void load() {
@@ -28,30 +29,49 @@ public class XMapsTtsPlugin extends Plugin implements TextToSpeech.OnInitListene
     }
 
     @Override
-    public void onInit(int status) {
+    public synchronized void onInit(int status) {
         if (status != TextToSpeech.SUCCESS || engine == null) {
             return;
         }
-        engine.setLanguage(Locale.getDefault());
+        int langRes = engine.setLanguage(Locale.getDefault());
+        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.US);
+        }
         ready = true;
+        if (pendingText != null && !pendingText.isEmpty()) {
+            flushSpeak(pendingText);
+            pendingText = null;
+        }
     }
 
-    @PluginMethod
-    public void speak(PluginCall call) {
-        String text = call.getString("text", "");
-        if (text == null || text.isEmpty() || engine == null || !ready) {
-            call.resolve();
-            return;
-        }
+    private void flushSpeak(String text) {
+        if (engine == null || text == null || text.isEmpty()) return;
         engine.stop();
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "xmaps");
+    }
+
+    @PluginMethod
+    public synchronized void speak(PluginCall call) {
+        String text = call.getString("text", "");
+        if (text == null || text.isEmpty() || engine == null) {
+            call.resolve();
+            return;
+        }
+        if (!ready) {
+            pendingText = text;
+            call.resolve();
+            return;
+        }
+        pendingText = null;
+        flushSpeak(text);
         call.resolve();
     }
 
     @PluginMethod
-    public void stop(PluginCall call) {
+    public synchronized void stop(PluginCall call) {
+        pendingText = null;
         if (engine != null) engine.stop();
         call.resolve();
     }
@@ -95,13 +115,14 @@ public class XMapsTtsPlugin extends Plugin implements TextToSpeech.OnInitListene
     }
 
     @Override
-    protected void handleOnDestroy() {
+    protected synchronized void handleOnDestroy() {
+        pendingText = null;
+        ready = false;
         if (engine != null) {
             engine.stop();
             engine.shutdown();
             engine = null;
         }
-        ready = false;
         super.handleOnDestroy();
     }
 }
