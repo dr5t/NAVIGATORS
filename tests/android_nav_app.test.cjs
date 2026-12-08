@@ -1372,3 +1372,53 @@ test('saved places stay local without network and auto-load covering offline reg
     assert.equal(getEl('btn-start-navigation').disabled, true);
     assert.deepEqual(externalUrls, []);
 });
+
+test('multi-stop data model validates stops, reorders/edits cleanly, caps stops, and persists across restart', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const ui1 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store1 = new ui1.ctx.XMapsMapStore(100);
+
+    ui1.ctx.window.setDestination(12.99, 77.61, 'Final Dest', 'End St');
+    const s1 = ui1.ctx.window.xmapsStops.add({ name: 'Fuel Stop', lat: 12.975, lon: 77.595 });
+    const s2 = ui1.ctx.window.xmapsStops.add({ name: 'Coffee Stop', lat: 12.98, lon: 77.6 });
+    assert.ok(s1 && s2);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 2);
+
+    assert.equal(ui1.ctx.window.xmapsStops.move(1, 0), true);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll()[0].name, 'Coffee Stop');
+    const edited = ui1.ctx.window.xmapsStops.edit(0, { name: 'Roastery' });
+    assert.equal(edited.name, 'Roastery');
+    assert.equal(ui1.ctx.window.xmapsStops.getRemainingWaypoints().map(w => w.name).join(','), 'Roastery,Fuel Stop,Final Dest');
+
+    assert.equal(ui1.ctx.window.xmapsStops.remove(1), true);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 1);
+
+    for (let i = 0; i < 10; i++) {
+        ui1.ctx.window.xmapsStops.add({ name: `Extra ${i}`, lat: 12.91 + i * 0.002, lon: 77.51 + i * 0.002 });
+    }
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 8);
+    assert.equal(ui1.ctx.window.xmapsStops.add({ name: 'Overflow', lat: 12.999, lon: 77.599 }), false);
+
+    await store1.saveNavigation('last_navigation', {
+        destination: { name: 'Final Dest', lat: 12.99, lon: 77.61 },
+        stops: ui1.ctx.window.xmapsStops.getAll(),
+        activeStopIdx: 1,
+        optimizeStops: true,
+        mode: 'driving',
+        routes: [{
+            distance_m: 1200, duration_s: 90,
+            coordinates: [[12.9716, 77.5946], [12.99, 77.61]],
+            steps: [{ instruction: 'Drive', distance_m: 1200, duration_s: 90, location: [12.9716, 77.5946] }]
+        }]
+    });
+
+    const ui2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store2 = new ui2.ctx.XMapsMapStore(100);
+    const restoredDraft = store2.getStopsDraft();
+    assert.equal(restoredDraft.stops.length, 8);
+    const restoredNav = await store2.getNavigation('last_navigation');
+    assert.equal(restoredNav.activeStopIdx, 1);
+    assert.equal(restoredNav.optimizeStops, true);
+    assert.equal(restoredNav.stops.length, 8);
+});

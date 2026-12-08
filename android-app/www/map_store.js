@@ -735,6 +735,65 @@ class XMapsMapStore {
         if (typeof localStorage === 'undefined') return;
         localStorage.removeItem('xmaps_recent_destinations');
     }
+
+    _normalizeStop(stop, idx = 0) {
+        const normalized = this._normalizePlace(stop, 'saved');
+        if (!normalized) return null;
+        const rawId = typeof stop.stopId === 'string' && stop.stopId.trim()
+            ? stop.stopId.trim()
+            : `stop_${normalized.key}_${idx}`;
+        return {
+            stopId: rawId,
+            id: normalized.id,
+            key: normalized.key,
+            name: normalized.name,
+            address: normalized.address,
+            lat: normalized.lat,
+            lon: normalized.lon,
+            status: stop.status === 'completed' || stop.status === 'skipped' ? stop.status : 'pending'
+        };
+    }
+
+    normalizeStopList(stops, limit = 8) {
+        if (!Array.isArray(stops)) return [];
+        const clean = [];
+        for (let i = 0; i < stops.length && clean.length < limit; i++) {
+            const item = this._normalizeStop(stops[i], i);
+            if (item) clean.push(item);
+        }
+        return clean;
+    }
+
+    getStopsDraft() {
+        try {
+            if (typeof localStorage === 'undefined') return { stops: [], optimizeStops: false };
+            const raw = JSON.parse(localStorage.getItem('xmaps_multistop_draft') || 'null');
+            if (!raw || typeof raw !== 'object') return { stops: [], optimizeStops: false };
+            return {
+                stops: this.normalizeStopList(raw.stops),
+                optimizeStops: Boolean(raw.optimizeStops)
+            };
+        } catch {
+            return { stops: [], optimizeStops: false };
+        }
+    }
+
+    saveStopsDraft(stops, optimizeStops = false) {
+        const clean = this.normalizeStopList(stops);
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('xmaps_multistop_draft', JSON.stringify({
+                stops: clean,
+                optimizeStops: Boolean(optimizeStops),
+                updatedAt: Date.now()
+            }));
+        }
+        return clean;
+    }
+
+    clearStopsDraft() {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.removeItem('xmaps_multistop_draft');
+    }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

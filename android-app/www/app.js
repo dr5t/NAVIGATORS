@@ -27,6 +27,10 @@
         navMode: 'driving',
         selectedDest: null,
         selectedOrigin: null,
+        stops: [],
+        activeStopIdx: 0,
+        optimizeStops: false,
+        editingStopIdx: null,
         routes: [],
         selectedRouteIdx: 0,
         activeRoute: null,
@@ -748,6 +752,9 @@
             await mapStore.saveActiveRoute({
                 origin,
                 destination: dest,
+                stops: mapStore.normalizeStopList(state.stops),
+                activeStopIdx: state.activeStopIdx,
+                optimizeStops: state.optimizeStops,
                 mode: state.navMode,
                 routes: state.routes.map(({ _index, ...rest }) => rest),
                 selectedRouteIdx: state.selectedRouteIdx,
@@ -1169,6 +1176,9 @@
         return {
             destination: state.selectedDest,
             origin: state.selectedOrigin,
+            stops: mapStore.normalizeStopList(state.stops),
+            activeStopIdx: state.activeStopIdx,
+            optimizeStops: Boolean(state.optimizeStops),
             mode: state.navMode,
             routes: state.routes.map(({ _index, ...rest }) => rest),
             selectedRouteIdx: state.selectedRouteIdx,
@@ -1177,6 +1187,69 @@
             corridor: nav.corridor
         };
     }
+
+    function persistStopsDraftState() {
+        mapStore.saveStopsDraft(state.stops, state.optimizeStops);
+    }
+
+    function addIntermediateStop(place) {
+        if (state.stops.length >= 8) {
+            showToast('Maximum 8 intermediate stops supported');
+            return false;
+        }
+        const normalized = mapStore._normalizeStop(place, state.stops.length);
+        if (!normalized) return false;
+        state.stops.push(normalized);
+        persistStopsDraftState();
+        return normalized;
+    }
+
+    function removeIntermediateStop(idx) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.stops.length) return false;
+        state.stops.splice(idx, 1);
+        if (state.activeStopIdx >= state.stops.length) {
+            state.activeStopIdx = Math.max(0, state.stops.length);
+        }
+        persistStopsDraftState();
+        return true;
+    }
+
+    function moveIntermediateStop(fromIdx, toIdx) {
+        if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx)) return false;
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= state.stops.length || toIdx >= state.stops.length || fromIdx === toIdx) return false;
+        const [item] = state.stops.splice(fromIdx, 1);
+        state.stops.splice(toIdx, 0, item);
+        persistStopsDraftState();
+        return true;
+    }
+
+    function editIntermediateStop(idx, patch) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.stops.length || !patch || typeof patch !== 'object') return null;
+        const merged = mapStore._normalizeStop({ ...state.stops[idx], ...patch, stopId: state.stops[idx].stopId }, idx);
+        if (!merged) return null;
+        state.stops[idx] = merged;
+        persistStopsDraftState();
+        return merged;
+    }
+
+    function getRemainingStops() {
+        return state.stops.filter((s, i) => i >= state.activeStopIdx && s.status === 'pending');
+    }
+
+    function getRemainingWaypoints() {
+        const list = [...getRemainingStops()];
+        if (state.selectedDest) list.push(state.selectedDest);
+        return list;
+    }
+
+    window.xmapsStops = {
+        add: addIntermediateStop,
+        remove: removeIntermediateStop,
+        move: moveIntermediateStop,
+        edit: editIntermediateStop,
+        getAll: () => [...state.stops],
+        getRemainingWaypoints
+    };
 
     async function persistNavigation() {
         const payload = serializeNavigation();
@@ -1194,6 +1267,9 @@
 
         state.selectedOrigin = saved.origin || null;
         state.selectedDest = saved.destination;
+        state.stops = mapStore.normalizeStopList(saved.stops);
+        state.activeStopIdx = Number.isInteger(saved.activeStopIdx) ? Math.max(0, Math.min(saved.activeStopIdx, state.stops.length)) : 0;
+        state.optimizeStops = Boolean(saved.optimizeStops);
         state.navMode = saved.mode || 'driving';
         state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
