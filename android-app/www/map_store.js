@@ -17,6 +17,15 @@ class XMapsMapStore {
         this.db = null;
         this.memoryTileIndex = new Map();
         this.activeDownloads = new Map();
+        this.protectedRegionIds = new Set();
+    }
+
+    setProtectedRegions(ids = []) {
+        this.protectedRegionIds = new Set(Array.isArray(ids) ? ids.filter(Boolean) : []);
+    }
+
+    isRegionProtected(id) {
+        return this.protectedRegionIds.has(id);
     }
 
     _readPrefs() {
@@ -848,6 +857,9 @@ class XMapsMapStore {
     }
 
     async deleteRegion(id) {
+        if (this.protectedRegionIds.has(id)) {
+            throw new Error('Cannot delete an offline region required by active navigation.');
+        }
         await this._tx('regions', 'readwrite', s => s.delete(id));
     }
 

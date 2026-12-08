@@ -57,6 +57,7 @@
         offlinePickCenter: null,
         offlineRenameId: null,
         pendingOfflineConfirm: null,
+        activeRegionId: null,
         activeLocalMap: null,
         lastFix: null,
         lastEstimate: null,
@@ -474,13 +475,14 @@
             const b = reg?.bbox;
             if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) return;
             const isReady = !reg.status || reg.status === 'ready';
-            const color = isReady ? '#1A73E8' : '#EA4335';
+            const isProtected = mapStore.isRegionProtected(reg.id);
+            const color = isProtected ? '#1E8E3E' : (isReady ? '#1A73E8' : '#EA4335');
             const opts = {
                 color,
-                weight: 2,
-                opacity: isReady ? 0.7 : 0.65,
+                weight: isProtected ? 2.5 : 2,
+                opacity: isReady ? 0.75 : 0.65,
                 fillColor: color,
-                fillOpacity: isReady ? 0.08 : 0.04,
+                fillOpacity: isProtected ? 0.12 : (isReady ? 0.08 : 0.04),
                 dashArray: isReady ? null : '5 5'
             };
             const shape = typeof L.rectangle === 'function'
@@ -701,7 +703,7 @@
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
             updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
-            if (!state.activeLocalMap) {
+            if (!state.activeLocalMap || !state.activeLocalMap.contains(payload.estimated_lat, payload.estimated_lon)) {
                 loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
@@ -710,13 +712,48 @@
         }
     }
 
+    function syncProtectedRegions(regionsList = null) {
+        if (state.uiMode !== 'nav') {
+            mapStore.setProtectedRegions([]);
+            return [];
+        }
+        const ids = new Set();
+        if (state.activeRegionId) ids.add(state.activeRegionId);
+        const navPoints = [];
+        if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+            navPoints.push(state.lastFix);
+        }
+        if (Array.isArray(state.stops)) {
+            state.stops.slice(state.activeStopIdx || 0).forEach(s => {
+                if (s && Number.isFinite(s.lat) && Number.isFinite(s.lon)) navPoints.push(s);
+            });
+        }
+        if (state.selectedDest && Number.isFinite(state.selectedDest.lat) && Number.isFinite(state.selectedDest.lon)) {
+            navPoints.push(state.selectedDest);
+        }
+        if (Array.isArray(regionsList)) {
+            regionsList.forEach(reg => {
+                if (!reg || reg.status !== 'ready' || !Array.isArray(reg.bbox) || reg.bbox.length !== 4) return;
+                const [s, w, n, e] = reg.bbox;
+                if (navPoints.some(pt => pt.lat >= s && pt.lat <= n && pt.lon >= w && pt.lon <= e)) {
+                    ids.add(reg.id);
+                }
+            });
+        }
+        const result = Array.from(ids);
+        mapStore.setProtectedRegions(result);
+        return result;
+    }
+
     async function loadMatchingOfflineRegion(lat, lon) {
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg.data || !reg.bbox) continue;
             const [s, w, n, e] = reg.bbox;
             if (lat >= s && lat <= n && lon >= w && lon <= e) {
-                activateLocalRegion(reg, false);
+                if (state.activeRegionId !== reg.id) {
+                    activateLocalRegion(reg, false);
+                }
                 return;
             }
         }
@@ -724,8 +761,17 @@
 
     function activateLocalRegion(regionRecord, centerMap = true) {
         try {
+            if (mapStore.validateRegionRecord) {
+                const check = mapStore.validateRegionRecord(regionRecord);
+                if (!check.valid) {
+                    showToast('Offline region is incomplete or corrupted');
+                    return null;
+                }
+            }
             const lm = new LocalMap(regionRecord.data);
             state.activeLocalMap = lm;
+            state.activeRegionId = regionRecord.id || null;
+            syncProtectedRegions([regionRecord]);
             if (engine) engine.setLocalMap(lm);
             drawOfflineVectorOverlay();
             if (centerMap && map) lm.centerView(map);
@@ -742,7 +788,7 @@
         if (state.activeLocalMap && pts.every(p => state.activeLocalMap.contains(p.lat, p.lon))) {
             return state.activeLocalMap;
         }
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg?.data?.roads?.length) continue;
             try {
@@ -751,6 +797,18 @@
                     return activateLocalRegion(reg, false);
                 }
             } catch {
+            }
+        }
+        if (pts.length > 1) {
+            for (const reg of regions) {
+                if (!reg?.data?.roads?.length) continue;
+                try {
+                    const lm = new LocalMap(reg.data);
+                    if (lm.contains(pts[0].lat, pts[0].lon)) {
+                        return activateLocalRegion(reg, false);
+                    }
+                } catch {
+                }
             }
         }
         return state.activeLocalMap;
@@ -919,6 +977,12 @@
 
     function setUiMode(mode) {
         state.uiMode = mode;
+        if (mode === 'nav') {
+            syncProtectedRegions();
+            mapStore.listRegions({ validOnly: true }).then(syncProtectedRegions).catch(() => {});
+        } else {
+            syncProtectedRegions();
+        }
         document.body.classList.remove('mode-explore', 'mode-route', 'mode-nav', 'has-sheet');
         document.body.classList.add(`mode-${mode === 'destination' ? 'explore' : mode}`);
 
@@ -1922,7 +1986,7 @@
         }
 
         const lower = trimmed.toLowerCase();
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             const lm = reg.data ? new LocalMap(reg.data) : null;
             if (!lm) continue;
@@ -2231,6 +2295,7 @@
         $('offline-net-warning').classList.toggle('hidden', state.online);
 
         const regions = await mapStore.listRegions();
+        syncProtectedRegions(regions);
         drawOfflineCoverageOverlay(regions);
 
         const container = $('offline-regions-list');
@@ -2244,16 +2309,20 @@
             card.className = 'region-card';
             const status = reg.status || 'ready';
             const isReady = status === 'ready';
+            const isProtected = isReady && mapStore.isRegionProtected(reg.id);
             const dateStr = reg.downloadedAt ? new Date(reg.downloadedAt).toLocaleDateString() : '';
-            const statusLabel = status === 'ready'
-                ? 'Ready'
-                : status === 'downloading'
-                    ? 'Downloading'
-                    : status === 'cancelled'
-                        ? 'Cancelled'
-                        : status === 'corrupted'
-                            ? 'Corrupted'
-                            : 'Failed';
+            const statusClass = isProtected ? 'protected' : status;
+            const statusLabel = isProtected
+                ? 'In Use'
+                : status === 'ready'
+                    ? 'Ready'
+                    : status === 'downloading'
+                        ? 'Downloading'
+                        : status === 'cancelled'
+                            ? 'Cancelled'
+                            : status === 'corrupted'
+                                ? 'Corrupted'
+                                : 'Failed';
             const errHtml = !isReady && reg.error ? `<div class="region-meta">${reg.error}</div>` : '';
             let actionsHtml = '';
             if (isReady) {
@@ -2261,7 +2330,7 @@
                     <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
                     <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
                     <button class="btn-outline-sm" data-act="update" type="button">Update</button>
-                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button"${isProtected ? ' disabled' : ''}>Delete</button>
                 `;
             } else if (status === 'downloading') {
                 actionsHtml = `<button class="btn-danger-text" data-act="cancel" type="button">Cancel</button>`;
@@ -2276,7 +2345,7 @@
             card.innerHTML = `
                 <div class="region-head">
                     <span class="region-name"></span>
-                    <span class="status-pill status-${status}">${statusLabel}</span>
+                    <span class="status-pill status-${statusClass}">${statusLabel}</span>
                     <span class="result-badge">${formatBytes(reg.sizeBytes || 0)}</span>
                 </div>
                 <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(1)} km · ${dateStr}</div>
@@ -2316,13 +2385,26 @@
             if (status !== 'downloading') {
                 card.querySelector('[data-act="rename"]').addEventListener('click', () => openOfflineRename(reg));
                 card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                    if (mapStore.isRegionProtected(reg.id)) {
+                        showToast('Cannot delete region active in navigation');
+                        return;
+                    }
                     requestOfflineConfirm({
                         text: `Delete offline region "${reg.name}" (${formatBytes(reg.sizeBytes || 0)})?`,
                         confirmLabel: 'Delete',
                         onConfirm: async () => {
-                            await mapStore.deleteRegion(reg.id);
-                            await refreshOfflineModal();
-                            showToast('Offline region deleted');
+                            try {
+                                await mapStore.deleteRegion(reg.id);
+                                if (state.activeRegionId === reg.id) {
+                                    state.activeRegionId = null;
+                                    state.activeLocalMap = null;
+                                    drawOfflineVectorOverlay();
+                                }
+                                await refreshOfflineModal();
+                                showToast('Offline region deleted');
+                            } catch (err) {
+                                showToast(err.message || 'Cannot delete region');
+                            }
                         }
                     });
                 });
@@ -2956,7 +3038,7 @@
         await engine.initModel();
         if (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled) await selectVoice();
 
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         if (regions.length && regions[0].data) {
             activateLocalRegion(regions[0], false);
         }
