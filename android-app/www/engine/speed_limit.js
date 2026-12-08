@@ -164,10 +164,82 @@
         };
     }
 
+    class OverspeedMonitor {
+        constructor({ debounceMs = 1500, hysteresisKmh = 2, cooldownMs = 20000, navSpeechGuardMs = 4500 } = {}) {
+            this.debounceMs = debounceMs;
+            this.hysteresisKmh = hysteresisKmh;
+            this.cooldownMs = cooldownMs;
+            this.navSpeechGuardMs = navSpeechGuardMs;
+            this.reset();
+        }
+
+        reset() {
+            this.active = false;
+            this.pendingSince = null;
+            this.lastAlertAt = -Infinity;
+            this.lastAlertKey = '';
+        }
+
+        evaluate({ telemetry, prefs, nowMs = Date.now(), muted = false, distToManeuver = Infinity, lastNavSpeechAt = -Infinity } = {}) {
+            const p = normalizeSpeedPrefs(prefs);
+            if (!telemetry || !telemetry.isVehicle || !p.enabled || !telemetry.limitValid || !telemetry.speedConfident ||
+                !Number.isFinite(telemetry.speedKmh) || telemetry.speedKmh < 5 || !Number.isFinite(telemetry.limitKmh)) {
+                this.active = false;
+                this.pendingSince = null;
+                return { active: false, visualWarning: false, speakText: null, suppressedReason: 'ineligible' };
+            }
+
+            const enterThreshold = telemetry.limitKmh + p.toleranceKmh;
+            const exitThreshold = telemetry.limitKmh + Math.max(0, p.toleranceKmh - this.hysteresisKmh);
+
+            if (!this.active) {
+                if (telemetry.speedKmh > enterThreshold) {
+                    if (this.pendingSince === null) this.pendingSince = nowMs;
+                    if (nowMs - this.pendingSince >= this.debounceMs) {
+                        this.active = true;
+                    }
+                } else {
+                    this.pendingSince = null;
+                }
+            } else if (telemetry.speedKmh < exitThreshold) {
+                this.active = false;
+                this.pendingSince = null;
+            }
+
+            if (!this.active) {
+                return { active: false, visualWarning: false, speakText: null, suppressedReason: null };
+            }
+
+            let speakText = null;
+            let suppressedReason = null;
+            if (!p.audioAlert || muted) {
+                suppressedReason = 'muted';
+            } else if ((Number.isFinite(distToManeuver) && distToManeuver <= 150) ||
+                       (Number.isFinite(lastNavSpeechAt) && (nowMs - lastNavSpeechAt) < this.navSpeechGuardMs)) {
+                suppressedReason = 'nav_priority';
+            } else {
+                const roadKey = `${telemetry.roadName || ''}|${telemetry.limitDisplayValue}${telemetry.limitDisplayUnit}`;
+                const cooledDown = (nowMs - this.lastAlertAt) >= this.cooldownMs;
+                const roadChanged = roadKey !== this.lastAlertKey && (nowMs - this.lastAlertAt) >= 5000;
+                if (cooledDown || roadChanged) {
+                    this.lastAlertAt = nowMs;
+                    this.lastAlertKey = roadKey;
+                    const unitPhrase = telemetry.limitDisplayUnit === 'mph' ? 'miles per hour' : 'kilometers per hour';
+                    speakText = `Speed limit ${telemetry.limitDisplayValue} ${unitPhrase}`;
+                } else {
+                    suppressedReason = 'cooldown';
+                }
+            }
+
+            return { active: true, visualWarning: true, speakText, suppressedReason };
+        }
+    }
+
     const api = {
         MPH_TO_KMH,
         KMH_TO_MPH,
         DEFAULT_PREFS,
+        OverspeedMonitor,
         parseMaxspeed,
         parseRoadSpeedMetadata,
         resolveSegmentLimit,

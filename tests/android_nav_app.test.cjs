@@ -2310,3 +2310,55 @@ test('Speed Limit PR 2: confidence-aware resolution, directional headings, unrel
     assert.equal(pedestrian.limitStatus, 'pedestrian');
     assert.equal(pedestrian.limitValid, false);
 });
+
+test('Speed Limit PR 3: overspeed debounce, hysteresis release, audio cooldown, nav speech guard, and mute suppression', () => {
+    const rt = loadAppRuntime();
+    const { XMapsSpeedLimit } = rt.ctx.window;
+    const mon = new XMapsSpeedLimit.OverspeedMonitor({ debounceMs: 1500, hysteresisKmh: 2, cooldownMs: 20000, navSpeechGuardMs: 4500 });
+    const prefs = { enabled: true, audioAlert: true, toleranceKmh: 5 };
+    const mkTel = (speedKmh, limitKmh = 50, extra = {}) => ({
+        isVehicle: true,
+        speedConfident: true,
+        limitValid: true,
+        speedKmh,
+        limitKmh,
+        limitDisplayValue: String(limitKmh),
+        limitDisplayUnit: 'km/h',
+        roadName: 'MG Road',
+        ...extra
+    });
+
+    let r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 1000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 2000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 2600, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, 'Speed limit 50 kilometers per hour');
+
+    r = mon.evaluate({ telemetry: mkTel(54), prefs, nowMs: 3200, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'cooldown');
+
+    r = mon.evaluate({ telemetry: mkTel(52), prefs, nowMs: 4000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+
+    mon.reset();
+    mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 10000, muted: true, distToManeuver: 400 });
+    r = mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 12000, muted: true, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'muted');
+
+    mon.reset();
+    mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 20000, muted: false, distToManeuver: 100 });
+    r = mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 22000, muted: false, distToManeuver: 100 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'nav_priority');
+
+    r = mon.evaluate({ telemetry: mkTel(60, 50, { speedConfident: false }), prefs, nowMs: 23000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    assert.equal(r.suppressedReason, 'ineligible');
+});
