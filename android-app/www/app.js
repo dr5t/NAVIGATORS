@@ -230,6 +230,8 @@
                 if (state.pickTarget === 'origin') {
                     state.selectedOrigin = { name: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lon: lng };
                     openRouteSelection(false);
+                } else if (state.pickTarget === 'stop') {
+                    applyPickedStop({ name: `Stop (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: 'Map selection', lat, lon: lng });
                 } else {
                     setDestination(lat, lng, `Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, 'Dropped pin');
                 }
@@ -590,6 +592,10 @@
         }
         $('search-modal').classList.add('hidden');
         $('saved-modal').classList.add('hidden');
+        if (state.pickTarget === 'stop') {
+            applyPickedStop({ ...place, address: place.address || label });
+            return true;
+        }
         if (state.uiMode === 'route' && state.pickTarget === 'origin') {
             state.selectedOrigin = place;
             await openRouteSelection(true);
@@ -695,6 +701,7 @@
         const dest = state.selectedDest;
         $('btn-pick-origin').textContent = origin ? origin.name : 'Your location';
         $('btn-pick-dest').textContent = dest ? dest.name : 'Choose destination';
+        renderRouteStopsList();
         setUiMode('route');
 
         if (!origin || !dest || !recalculate) {
@@ -703,6 +710,74 @@
         }
         mapStore.recordRecentDestination(dest);
         await computeRoutes();
+    }
+
+    function applyPickedStop(item) {
+        const idx = state.editingStopIdx;
+        state.editingStopIdx = null;
+        state.pickTarget = 'destination';
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.stops.length) {
+            editIntermediateStop(idx, item);
+            showToast(`Updated stop: ${item.name}`);
+        } else {
+            const added = addIntermediateStop(item);
+            if (added) showToast(`Added stop: ${added.name}`);
+        }
+        renderRouteStopsList();
+        if (state.selectedDest && getCurrentOrigin()) {
+            openRouteSelection(true);
+        } else {
+            openRouteSelection(false);
+        }
+    }
+
+    function renderRouteStopsList() {
+        const list = $('route-stops-list');
+        if (!list) return;
+        list.innerHTML = '';
+        state.stops.forEach((stop, idx) => {
+            const row = document.createElement('div');
+            row.className = 'route-stop-row';
+            row.innerHTML = `
+                <span class="stop-dot">${idx + 1}</span>
+                <button type="button" class="route-input-btn btn-stop-edit"></button>
+                <div class="route-stop-actions">
+                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">↑</button>
+                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">↓</button>
+                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">✕</button>
+                </div>
+            `;
+            row.querySelector('.btn-stop-edit').textContent = stop.name;
+            row.querySelector('.btn-stop-edit').addEventListener('click', () => {
+                state.pickTarget = 'stop';
+                state.editingStopIdx = idx;
+                $('btn-use-my-location').classList.add('hidden');
+                updateAnchorShortcuts();
+                $('search-modal').classList.remove('hidden');
+                renderDefaultSearchLists();
+            });
+            row.querySelector('.btn-stop-up').addEventListener('click', () => {
+                if (moveIntermediateStop(idx, idx - 1)) openRouteSelection(Boolean(state.selectedDest));
+            });
+            row.querySelector('.btn-stop-down').addEventListener('click', () => {
+                if (moveIntermediateStop(idx, idx + 1)) openRouteSelection(Boolean(state.selectedDest));
+            });
+            row.querySelector('.btn-stop-del').addEventListener('click', () => {
+                if (removeIntermediateStop(idx)) {
+                    showToast('Stop removed');
+                    openRouteSelection(Boolean(state.selectedDest));
+                }
+            });
+            list.appendChild(row);
+        });
+        const optBtn = $('btn-optimize-stops');
+        if (optBtn) {
+            optBtn.classList.toggle('hidden', state.stops.length < 2);
+            optBtn.classList.toggle('active', Boolean(state.optimizeStops));
+            if (typeof optBtn.setAttribute === 'function') optBtn.setAttribute('aria-pressed', state.optimizeStops ? 'true' : 'false');
+        }
+        const addBtn = $('btn-add-stop');
+        if (addBtn) addBtn.disabled = state.stops.length >= 8;
     }
 
     function clearRouteLines() {
@@ -1420,6 +1495,8 @@
         if (state.pickTarget === 'origin') {
             state.selectedOrigin = item;
             openRouteSelection(true);
+        } else if (state.pickTarget === 'stop') {
+            applyPickedStop(item);
         } else if (state.uiMode === 'route') {
             state.selectedDest = item;
             if (destMarker) map.removeLayer(destMarker);
@@ -1455,7 +1532,7 @@
             const nowSaved = mapStore.toggleSavedPlace(item);
             saveBtn.classList.toggle('active', nowSaved);
             saveBtn.textContent = nowSaved ? '✓' : '+';
-            saveBtn.setAttribute('aria-label', nowSaved ? 'Remove from saved places' : 'Save place');
+            if (typeof saveBtn.setAttribute === 'function') saveBtn.setAttribute('aria-label', nowSaved ? 'Remove from saved places' : 'Save place');
             updateSavedPlaceButton();
             updateAnchorShortcuts();
             showToast(nowSaved ? 'Saved to places' : 'Removed from saved places');
@@ -1712,7 +1789,7 @@
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
             const active = btn.dataset.savedFilter === filter;
             btn.classList.toggle('active', active);
-            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', active ? 'true' : 'false');
         });
 
         const anchorsRow = $('saved-anchors-row');
@@ -1899,6 +1976,14 @@
 
         $('btn-close-dest').addEventListener('click', () => setUiMode('explore'));
         $('btn-dest-directions').addEventListener('click', () => openRouteSelection(true));
+        $('btn-dest-add-stop').addEventListener('click', () => {
+            if (!state.selectedDest) return;
+            const added = addIntermediateStop(state.selectedDest);
+            if (added) {
+                showToast(`Added stop: ${added.name}`);
+                openRouteSelection(false);
+            }
+        });
         $('btn-dest-save').addEventListener('click', () => {
             if (!state.selectedDest) return;
             const saved = mapStore.toggleSavedPlace(state.selectedDest);
@@ -1932,9 +2017,25 @@
         });
         $('btn-pick-dest').addEventListener('click', () => {
             state.pickTarget = 'destination';
+            state.editingStopIdx = null;
             $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
             $('search-modal').classList.remove('hidden');
             renderDefaultSearchLists();
+        });
+        $('btn-add-stop').addEventListener('click', () => {
+            state.pickTarget = 'stop';
+            state.editingStopIdx = null;
+            $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
+            $('search-modal').classList.remove('hidden');
+            renderDefaultSearchLists();
+        });
+        $('btn-optimize-stops').addEventListener('click', () => {
+            state.optimizeStops = !state.optimizeStops;
+            persistStopsDraftState();
+            renderRouteStopsList();
+            if (state.selectedDest && getCurrentOrigin()) computeRoutes();
         });
         $('btn-swap-points').addEventListener('click', () => {
             const oldOrigin = getCurrentOrigin();

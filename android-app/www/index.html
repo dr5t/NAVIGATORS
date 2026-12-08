@@ -67,9 +67,14 @@
                         <span class="point-dot origin-dot"></span>
                         <button id="btn-pick-origin" class="route-input-btn" type="button">Your location</button>
                     </div>
+                    <div id="route-stops-list" class="route-stops-list"></div>
                     <div class="route-point-row">
                         <span class="point-dot dest-dot"></span>
                         <button id="btn-pick-dest" class="route-input-btn" type="button">Choose destination</button>
+                    </div>
+                    <div class="route-stops-controls">
+                        <button id="btn-add-stop" class="btn-outline-sm" type="button">+ Add stop</button>
+                        <button id="btn-optimize-stops" class="btn-outline-sm hidden" type="button" aria-pressed="false">Optimize order</button>
                     </div>
                 </div>
                 <button id="btn-swap-points" class="icon-circle-btn" aria-label="Swap origin and destination">
@@ -146,6 +151,7 @@
                 </div>
                 <div class="sheet-actions-row">
                     <button id="btn-dest-directions" class="btn-primary-pill" type="button">Directions</button>
+                    <button id="btn-dest-add-stop" class="btn-outline-pill" type="button">Add Stop</button>
                     <button id="btn-dest-save" class="btn-outline-pill" type="button">Save</button>
                     <button id="btn-dest-fav" class="btn-outline-pill" type="button">Favourite</button>
                     <button id="btn-dest-home" class="btn-outline-pill" type="button">Set Home</button>

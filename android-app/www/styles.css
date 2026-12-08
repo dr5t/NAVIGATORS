@@ -310,6 +310,60 @@ body.mode-route .leaflet-control-attribution {
     gap: 8px;
 }
 
+.route-stops-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 148px;
+    overflow-y: auto;
+}
+
+.route-stop-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.stop-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--blue-soft);
+    color: var(--blue-dark);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.route-stops-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.btn-outline-sm.active {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue-dark);
+}
+
+.route-stop-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.route-stop-actions .mini-icon-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 12px;
+}
+
 .point-dot {
     width: 10px;
     height: 10px;

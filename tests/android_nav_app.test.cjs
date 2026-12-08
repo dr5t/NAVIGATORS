@@ -1203,6 +1203,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
 
     const ttsCalls = [];
+    const mapHandlers = {};
     let currentLocation = null;
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
@@ -1239,7 +1240,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             }
         },
         L: {
-            map: () => ({ setView() {}, panTo() {}, fitBounds() {}, on() {}, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } }),
+            map: () => ({ setView() {}, panTo() {}, fitBounds() {}, on(e, fn) { (mapHandlers[e] = mapHandlers[e] || []).push(fn); }, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } }),
             TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
             polyline: () => ({ addTo() { return this; }, bringToFront() {} }),
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
@@ -1260,7 +1261,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
     }
-    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, sharedStorage, sharedIdb };
+    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, sharedStorage, sharedIdb };
 }
 
 test('saved places UI supports filtering, inline favourite/rename/delete, anchor removal, and clearing history', async () => {
@@ -1421,4 +1422,36 @@ test('multi-stop data model validates stops, reorders/edits cleanly, caps stops,
     assert.equal(restoredNav.activeStopIdx, 1);
     assert.equal(restoredNav.optimizeStops, true);
     assert.equal(restoredNav.stops.length, 8);
+});
+
+test('multi-stop UI adds stops from saved places, search, map selection, reorders, optimizes toggle, and deletes', async () => {
+    const ui = createInteractiveDomHarness();
+    const { ctx, getEl, mapHandlers } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    store.setWork({ name: 'Tech Park', lat: 12.978, lon: 77.602 });
+    store.recordRecentDestination({ name: 'Bakery', lat: 12.974, lon: 77.596 });
+
+    ctx.window.setDestination(12.99, 77.61, 'Final Airport', 'Devanhalli');
+    await getEl('btn-dest-directions')._trigger('click');
+
+    await getEl('btn-add-stop')._trigger('click');
+    await getEl('btn-shortcut-work')._trigger('click');
+    assert.equal(getEl('route-stops-list').children.length, 1);
+
+    await getEl('btn-add-stop')._trigger('click');
+    await getEl('btn-choose-on-map')._trigger('click');
+    await Promise.all((mapHandlers.click || []).map(fn => fn({ latlng: { lat: 12.976, lng: 77.598 } })));
+    assert.equal(getEl('route-stops-list').children.length, 2);
+    assert.equal(getEl('btn-optimize-stops').classList.contains('hidden'), false);
+
+    const row2 = getEl('route-stops-list').children[1];
+    await row2.querySelector('.btn-stop-up')._trigger('click');
+    assert.equal(ctx.window.xmapsStops.getAll()[0].name, 'Stop (12.9760, 77.5980)');
+
+    await getEl('btn-optimize-stops')._trigger('click');
+    assert.equal(getEl('btn-optimize-stops').classList.contains('active'), true);
+
+    await getEl('route-stops-list').children[0].querySelector('.btn-stop-del')._trigger('click');
+    assert.equal(getEl('route-stops-list').children.length, 1);
+    assert.equal(getEl('btn-optimize-stops').classList.contains('hidden'), true);
 });
