@@ -345,41 +345,150 @@ class XMapsMapStore {
         await this._tx('routes', 'readwrite', s => s.delete('active_route')).catch(() => {});
     }
 
+    _coordKey(lat, lon) {
+        return `${Number(lat).toFixed(5)},${Number(lon).toFixed(5)}`;
+    }
+
+    _normalizePlace(place, defaultCategory = 'saved') {
+        if (!place || typeof place !== 'object') return null;
+        const lat = Number(place.lat);
+        const lon = Number(place.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
+            return null;
+        }
+        const key = this._coordKey(lat, lon);
+        const rawCat = typeof place.category === 'string' ? place.category.trim().toLowerCase() : '';
+        const allowedCats = new Set(['home', 'work', 'favourite', 'saved']);
+        const category = allowedCats.has(rawCat) ? rawCat : defaultCategory;
+        const rawName = typeof place.name === 'string' ? place.name.trim().slice(0, 80) : '';
+        const address = typeof place.address === 'string' ? place.address.trim().slice(0, 160) : '';
+        const now = Date.now();
+        return {
+            id: typeof place.id === 'string' && place.id.trim() ? place.id.trim() : key,
+            key,
+            name: rawName || key,
+            address,
+            category,
+            isFavourite: Boolean(place.isFavourite || category === 'favourite'),
+            lat,
+            lon,
+            savedAt: Number.isFinite(place.savedAt) ? place.savedAt : now,
+            updatedAt: Number.isFinite(place.updatedAt) ? place.updatedAt : now
+        };
+    }
+
+    _writeSavedPlaces(list) {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.setItem('xmaps_saved_places', JSON.stringify(list.slice(0, 50)));
+    }
+
     getSavedPlaces() {
         try {
-            return JSON.parse(localStorage.getItem('xmaps_saved_places') || '[]');
+            if (typeof localStorage === 'undefined') return [];
+            const raw = JSON.parse(localStorage.getItem('xmaps_saved_places') || '[]');
+            if (!Array.isArray(raw)) return [];
+            const seen = new Set();
+            const clean = [];
+            for (const entry of raw) {
+                const item = this._normalizePlace(entry);
+                if (!item || seen.has(item.key)) continue;
+                seen.add(item.key);
+                clean.push(item);
+                if (clean.length >= 50) break;
+            }
+            return clean;
         } catch {
             return [];
         }
     }
 
-    toggleSavedPlace(place) {
+    findSavedPlace(latOrId, lon) {
+        const places = this.getSavedPlaces();
+        if (typeof lon === 'number' && Number.isFinite(latOrId) && Number.isFinite(lon)) {
+            const key = this._coordKey(latOrId, lon);
+            return places.find(p => p.key === key) || null;
+        }
+        const needle = typeof latOrId === 'string' ? latOrId.trim() : '';
+        return places.find(p => p.id === needle || p.key === needle) || null;
+    }
+
+    savePlace(place, options = {}) {
+        const normalized = this._normalizePlace(place, options.category || 'saved');
+        if (!normalized) {
+            throw new Error('Choose a valid location to save.');
+        }
         const list = this.getSavedPlaces();
-        const key = `${place.lat.toFixed(5)},${place.lon.toFixed(5)}`;
-        const idx = list.findIndex(p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}` === key);
-        let saved = false;
+        const idx = list.findIndex(p => p.key === normalized.key || p.id === normalized.id);
+        const now = Date.now();
+        if (idx >= 0) {
+            const existing = list[idx];
+            const preservedCategory = options.category || (existing.category === 'home' || existing.category === 'work' ? existing.category : normalized.category);
+            const updated = {
+                ...existing,
+                ...normalized,
+                id: existing.id,
+                category: preservedCategory,
+                isFavourite: options.isFavourite !== undefined ? Boolean(options.isFavourite) : (existing.isFavourite || normalized.isFavourite),
+                savedAt: existing.savedAt,
+                updatedAt: now
+            };
+            list.splice(idx, 1);
+            list.unshift(updated);
+            this._writeSavedPlaces(list);
+            return { place: updated, created: false };
+        }
+        normalized.savedAt = now;
+        normalized.updatedAt = now;
+        list.unshift(normalized);
+        this._writeSavedPlaces(list);
+        return { place: normalized, created: true };
+    }
+
+    renameSavedPlace(idOrKey, newName, category) {
+        const trimmed = typeof newName === 'string' ? newName.trim().slice(0, 80) : '';
+        if (!trimmed) return null;
+        const list = this.getSavedPlaces();
+        const needle = typeof idOrKey === 'string' ? idOrKey.trim() : '';
+        const idx = list.findIndex(p => p.id === needle || p.key === needle);
+        if (idx < 0) return null;
+        const allowed = new Set(['home', 'work', 'favourite', 'saved']);
+        list[idx] = {
+            ...list[idx],
+            name: trimmed,
+            category: typeof category === 'string' && allowed.has(category) ? category : list[idx].category,
+            updatedAt: Date.now()
+        };
+        this._writeSavedPlaces(list);
+        return list[idx];
+    }
+
+    deleteSavedPlace(idOrKey) {
+        const list = this.getSavedPlaces();
+        const needle = typeof idOrKey === 'string' ? idOrKey.trim() : '';
+        const next = list.filter(p => p.id !== needle && p.key !== needle);
+        if (next.length === list.length) return false;
+        this._writeSavedPlaces(next);
+        return true;
+    }
+
+    toggleSavedPlace(place) {
+        const normalized = this._normalizePlace(place);
+        if (!normalized) return false;
+        const list = this.getSavedPlaces();
+        const idx = list.findIndex(p => p.key === normalized.key || p.id === normalized.id);
         if (idx >= 0) {
             list.splice(idx, 1);
-            saved = false;
-        } else {
-            list.unshift({
-                id: place.id || key,
-                name: place.name,
-                address: place.address || '',
-                lat: place.lat,
-                lon: place.lon,
-                savedAt: Date.now()
-            });
-            saved = true;
+            this._writeSavedPlaces(list);
+            return false;
         }
-        localStorage.setItem('xmaps_saved_places', JSON.stringify(list.slice(0, 40)));
-        return saved;
+        this.savePlace(normalized);
+        return true;
     }
 
     isPlaceSaved(lat, lon) {
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
-        const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
-        return this.getSavedPlaces().some(p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}` === key);
+        const key = this._coordKey(lat, lon);
+        return this.getSavedPlaces().some(p => p.key === key);
     }
 
     getRecentSearches() {
