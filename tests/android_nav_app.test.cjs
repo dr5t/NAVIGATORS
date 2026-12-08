@@ -1211,6 +1211,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const mediaListeners = [];
 
     const polylineStyles = [];
+    const polylineObjects = [];
     let mapInitCount = 0;
     const systemUiCalls = [];
     const mapHandlers = {};
@@ -1278,7 +1279,15 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             },
             TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
             polyline: (_c, opts) => {
-                const line = { color: opts?.color, addTo() { return this; }, bringToFront() {}, setStyle(s) { if (s?.color) { this.color = s.color; polylineStyles.push(s.color); } } };
+                const handlers = {};
+                const line = {
+                    color: opts?.color,
+                    addTo() { polylineObjects.push(this); return this; },
+                    bringToFront() {},
+                    on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); },
+                    _trigger(ev) { return Promise.all((handlers[ev] || []).map(fn => fn())); },
+                    setStyle(s) { if (s?.color) { this.color = s.color; polylineStyles.push(s.color); } }
+                };
                 return line;
             },
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
@@ -1316,7 +1325,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     }
     return {
         ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep,
-        sharedStorage, sharedIdb, systemUiCalls, polylineStyles, getMapInitCount: () => mapInitCount,
+        sharedStorage, sharedIdb, systemUiCalls, polylineStyles, polylineObjects, getMapInitCount: () => mapInitCount,
         triggerSystemDark: (d) => { currentSystemDark = Boolean(d); mediaListeners.forEach(fn => fn({ matches: currentSystemDark })); }
     };
 }
@@ -2053,4 +2062,64 @@ test('Route Prefs PR 3: offline A* fastest vs shortest, strict avoidance, altern
     });
     assert.equal(penaltyFallback.success, true);
     assert.ok(penaltyFallback.warnings.some(w => /penalized fallback/i.test(w)));
+});
+
+test('Route Prefs PR 4: route UI chips, map-polyline alternative selection, and warning indicator', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midFast = { lat: 12.9760, lon: 77.6060 };
+    const midShort = { lat: 12.9755, lon: 77.5960 };
+    const dest = { name: 'Library', lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-rp4',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'h1', name: 'Ring Expressway', highway: 'motorway', speed_limit: 100, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midFast.lat, midFast.lon), toLocal(dest.lat, dest.lon)] },
+                { id: 'l1', name: 'Town Street', highway: 'residential', speed_limit: 20, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midShort.lat, midShort.lon), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'Center');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    assert.equal(h.getEl('route-alternatives-list').children.length, 2);
+    assert.match(h.getEl('route-status-text').textContent, /2 options/);
+    const altCards = h.getEl('route-alternatives-list').children;
+    assert.match(altCards[0].innerHTML, /Ring Expressway/);
+    assert.match(altCards[1].innerHTML, /Town Street/);
+
+    const latestTwoLines = h.polylineObjects.slice(-2);
+    await latestTwoLines[1]._trigger('click');
+    assert.match(h.getEl('route-alternatives-list').children[1].className, /\bselected\b/);
+
+    await h.getEl('pref-shortest')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('pref-shortest').classList.contains('active'), true);
+    assert.match(h.getEl('route-alternatives-list').children[0].innerHTML, /Town Street/);
+
+    await h.getEl('pref-avoid-tolls')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('route-pref-warning').classList.contains('hidden'), false);
+    assert.match(h.getEl('route-pref-warning').textContent, /Toll metadata unavailable/i);
 });

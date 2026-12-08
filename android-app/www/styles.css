@@ -755,6 +755,32 @@ body.has-sheet .bottom-fabs {
     margin-bottom: 8px;
 }
 
+.route-prefs-bar {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    margin-bottom: 8px;
+}
+
+.pref-chip {
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
+    border-radius: 16px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.pref-chip.active {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue-dark);
+}
+
 .route-alternatives-list {
     display: flex;
     flex-direction: column;

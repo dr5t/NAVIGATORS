@@ -168,7 +168,16 @@
         <section id="route-sheet" class="bottom-sheet hidden" aria-label="Route selection">
             <div class="sheet-drag-area"><div class="sheet-handle"></div></div>
             <div class="sheet-content">
+                <div id="route-prefs-bar" class="route-prefs-bar" role="group" aria-label="Routing preferences">
+                    <button id="pref-fastest" class="pref-chip active" data-route-opt="fastest" type="button" aria-pressed="true">Fastest</button>
+                    <button id="pref-shortest" class="pref-chip" data-route-opt="shortest" type="button" aria-pressed="false">Shortest</button>
+                    <button id="pref-avoid-tolls" class="pref-chip" data-route-avoid="avoidTolls" type="button" aria-pressed="false">No Tolls</button>
+                    <button id="pref-avoid-highways" class="pref-chip" data-route-avoid="avoidHighways" type="button" aria-pressed="false">No Highways</button>
+                    <button id="pref-avoid-ferries" class="pref-chip" data-route-avoid="avoidFerries" type="button" aria-pressed="false">No Ferries</button>
+                    <button id="pref-avoid-strict" class="pref-chip active" data-route-strict="1" type="button" aria-pressed="true">Strict Avoid</button>
+                </div>
                 <div id="route-status-text" class="route-status-banner">Finding routes...</div>
+                <div id="route-pref-warning" class="inline-warning hidden" role="status"></div>
                 <div id="route-alternatives-list" class="route-alternatives-list"></div>
                 <div class="route-start-row">
                     <button id="btn-start-navigation" class="btn-primary-pill full-grow" type="button" disabled>Start</button>

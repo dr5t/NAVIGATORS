@@ -29,6 +29,11 @@
         units: 'metric',
         stepLength: 0.7,
         navMode: 'driving',
+        routePrefs: window.XMapsRoutePrefs
+            ? window.XMapsRoutePrefs.normalize(null)
+            : { preference: 'fastest', avoidTolls: false, avoidHighways: false, avoidFerries: false, avoidMode: 'strict' },
+        routeCalcSeq: 0,
+        routeWarnings: [],
         selectedDest: null,
         selectedOrigin: null,
         stops: [],
@@ -151,6 +156,48 @@
         getState: () => ({ mode: state.themeMode, resolved: state.resolvedTheme, reason: state.themeReason })
     };
 
+    function syncRoutePrefControls() {
+        const p = state.routePrefs;
+        const setToggle = (id, active) => {
+            const el = $(id);
+            if (!el) return;
+            el.classList.toggle('active', Boolean(active));
+            if (typeof el.setAttribute === 'function') el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        };
+        setToggle('pref-fastest', p.preference === 'fastest');
+        setToggle('pref-shortest', p.preference === 'shortest');
+        setToggle('pref-avoid-tolls', p.avoidTolls);
+        setToggle('pref-avoid-highways', p.avoidHighways);
+        setToggle('pref-avoid-ferries', p.avoidFerries);
+        setToggle('pref-avoid-strict', p.avoidMode === 'strict');
+        const strictBtn = $('pref-avoid-strict');
+        if (strictBtn) strictBtn.textContent = p.avoidMode === 'strict' ? 'Strict Avoid' : 'Prefer Avoid';
+    }
+
+    function updateRoutePrefs(patch, recalculate = true) {
+        const next = { ...state.routePrefs, ...(patch || {}) };
+        state.routePrefs = window.XMapsRoutePrefs
+            ? window.XMapsRoutePrefs.normalize(next)
+            : {
+                preference: next.preference === 'shortest' ? 'shortest' : 'fastest',
+                avoidTolls: Boolean(next.avoidTolls),
+                avoidHighways: Boolean(next.avoidHighways),
+                avoidFerries: Boolean(next.avoidFerries),
+                avoidMode: next.avoidMode === 'penalty' ? 'penalty' : 'strict'
+            };
+        saveSettings();
+        syncRoutePrefControls();
+        if (recalculate && state.uiMode === 'route' && state.selectedDest && getCurrentOrigin()) {
+            computeRoutes();
+        }
+        return state.routePrefs;
+    }
+
+    window.xmapsRoutePrefs = {
+        get: () => ({ ...state.routePrefs }),
+        set: (patch, recalc = true) => updateRoutePrefs(patch, recalc)
+    };
+
     function loadSettings() {
         try {
             const raw = JSON.parse(localStorage.getItem('xmaps_prefs') || '{}');
@@ -162,12 +209,18 @@
                     ? window.XMapsTheme.normalizeMode(raw.themeMode)
                     : (['auto', 'light', 'dark'].includes(raw.themeMode) ? raw.themeMode : 'auto');
             }
+            if (raw.routePrefs) {
+                state.routePrefs = window.XMapsRoutePrefs
+                    ? window.XMapsRoutePrefs.normalize(raw.routePrefs)
+                    : { ...state.routePrefs, ...raw.routePrefs };
+            }
         } catch (e) {
         }
         $('setting-units').value = state.units;
         $('setting-voice').checked = state.voiceEnabled;
         $('setting-step-length').value = state.stepLength.toFixed(2);
         updateVoiceIcons();
+        syncRoutePrefControls();
         resolveAndApplyTheme(true);
     }
 
@@ -176,7 +229,8 @@
             units: state.units,
             voiceEnabled: state.voiceEnabled,
             stepLength: state.stepLength,
-            themeMode: state.themeMode
+            themeMode: state.themeMode,
+            routePrefs: state.routePrefs
         }));
     }
 
@@ -918,30 +972,42 @@
             renderRouteStopsList();
         }
 
+        const calcSeq = ++state.routeCalcSeq;
         const waypoints = [origin, ...pendingStops, dest];
         $('route-status-text').textContent = state.online
             ? (pendingStops.length ? `Finding ${pendingStops.length + 1}-leg route...` : 'Finding routes...')
             : 'Computing offline A* route...';
+        const warnEl = $('route-pref-warning');
+        if (warnEl) {
+            warnEl.textContent = '';
+            warnEl.classList.add('hidden');
+        }
         $('route-alternatives-list').innerHTML = '';
         $('btn-start-navigation').disabled = true;
         clearRouteLines();
 
         try {
             const localMap = await ensureLocalMapForPoints(waypoints);
+            const routeOpts = {
+                mode: state.navMode,
+                isOnline: state.online,
+                forceOffline: !state.online,
+                routePrefs: state.routePrefs
+            };
             const result = waypoints.length > 2
-                ? await router.routeMultiStop(waypoints, localMap, { mode: state.navMode, isOnline: state.online, forceOffline: !state.online })
-                : await router.route(
-                    origin.lat, origin.lon, dest.lat, dest.lon,
-                    localMap,
-                    { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
-                );
+                ? await router.routeMultiStop(waypoints, localMap, routeOpts)
+                : await router.route(origin.lat, origin.lon, dest.lat, dest.lon, localMap, routeOpts);
+            if (calcSeq !== state.routeCalcSeq) return;
             if (!result || !result.success) {
+                const offlineDefault = 'Offline: download a map region covering this origin and destination to route offline.';
+                const useSpecificOfflineErr = !state.online && result?.error && !/downloaded regions only/i.test(result.error);
                 throw new Error(!state.online
-                    ? 'Offline: download a map region covering this origin and destination to route offline.'
+                    ? (useSpecificOfflineErr ? result.error : offlineDefault)
                     : (result?.error || 'No route found for current coverage'));
             }
             state.routes = Array.isArray(result.routes) && result.routes.length ? result.routes : [result];
             state.selectedRouteIdx = 0;
+            state.routeWarnings = Array.isArray(result.warnings) ? result.warnings : [];
 
             const activeEta = formatDuration(state.routes[0].duration_s);
             if (state.navMode === 'driving') $('drive-tab-eta').textContent = `(${activeEta})`;
@@ -953,7 +1019,12 @@
             $('btn-start-navigation').disabled = false;
             const legCount = state.routes[0].legs?.length || 1;
             const prefixText = state.routes[0].source === 'osrm_online' ? 'Online road route ready' : 'Offline A* road route ready';
-            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)` : prefixText;
+            const altCountText = state.routes.length > 1 ? ` · ${state.routes.length} options` : ' · 1 option';
+            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)${altCountText}` : `${prefixText}${altCountText}`;
+            if (warnEl && state.routeWarnings.length) {
+                warnEl.textContent = state.routeWarnings[0];
+                warnEl.classList.remove('hidden');
+            }
 
             await mapStore.saveActiveRoute({
                 origin,
@@ -961,55 +1032,76 @@
                 stops: mapStore.normalizeStopList(state.stops),
                 activeStopIdx: state.activeStopIdx,
                 optimizeStops: state.optimizeStops,
+                routePrefs: state.routePrefs,
                 mode: state.navMode,
                 routes: state.routes.map(({ _index, ...rest }) => rest),
                 selectedRouteIdx: state.selectedRouteIdx,
                 route: state.routes[state.selectedRouteIdx]
             });
         } catch (err) {
+            if (calcSeq !== state.routeCalcSeq) return;
             $('route-status-text').textContent = err.message || 'No route found for current coverage';
             showToast($('route-status-text').textContent);
         }
     }
 
+    function selectRouteOption(idx) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.routes.length || idx === state.selectedRouteIdx) return;
+        state.selectedRouteIdx = idx;
+        renderRouteOptions();
+        drawRoutePolylines();
+        const chosen = state.routes[idx];
+        if (chosen && state.selectedDest) {
+            mapStore.saveActiveRoute({
+                origin: getCurrentOrigin(),
+                destination: state.selectedDest,
+                stops: mapStore.normalizeStopList(state.stops),
+                optimizeStops: Boolean(state.optimizeStops),
+                routePrefs: state.routePrefs,
+                mode: state.navMode,
+                routes: state.routes.map(({ _index, ...rest }) => rest),
+                selectedRouteIdx: idx,
+                route: chosen
+            }).catch(() => {});
+        }
+    }
+
+    function formatRouteDelta(candidate, primary) {
+        if (!candidate || !primary || candidate === primary) return '';
+        const dtMin = Math.round(((candidate.duration_s || 0) - (primary.duration_s || 0)) / 60);
+        const ddM = Math.round((candidate.distance_m || 0) - (primary.distance_m || 0));
+        const parts = [];
+        if (dtMin !== 0) parts.push(`${dtMin > 0 ? '+' : ''}${dtMin} min`);
+        if (Math.abs(ddM) >= 50) parts.push(`${ddM > 0 ? '+' : '-'}${formatDistance(Math.abs(ddM))}`);
+        return parts.join(' · ');
+    }
+
     function renderRouteOptions() {
         const container = $('route-alternatives-list');
         container.innerHTML = '';
+        const primary = state.routes[0];
         state.routes.forEach((r, idx) => {
             const card = document.createElement('button');
             card.type = 'button';
             card.className = `route-alt-card ${idx === state.selectedRouteIdx ? 'selected' : ''}`;
+            const prefLabel = r.preference === 'shortest' ? 'Shortest' : 'Fastest';
             const label = r.source === 'osrm_online'
-                ? (idx === 0 ? 'Fastest route' : `Alternative ${idx}`)
-                : 'Offline road route (A*)';
+                ? (idx === 0 ? `${prefLabel} route` : `Alternative ${idx}`)
+                : (idx === 0 ? `Offline ${prefLabel} (A*)` : `Offline alt ${idx} (A*)`);
+            const delta = idx > 0 ? formatRouteDelta(r, primary) : '';
+            const viaText = r.viaSummary ? ` · ${r.viaSummary}` : '';
+            const deltaText = delta ? ` · ${delta}` : '';
             const legSummary = Array.isArray(r.legs) && r.legs.length > 1
                 ? ` · ${r.legs.length} legs (${r.legs.map((l, i) => `${i + 1}: ${formatDistance(l.distance_m)} / ${formatDuration(l.duration_s)}`).join(' → ')})`
                 : '';
             card.innerHTML = `
                 <div>
                     <div class="route-alt-title">${formatDuration(r.duration_s)}</div>
-                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
+                    <div class="route-alt-sub">${label}${viaText}${deltaText} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
                 </div>
                 <div class="dest-meta-chip">${formatDistance(r.distance_m)}</div>
             `;
-            card.addEventListener('click', () => {
-                state.selectedRouteIdx = idx;
-                renderRouteOptions();
-                drawRoutePolylines();
-                const chosen = state.routes[idx];
-                if (chosen && state.selectedDest) {
-                    mapStore.saveActiveRoute({
-                        origin: getCurrentOrigin(),
-                        destination: state.selectedDest,
-                        stops: mapStore.normalizeStopList(state.stops),
-                        optimizeStops: Boolean(state.optimizeStops),
-                        mode: state.navMode,
-                        routes: state.routes.map(({ _index, ...rest }) => rest),
-                        selectedRouteIdx: idx,
-                        route: chosen
-                    }).catch(() => {});
-                }
-            });
+            card.addEventListener('click', () => selectRouteOption(idx));
             container.appendChild(card);
         });
     }
@@ -1025,6 +1117,9 @@
                 weight: selected ? 6 : 4,
                 opacity: selected ? 0.92 : 0.7
             }).addTo(map);
+            if (typeof line.on === 'function' && state.uiMode === 'route') {
+                line.on('click', () => selectRouteOption(idx));
+            }
             if (selected) line.bringToFront();
             routeLines.push(line);
         });
@@ -1429,13 +1524,10 @@
         let result = null;
         try {
             const localMap = await ensureLocalMapForPoints(waypoints);
+            const rerouteOpts = { mode, isOnline: state.online, forceOffline: !state.online, routePrefs: state.routePrefs };
             result = waypoints.length > 2
-                ? await router.routeMultiStop(waypoints, localMap, { mode, isOnline: state.online, forceOffline: false })
-                : await router.route(
-                    origin.lat, origin.lon, dest.lat, dest.lon,
-                    localMap,
-                    { mode, isOnline: state.online, forceOffline: false }
-                );
+                ? await router.routeMultiStop(waypoints, localMap, rerouteOpts)
+                : await router.route(origin.lat, origin.lon, dest.lat, dest.lon, localMap, rerouteOpts);
         } catch (e) {
             result = null;
         }
@@ -1488,6 +1580,7 @@
             stops: mapStore.normalizeStopList(state.stops),
             activeStopIdx: state.activeStopIdx,
             optimizeStops: Boolean(state.optimizeStops),
+            routePrefs: state.routePrefs,
             mode: state.navMode,
             routes: state.routes.map(({ _index, ...rest }) => rest),
             selectedRouteIdx: state.selectedRouteIdx,
@@ -1580,6 +1673,7 @@
         state.activeStopIdx = Number.isInteger(saved.activeStopIdx) ? Math.max(0, Math.min(saved.activeStopIdx, state.stops.length)) : 0;
         currentPendingStop();
         state.optimizeStops = Boolean(saved.optimizeStops);
+        if (saved.routePrefs) updateRoutePrefs(saved.routePrefs, false);
         state.navMode = saved.mode || 'driving';
         state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
@@ -2400,6 +2494,12 @@
         $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
         $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 
+        if ($('pref-fastest')) $('pref-fastest').addEventListener('click', () => updateRoutePrefs({ preference: 'fastest' }));
+        if ($('pref-shortest')) $('pref-shortest').addEventListener('click', () => updateRoutePrefs({ preference: 'shortest' }));
+        if ($('pref-avoid-tolls')) $('pref-avoid-tolls').addEventListener('click', () => updateRoutePrefs({ avoidTolls: !state.routePrefs.avoidTolls }));
+        if ($('pref-avoid-highways')) $('pref-avoid-highways').addEventListener('click', () => updateRoutePrefs({ avoidHighways: !state.routePrefs.avoidHighways }));
+        if ($('pref-avoid-ferries')) $('pref-avoid-ferries').addEventListener('click', () => updateRoutePrefs({ avoidFerries: !state.routePrefs.avoidFerries }));
+        if ($('pref-avoid-strict')) $('pref-avoid-strict').addEventListener('click', () => updateRoutePrefs({ avoidMode: state.routePrefs.avoidMode === 'strict' ? 'penalty' : 'strict' }));
         if ($('setting-theme')) {
             $('setting-theme').addEventListener('change', (e) => {
                 setThemeMode(e.target.value);
@@ -2509,6 +2609,7 @@
                 state.selectedOrigin = savedRoute.origin || null;
                 if (Array.isArray(savedRoute.stops)) state.stops = mapStore.normalizeStopList(savedRoute.stops);
                 if (savedRoute.optimizeStops !== undefined) state.optimizeStops = Boolean(savedRoute.optimizeStops);
+                if (savedRoute.routePrefs) updateRoutePrefs(savedRoute.routePrefs, false);
                 state.navMode = savedRoute.mode || 'driving';
                 state.routes = Array.isArray(savedRoute.routes) && savedRoute.routes.length
                     ? savedRoute.routes
