@@ -87,6 +87,45 @@
   let modalOpen = false;
 
   if (!reducedMotion) {
+    const skiperV1Groups = Array.from(document.querySelectorAll('[data-skiper-v1]')).map((heading) => {
+      const rawText = (heading.textContent || '').trim();
+      heading.setAttribute('aria-label', rawText);
+      heading.classList.add('skiper-v1-host');
+      const words = rawText.split(/\s+/);
+      const chars = [];
+      heading.textContent = '';
+
+      words.forEach((word, wIdx) => {
+        const wordSpan = document.createElement('span');
+        wordSpan.className = 'skiper-word';
+        wordSpan.setAttribute('aria-hidden', 'true');
+        Array.from(word).forEach((ch) => {
+          const chSpan = document.createElement('span');
+          chSpan.className = 'skiper-char';
+          chSpan.textContent = ch;
+          wordSpan.appendChild(chSpan);
+          chars.push(chSpan);
+        });
+        heading.appendChild(wordSpan);
+        if (wIdx < words.length - 1) {
+          const sp = document.createElement('span');
+          sp.className = 'skiper-space';
+          sp.setAttribute('aria-hidden', 'true');
+          sp.textContent = ' ';
+          heading.appendChild(sp);
+          chars.push(null);
+        }
+      });
+
+      const centerIndex = Math.floor(chars.length * 0.5);
+      return {
+        heading,
+        chars: chars
+          .map((el, idx) => (el ? { el, dist: idx - centerIndex } : null))
+          .filter(Boolean)
+      };
+    });
+
     const panelCards = [];
     document.querySelectorAll('.two-panel-row').forEach((row) => {
       const panels = row.querySelectorAll('.pastel-panel');
@@ -134,7 +173,7 @@
     function progressForTop(top, startY, endY) {
       const raw = (startY - top) / (startY - endY);
       const clamped = Math.max(0, Math.min(1, raw));
-      return 1 - Math.pow(1 - clamped, 3);
+      return 1 - Math.pow(1 - clamped, 2.2);
     }
 
     function applyCardStyle(el, x, y, rot, scale, op) {
@@ -154,6 +193,11 @@
       const vw = window.innerWidth || 1440;
       const halfVh = vh * 0.5;
       const compact = vw <= 640;
+
+      const skiperV1Measures = skiperV1Groups.map((group) => ({
+        group,
+        top: group.heading.getBoundingClientRect().top
+      }));
 
       const panelMeasures = panelCards.map((item) => ({
         item,
@@ -195,51 +239,74 @@
         };
       });
 
-      const panelAmpX = compact ? 38 : 86;
-      const panelRot = compact ? 1.5 : 2.6;
+      const v1StepX = compact ? 4.5 : 10;
+      const v1StepRot = compact ? 10 : 18;
+      skiperV1Measures.forEach(({ group, top }) => {
+        const ease = progressForTop(top, vh * 0.98, vh * 0.68);
+        const rem = 1 - ease;
+        const op = 0.25 + 0.75 * ease;
+        group.chars.forEach(({ el, dist }) => {
+          if (rem <= 0.001) {
+            el.style.transform = 'translate3d(0px, 0px, 0px) rotateX(0deg)';
+            el.style.opacity = '1';
+          } else {
+            const clampedDist = Math.max(-14, Math.min(14, dist));
+            const x = clampedDist * v1StepX * rem;
+            const rotX = clampedDist * v1StepRot * rem;
+            el.style.transform = `translate3d(${x.toFixed(1)}px, 0px, 0px) rotateX(${rotX.toFixed(1)}deg)`;
+            el.style.opacity = op.toFixed(3);
+          }
+        });
+      });
+
+      const panelAmpX = compact ? 44 : 96;
+      const panelAmpY = compact ? 22 : 34;
       panelMeasures.forEach(({ item, top }) => {
-        const ease = progressForTop(top, vh * 1.02, vh * 0.56);
+        const ease = progressForTop(top, vh * 0.99, vh * 0.65);
         const rem = 1 - ease;
         applyCardStyle(
           item.el,
           item.dir * panelAmpX * rem,
-          18 * rem,
-          item.dir * panelRot * rem,
-          1 - 0.035 * rem,
-          0.18 + 0.82 * ease
+          panelAmpY * rem,
+          item.dir * 2.5 * rem,
+          0.82 + 0.18 * ease,
+          0.2 + 0.8 * ease
         );
       });
 
-      const stackAmpX = compact ? 30 : 52;
+      const stackAmpX = compact ? 36 : 74;
       stackMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.52);
+        const ease = progressForTop(top, vh * 0.97, vh * 0.62);
         const rem = 1 - ease;
-        applyCardStyle(group.left, -stackAmpX * rem, 16 * rem, -3.5 * rem, 1, 0.92 * (0.2 + 0.8 * ease));
-        applyCardStyle(group.right, stackAmpX * rem, 16 * rem, 3.5 * rem, 1, 0.92 * (0.2 + 0.8 * ease));
-        applyCardStyle(group.center, 0, 24 * rem, 0, 1 - 0.05 * rem, 0.25 + 0.75 * ease);
+        const scale = 0.78 + 0.22 * ease;
+        applyCardStyle(group.left, -stackAmpX * rem, -18 * rem, -22 * rem, scale, 0.92 * (0.25 + 0.75 * ease));
+        applyCardStyle(group.right, stackAmpX * rem, -18 * rem, 22 * rem, scale, 0.92 * (0.25 + 0.75 * ease));
+        applyCardStyle(group.center, 0, 14 * rem, 0, 0.84 + 0.16 * ease, 0.3 + 0.7 * ease);
       });
 
-      const mosaicAmpX = compact ? 24 : 44;
+      const mosaicAmpX = compact ? 30 : 58;
       mosaicMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.54);
+        const ease = progressForTop(top, vh * 0.98, vh * 0.64);
         const rem = 1 - ease;
+        const scale = 0.80 + 0.20 * ease;
         group.leftCards.forEach((card) => {
-          applyCardStyle(card, -mosaicAmpX * rem, 14 * rem, -1.8 * rem, 1 - 0.025 * rem, 0.2 + 0.8 * ease);
+          applyCardStyle(card, -mosaicAmpX * rem, -14 * rem, -12 * rem, scale, 0.25 + 0.75 * ease);
         });
         group.rightCards.forEach((card) => {
-          applyCardStyle(card, mosaicAmpX * rem, 14 * rem, 1.8 * rem, 1 - 0.025 * rem, 0.2 + 0.8 * ease);
+          applyCardStyle(card, mosaicAmpX * rem, -14 * rem, 12 * rem, scale, 0.25 + 0.75 * ease);
         });
       });
 
-      const tileAmpX = compact ? 18 : 28;
+      const tileAmpX = compact ? 24 : 40;
       tileMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.54);
+        const ease = progressForTop(top, vh * 0.98, vh * 0.64);
         const rem = 1 - ease;
+        const scale = 0.80 + 0.20 * ease;
         group.oddTiles.forEach((tile) => {
-          applyCardStyle(tile, -tileAmpX * rem, 10 * rem, 0, 1 - 0.025 * rem, 0.25 + 0.75 * ease);
+          applyCardStyle(tile, -tileAmpX * rem, 22 * rem, 0, scale, 0.28 + 0.72 * ease);
         });
         group.evenTiles.forEach((tile) => {
-          applyCardStyle(tile, tileAmpX * rem, 10 * rem, 0, 1 - 0.025 * rem, 0.25 + 0.75 * ease);
+          applyCardStyle(tile, tileAmpX * rem, 22 * rem, 0, scale, 0.28 + 0.72 * ease);
         });
       });
 
