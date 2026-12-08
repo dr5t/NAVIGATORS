@@ -43,6 +43,102 @@ class NavigatorsRouter {
         };
     }
 
+    static optimizeStopOrder(origin, stops, finalDest) {
+        const clean = (Array.isArray(stops) ? stops : []).filter(
+            s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon)
+        );
+        if (!origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lon) || clean.length < 2) {
+            return [...clean];
+        }
+        const remaining = [...clean];
+        const ordered = [];
+        let cursor = origin;
+        while (remaining.length) {
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < remaining.length; i++) {
+                const d = geoMeters([cursor.lat, cursor.lon], [remaining[i].lat, remaining[i].lon]);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            cursor = remaining.splice(bestIdx, 1)[0];
+            ordered.push(cursor);
+        }
+        const pathCost = (seq) => {
+            let sum = geoMeters([origin.lat, origin.lon], [seq[0].lat, seq[0].lon]);
+            for (let i = 1; i < seq.length; i++) {
+                sum += geoMeters([seq[i - 1].lat, seq[i - 1].lon], [seq[i].lat, seq[i].lon]);
+            }
+            if (finalDest) sum += geoMeters([seq[seq.length - 1].lat, seq[seq.length - 1].lon], [finalDest.lat, finalDest.lon]);
+            return sum;
+        };
+        let improved = true;
+        let currentCost = pathCost(ordered);
+        while (improved) {
+            improved = false;
+            for (let i = 0; i < ordered.length - 1; i++) {
+                for (let j = i + 1; j < ordered.length; j++) {
+                    const candidate = [...ordered.slice(0, i), ...ordered.slice(i, j + 1).reverse(), ...ordered.slice(j + 1)];
+                    const candCost = pathCost(candidate);
+                    if (candCost + 0.5 < currentCost) {
+                        ordered.splice(0, ordered.length, ...candidate);
+                        currentCost = candCost;
+                        improved = true;
+                    }
+                }
+            }
+        }
+        return ordered;
+    }
+
+    async routeMultiStop(waypoints, localMap = null, options = {}) {
+        const filtered = (Array.isArray(waypoints) ? waypoints : []).filter(
+            w => w && Number.isFinite(w.lat) && Number.isFinite(w.lon)
+        );
+        const list = [];
+        for (let i = 0; i < filtered.length; i++) {
+            const pt = filtered[i];
+            const prev = list[list.length - 1];
+            const isLast = i === filtered.length - 1;
+            if (!prev || geoMeters([prev.lat, prev.lon], [pt.lat, pt.lon]) >= 1) {
+                list.push(pt);
+            } else if (isLast && list.length > 1) {
+                list[list.length - 1] = pt;
+            }
+        }
+        if (list.length < 2) {
+            return { success: false, error: 'Choose at least an origin and destination.' };
+        }
+        if (list.length === 2) {
+            return this.route(list[0].lat, list[0].lon, list[1].lat, list[1].lon, localMap, options);
+        }
+
+        const mode = options.mode === 'walking' ? 'walking' : 'driving';
+        const forceOffline = Boolean(options.forceOffline);
+        const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
+
+        if (!forceOffline && isOnline) {
+            try {
+                const onlineResult = await this.routeOnlineMultiStop(list, mode);
+                if (onlineResult.success) return onlineResult;
+            } catch (e) {
+            }
+        }
+
+        if (localMap && localMap.data && Array.isArray(localMap.data.roads) && localMap.data.roads.length > 0) {
+            return this.routeOfflineMultiStop(list, localMap, mode);
+        }
+
+        return {
+            success: false,
+            error: isOnline
+                ? 'Routing service unavailable and no offline map covers all stops.'
+                : 'Offline mode active and no downloaded map covers all stops.'
+        };
+    }
+
     static hashRoute(coords, source, mode) {
         let h1 = 0x811c9dc5;
         let h2 = 0x9e3779b9;
@@ -81,6 +177,32 @@ class NavigatorsRouter {
         return Array.isArray(route.steps) && route.steps.length > 0;
     }
 
+    _parseOsrmStep(step) {
+        const mType = step.maneuver?.type || 'turn';
+        const mMod = step.maneuver?.modifier || '';
+        const rName = step.name || 'road';
+        const maneuverLoc = Array.isArray(step.maneuver?.location)
+            ? [step.maneuver.location[1], step.maneuver.location[0]]
+            : (Array.isArray(step.geometry?.coordinates) && step.geometry.coordinates.length
+                ? [step.geometry.coordinates[0][1], step.geometry.coordinates[0][0]]
+                : null);
+        let instruction = step.maneuver?.instruction;
+        if (!instruction) {
+            if (mType === 'depart') instruction = 'Head on ' + rName;
+            else if (mType === 'arrive') instruction = 'Arrive at destination';
+            else instruction = `${mType.replace('_', ' ')} ${mMod} onto ${rName}`.replace(/\s+/g, ' ').trim();
+        }
+        return {
+            instruction,
+            type: mType,
+            modifier: mMod,
+            roadName: rName,
+            distance_m: step.distance,
+            duration_s: step.duration,
+            location: maneuverLoc
+        };
+    }
+
     async routeOnline(startLat, startLon, endLat, endLon, mode = 'driving') {
         const profile = mode === 'walking' ? 'foot' : 'driving';
         const controller = new AbortController();
@@ -99,34 +221,7 @@ class NavigatorsRouter {
 
             const parsedRoutes = data.routes.map((route) => {
                 const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
-                const steps = [];
-                if (route.legs && route.legs[0] && route.legs[0].steps) {
-                    for (const step of route.legs[0].steps) {
-                        const mType = step.maneuver?.type || 'turn';
-                        const mMod = step.maneuver?.modifier || '';
-                        const rName = step.name || 'road';
-                        const maneuverLoc = Array.isArray(step.maneuver?.location)
-                            ? [step.maneuver.location[1], step.maneuver.location[0]]
-                            : (Array.isArray(step.geometry?.coordinates) && step.geometry.coordinates.length
-                                ? [step.geometry.coordinates[0][1], step.geometry.coordinates[0][0]]
-                                : null);
-                        let instruction = step.maneuver?.instruction;
-                        if (!instruction) {
-                            if (mType === 'depart') instruction = 'Head on ' + rName;
-                            else if (mType === 'arrive') instruction = 'Arrive at destination';
-                            else instruction = `${mType.replace('_', ' ')} ${mMod} onto ${rName}`.replace(/\s+/g, ' ').trim();
-                        }
-                        steps.push({
-                            instruction,
-                            type: mType,
-                            modifier: mMod,
-                            roadName: rName,
-                            distance_m: step.distance,
-                            duration_s: step.duration,
-                            location: maneuverLoc
-                        });
-                    }
-                }
+                const steps = (route.legs?.[0]?.steps || []).map(s => this._parseOsrmStep(s));
                 return {
                     source: 'osrm_online',
                     mode,
@@ -157,6 +252,124 @@ class NavigatorsRouter {
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    async routeOnlineMultiStop(waypoints, mode = 'driving') {
+        const profile = mode === 'walking' ? 'foot' : 'driving';
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        try {
+            const coordParam = waypoints.map(w => `${w.lon},${w.lat}`).join(';');
+            const url = `${this.baseUrl}/${profile}/${coordParam}?overview=full&geometries=geojson&steps=true`;
+            const resp = await fetch(url, { signal: controller.signal });
+            if (!resp.ok) {
+                return { success: false, error: `Routing service returned ${resp.status}` };
+            }
+            const data = await resp.json();
+            if (data.code !== 'Ok' || !data.routes?.length) {
+                return { success: false, error: data.message || 'No multi-stop route found.' };
+            }
+            const route = data.routes[0];
+            const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+            if (coordinates.length < 2) {
+                return { success: false, error: 'Routing service returned unusable geometry.' };
+            }
+            const steps = [];
+            const legs = [];
+            (route.legs || []).forEach((leg, legIndex) => {
+                const startStepIdx = steps.length;
+                const legSteps = (leg.steps || []).map(s => this._parseOsrmStep(s));
+                if (legIndex < route.legs.length - 1 && legSteps.length) {
+                    const last = legSteps[legSteps.length - 1];
+                    if (last.type === 'arrive') {
+                        const target = waypoints[legIndex + 1];
+                        last.instruction = `Arrive at stop ${legIndex + 1}: ${target?.name || 'Waypoint'}`;
+                    }
+                }
+                steps.push(...legSteps);
+                const wp = waypoints[legIndex + 1];
+                legs.push({
+                    legIndex,
+                    name: wp?.name || `Stop ${legIndex + 1}`,
+                    lat: wp?.lat,
+                    lon: wp?.lon,
+                    distance_m: Number.isFinite(leg.distance) ? leg.distance : 0,
+                    duration_s: Number.isFinite(leg.duration) ? leg.duration : 0,
+                    startStepIdx,
+                    stepCount: legSteps.length
+                });
+            });
+            const primary = {
+                source: 'osrm_online',
+                mode,
+                distance_m: route.distance,
+                duration_s: route.duration,
+                coordinates,
+                steps,
+                legs,
+                routeId: NavigatorsRouter.hashRoute(coordinates, 'osrm_online_multi', mode)
+            };
+            return { success: true, ...primary, routes: [primary] };
+        } catch (e) {
+            return { success: false, error: e.name === 'AbortError' ? 'Route request timed out.' : e.message };
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    routeOfflineMultiStop(waypoints, localMap, mode = 'driving') {
+        const coordinates = [];
+        const steps = [];
+        const legs = [];
+        let totalDistance = 0;
+        let totalDuration = 0;
+        for (let i = 0; i < waypoints.length - 1; i++) {
+            const from = waypoints[i];
+            const to = waypoints[i + 1];
+            const legRes = this.routeOffline(from.lat, from.lon, to.lat, to.lon, localMap, mode);
+            if (!legRes || !legRes.success || !Array.isArray(legRes.coordinates) || legRes.coordinates.length < 2) {
+                return {
+                    success: false,
+                    error: `Offline route unavailable for segment ${i + 1} (${from.name || 'Origin'} to ${to.name || 'Destination'}).`
+                };
+            }
+            const startCoordIdx = coordinates.length ? coordinates.length - 1 : 0;
+            const legCoords = coordinates.length ? legRes.coordinates.slice(1) : legRes.coordinates;
+            coordinates.push(...legCoords);
+            const startStepIdx = steps.length;
+            const legSteps = (legRes.steps || []).map((s, sIdx) => {
+                if (i < waypoints.length - 2 && s.type === 'arrive') {
+                    return { ...s, instruction: `Arrive at stop ${i + 1}: ${to.name || 'Waypoint'}` };
+                }
+                return { ...s };
+            });
+            steps.push(...legSteps);
+            totalDistance += legRes.distance_m || 0;
+            totalDuration += legRes.duration_s || 0;
+            legs.push({
+                legIndex: i,
+                name: to.name || `Stop ${i + 1}`,
+                lat: to.lat,
+                lon: to.lon,
+                distance_m: legRes.distance_m || 0,
+                duration_s: legRes.duration_s || 0,
+                startCoordIdx,
+                endCoordIdx: coordinates.length - 1,
+                startStepIdx,
+                stepCount: legSteps.length
+            });
+        }
+        const primary = {
+            source: 'offline_astar',
+            mode,
+            distance_m: totalDistance,
+            duration_s: totalDuration,
+            coordinates,
+            steps,
+            legs,
+            routeId: NavigatorsRouter.hashRoute(coordinates, 'offline_astar_multi', mode)
+        };
+        return { success: true, ...primary, routes: [primary] };
     }
 
     routeOffline(startLat, startLon, endLat, endLon, localMap, mode = 'driving') {

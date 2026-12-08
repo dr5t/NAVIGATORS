@@ -66,6 +66,38 @@ public class XMapsNavigationService extends Service {
         return sRunning;
     }
 
+    static boolean shouldPostNotification(boolean running, String signature, String prevSignature, long nowMs, long prevNotifyAtMs, boolean force) {
+        if (!running || signature == null) return false;
+        return !signature.equals(prevSignature) && (force || (nowMs - prevNotifyAtMs >= MIN_NOTIFY_INTERVAL_MS));
+    }
+
+    static String formatNotificationTitle(String distance, String maneuverText) {
+        return "X MAPS · " + distance + " · " + maneuverText;
+    }
+
+    static String formatNotificationBody(String remDist, String remTime, String posMode, String dest, boolean showDest) {
+        String baseBody = remDist + " · " + remTime + " · " + posMode;
+        return (showDest && dest != null && !dest.isEmpty()) ? baseBody + " · " + dest : baseBody;
+    }
+
+    static boolean applyControlAction(String action, boolean currentMuted, ActionDelegate delegate) {
+        if (ACTION_END_NAV.equals(action)) {
+            sRunning = false;
+            if (delegate != null) delegate.onEndNavigation();
+            return currentMuted;
+        }
+        if (ACTION_STOP.equals(action)) {
+            sRunning = false;
+            return currentMuted;
+        }
+        if (ACTION_TOGGLE_MUTE.equals(action)) {
+            boolean nextMuted = !currentMuted;
+            if (delegate != null) delegate.onToggleMute(nextMuted);
+            return nextMuted;
+        }
+        return currentMuted;
+    }
+
     public static void setDelegate(ActionDelegate delegate) {
         sDelegate = delegate;
     }
@@ -85,6 +117,7 @@ public class XMapsNavigationService extends Service {
         }
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            applyControlAction(action, muted, null);
             stopForegroundNavigation();
             return START_NOT_STICKY;
         }
@@ -95,9 +128,7 @@ public class XMapsNavigationService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_TOGGLE_MUTE.equals(action)) {
-            muted = !muted;
-            ActionDelegate d = sDelegate;
-            if (d != null) d.onToggleMute(muted);
+            muted = applyControlAction(action, muted, sDelegate);
             postNotification(true);
             return START_NOT_STICKY;
         }
@@ -158,11 +189,11 @@ public class XMapsNavigationService extends Service {
     }
 
     private void postNotification(boolean force) {
-        if (!sRunning || notificationManager == null) return;
         String sig = buildSignature();
         long now = android.os.SystemClock.elapsedRealtime();
-        boolean urgentChange = !sig.equals(lastSignature) && (force || (now - lastNotifyAt >= MIN_NOTIFY_INTERVAL_MS));
-        if (!urgentChange) return;
+        if (!shouldPostNotification(sRunning, sig, lastSignature, now, lastNotifyAt, force) || notificationManager == null) {
+            return;
+        }
         lastNotifyAt = now;
         lastSignature = sig;
         notificationManager.notify(NOTIFICATION_ID, buildNotification());
@@ -200,10 +231,10 @@ public class XMapsNavigationService extends Service {
             this, 2, endIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String title = "X MAPS · " + maneuverDistance + " · " + maneuver;
-        String baseBody = remainingDistance + " · " + remainingTime + " · " + positioningMode;
+        String title = formatNotificationTitle(maneuverDistance, maneuver);
+        String baseBody = formatNotificationBody(remainingDistance, remainingTime, positioningMode, destination, false);
         boolean showDest = allowLockscreenPrivateDetails() && !destination.isEmpty();
-        String fullBody = showDest ? baseBody + " · " + destination : baseBody;
+        String fullBody = formatNotificationBody(remainingDistance, remainingTime, positioningMode, destination, showDest);
 
         NotificationCompat.Builder publicBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nav)

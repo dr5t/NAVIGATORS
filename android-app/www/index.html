@@ -67,9 +67,14 @@
                         <span class="point-dot origin-dot"></span>
                         <button id="btn-pick-origin" class="route-input-btn" type="button">Your location</button>
                     </div>
+                    <div id="route-stops-list" class="route-stops-list"></div>
                     <div class="route-point-row">
                         <span class="point-dot dest-dot"></span>
                         <button id="btn-pick-dest" class="route-input-btn" type="button">Choose destination</button>
+                    </div>
+                    <div class="route-stops-controls">
+                        <button id="btn-add-stop" class="btn-outline-sm" type="button">+ Add stop</button>
+                        <button id="btn-optimize-stops" class="btn-outline-sm hidden" type="button" aria-pressed="false">Optimize order</button>
                     </div>
                 </div>
                 <button id="btn-swap-points" class="icon-circle-btn" aria-label="Swap origin and destination">
@@ -146,7 +151,11 @@
                 </div>
                 <div class="sheet-actions-row">
                     <button id="btn-dest-directions" class="btn-primary-pill" type="button">Directions</button>
+                    <button id="btn-dest-add-stop" class="btn-outline-pill" type="button">Add Stop</button>
                     <button id="btn-dest-save" class="btn-outline-pill" type="button">Save</button>
+                    <button id="btn-dest-fav" class="btn-outline-pill" type="button">Favourite</button>
+                    <button id="btn-dest-home" class="btn-outline-pill" type="button">Set Home</button>
+                    <button id="btn-dest-work" class="btn-outline-pill" type="button">Set Work</button>
                     <button id="btn-dest-download" class="btn-outline-pill" type="button">Download Area</button>
                 </div>
                 <div id="dest-expanded-info" class="dest-expanded-info">
@@ -179,6 +188,7 @@
                     <span id="nav-live-speed">0 km/h</span>
                     <span class="sep-dot">·</span>
                     <span id="nav-mode-badge">GPS</span>
+                    <span id="nav-stop-chip" class="hidden"></span>
                 </div>
                 <div class="progress-track"><div id="nav-progress-fill" class="progress-fill" style="width:0%"></div></div>
             </div>
@@ -187,6 +197,7 @@
                     <svg id="icon-voice-on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                     <svg id="icon-voice-off" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
                 </button>
+                <button id="btn-nav-skip-stop" class="btn-outline-sm hidden" type="button">Skip Stop</button>
                 <button id="btn-nav-overview" class="btn-outline-sm" type="button">Overview</button>
                 <button id="btn-exit-navigation" class="btn-danger-pill" type="button">Exit</button>
             </div>
@@ -218,6 +229,14 @@
                 </button>
             </div>
             <div class="search-action-strip">
+                <button id="btn-shortcut-home" class="list-action-row" type="button">
+                    <span class="row-icon blue">⌂</span>
+                    <span id="shortcut-home-label">Home</span>
+                </button>
+                <button id="btn-shortcut-work" class="list-action-row" type="button">
+                    <span class="row-icon blue">▤</span>
+                    <span id="shortcut-work-label">Work</span>
+                </button>
                 <button id="btn-choose-on-map" class="list-action-row" type="button">
                     <span class="row-icon blue">◎</span>
                     <span>Choose on map</span>
@@ -236,6 +255,18 @@
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
                 <h2>Saved Places</h2>
+                <button id="btn-clear-recent" class="btn-outline-sm hidden" type="button">Clear History</button>
+            </div>
+            <div id="saved-anchors-row" class="saved-anchors-row"></div>
+            <div id="saved-filter-tabs" class="saved-filter-tabs" role="tablist" aria-label="Saved place categories">
+                <button class="saved-tab-btn active" data-saved-filter="all" type="button" role="tab" aria-selected="true">All</button>
+                <button class="saved-tab-btn" data-saved-filter="favourites" type="button" role="tab" aria-selected="false">Favourites</button>
+                <button class="saved-tab-btn" data-saved-filter="recent" type="button" role="tab" aria-selected="false">Recent</button>
+            </div>
+            <div id="saved-rename-bar" class="saved-rename-bar hidden">
+                <input id="saved-rename-input" class="text-input" type="text" maxlength="80" placeholder="Rename saved place" aria-label="New place name">
+                <button id="btn-save-rename" class="btn-primary-sm" type="button">Save</button>
+                <button id="btn-cancel-rename" class="btn-outline-sm" type="button">Cancel</button>
             </div>
             <div id="saved-places-list" class="modal-scroll-list"></div>
         </div>

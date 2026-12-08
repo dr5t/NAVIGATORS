@@ -287,6 +287,21 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
             || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    static boolean shouldRunSensorsInBackground(boolean navActive, boolean serviceRunning, boolean hasLocationPerm) {
+        return navActive && serviceRunning && hasLocationPerm;
+    }
+
+    static int resolveBatchLatencyUs(boolean background) {
+        return background ? BG_BATCH_LATENCY_US : 0;
+    }
+
+    static float normalizeAzimuthRad(float azimuth) {
+        float twoPi = (float) (2.0 * Math.PI);
+        float out = azimuth % twoPi;
+        if (out < 0f) out += twoPi;
+        return out;
+    }
+
     private void registerImuListeners(int maxBatchUs) {
         if (sensorManager == null) return;
         sensorManager.unregisterListener(this);
@@ -555,9 +570,7 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         } else if (type == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotMatrix, event.values);
             SensorManager.getOrientation(rotMatrix, orientation);
-            float azimuth = orientation[0];
-            if (azimuth < 0) azimuth += (float) (2.0 * Math.PI);
-            lastHeadingRad = azimuth;
+            lastHeadingRad = normalizeAzimuthRad(orientation[0]);
         }
     }
 
@@ -567,9 +580,9 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
 
     @Override
     protected void handleOnPause() {
-        if (navigationSessionActive && XMapsNavigationService.isRunning() && hasAnyLocationPermission()) {
+        if (shouldRunSensorsInBackground(navigationSessionActive, XMapsNavigationService.isRunning(), hasAnyLocationPermission())) {
             if (sensorsActive) {
-                registerImuListeners(BG_BATCH_LATENCY_US);
+                registerImuListeners(resolveBatchLatencyUs(true));
             }
             return;
         }

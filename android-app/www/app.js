@@ -9,6 +9,7 @@
     let destMarker = null;
     let categoryGroup = null;
     let routeLines = [];
+    let stopMarkers = [];
 
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -16,6 +17,9 @@
         activeTab: 'explore',
         uiMode: 'explore',
         pickTarget: 'destination',
+        assignAnchorRole: null,
+        savedFilter: 'all',
+        renameTargetId: null,
         selectingOnMap: false,
         navFollowCamera: true,
         voiceEnabled: true,
@@ -24,6 +28,10 @@
         navMode: 'driving',
         selectedDest: null,
         selectedOrigin: null,
+        stops: [],
+        activeStopIdx: 0,
+        optimizeStops: false,
+        editingStopIdx: null,
         routes: [],
         selectedRouteIdx: 0,
         activeRoute: null,
@@ -228,6 +236,8 @@
                 if (state.pickTarget === 'origin') {
                     state.selectedOrigin = { name: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lon: lng };
                     openRouteSelection(false);
+                } else if (state.pickTarget === 'stop') {
+                    applyPickedStop({ name: `Stop (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: 'Map selection', lat, lon: lng });
                 } else {
                     setDestination(lat, lng, `Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, 'Dropped pin');
                 }
@@ -464,9 +474,31 @@
             if (engine) engine.setLocalMap(lm);
             drawOfflineVectorOverlay();
             if (centerMap && map) lm.centerView(map);
+            return lm;
         } catch (e) {
             showToast('Failed to load offline region');
+            return null;
         }
+    }
+
+    async function ensureLocalMapForPoints(points) {
+        const pts = (points || []).filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon));
+        if (!pts.length) return state.activeLocalMap;
+        if (state.activeLocalMap && pts.every(p => state.activeLocalMap.contains(p.lat, p.lon))) {
+            return state.activeLocalMap;
+        }
+        const regions = await mapStore.listRegions();
+        for (const reg of regions) {
+            if (!reg?.data?.roads?.length) continue;
+            try {
+                const lm = new LocalMap(reg.data);
+                if (pts.every(p => lm.contains(p.lat, p.lon))) {
+                    return activateLocalRegion(reg, false);
+                }
+            } catch {
+            }
+        }
+        return state.activeLocalMap;
     }
 
     async function checkPermissionsAndCapabilities() {
@@ -526,10 +558,22 @@
         $('dest-coords').textContent = coordStr;
         $('dest-expanded-coords').textContent = coordStr;
 
-        const covered = state.activeLocalMap && state.activeLocalMap.contains(lat, lon);
-        $('dest-offline-coverage').textContent = covered ? 'Covered by offline map' : 'Not downloaded';
+        const coveredNow = Boolean(state.activeLocalMap && state.activeLocalMap.contains(lat, lon));
+        $('dest-offline-coverage').textContent = coveredNow ? 'Covered by offline map' : 'Not downloaded';
+        if (!coveredNow) {
+            ensureLocalMapForPoints([{ lat, lon }]).then(lm => {
+                if (state.selectedDest && state.selectedDest.lat === lat && state.selectedDest.lon === lon && lm && lm.contains(lat, lon)) {
+                    $('dest-offline-coverage').textContent = 'Covered by offline map';
+                }
+            }).catch(() => {});
+        }
 
         updateSavedPlaceButton();
+        if (state.assignAnchorRole === 'home' || state.assignAnchorRole === 'work') {
+            const role = state.assignAnchorRole;
+            state.assignAnchorRole = null;
+            assignCurrentDestinationAs(role);
+        }
         setUiMode('destination');
         setSheetHeight('peek');
     }
@@ -542,6 +586,80 @@
         const btn = $('btn-dest-save');
         btn.textContent = saved ? 'Saved' : 'Save';
         btn.classList.toggle('saved', saved);
+        const btnFav = $('btn-dest-fav');
+        if (btnFav) {
+            const fav = mapStore.isPlaceFavourite(state.selectedDest.lat, state.selectedDest.lon);
+            btnFav.textContent = fav ? 'Favourited ★' : 'Favourite';
+            btnFav.classList.toggle('saved', fav);
+        }
+        const home = mapStore.getHome();
+        const work = mapStore.getWork();
+        const key = mapStore._coordKey(state.selectedDest.lat, state.selectedDest.lon);
+        const btnHome = $('btn-dest-home');
+        const btnWork = $('btn-dest-work');
+        if (btnHome) {
+            const isHome = Boolean(home && home.key === key);
+            btnHome.textContent = isHome ? 'Home ✓' : 'Set Home';
+            btnHome.classList.toggle('saved', isHome);
+        }
+        if (btnWork) {
+            const isWork = Boolean(work && work.key === key);
+            btnWork.textContent = isWork ? 'Work ✓' : 'Set Work';
+            btnWork.classList.toggle('saved', isWork);
+        }
+    }
+
+    function updateAnchorShortcuts() {
+        const home = mapStore.getHome();
+        const work = mapStore.getWork();
+        const homeLabel = $('shortcut-home-label');
+        const workLabel = $('shortcut-work-label');
+        if (homeLabel) homeLabel.textContent = home ? `Home · ${home.name}` : 'Set Home';
+        if (workLabel) workLabel.textContent = work ? `Work · ${work.name}` : 'Set Work';
+    }
+
+    function assignCurrentDestinationAs(role) {
+        if (!state.selectedDest) return null;
+        let saved;
+        try { saved = mapStore.setAnchorPlace(role, state.selectedDest); }
+        catch (error) { showToast(error.message || 'Could not save location'); return null; }
+        updateSavedPlaceButton();
+        updateAnchorShortcuts();
+        showToast(`${role === 'home' ? 'Home' : 'Work'} saved`);
+        return saved;
+    }
+
+    async function navigateToAnchor(role) {
+        const place = mapStore.getAnchorPlace(role);
+        const label = role === 'home' ? 'Home' : 'Work';
+        if (!place) {
+            state.assignAnchorRole = role;
+            state.pickTarget = 'destination';
+            updateAnchorShortcuts();
+            $('search-modal').classList.remove('hidden');
+            renderDefaultSearchLists();
+            showToast(`Search or choose ${label} on map`);
+            return false;
+        }
+        $('search-modal').classList.add('hidden');
+        $('saved-modal').classList.add('hidden');
+        if (state.pickTarget === 'stop') {
+            applyPickedStop({ ...place, address: place.address || label });
+            return true;
+        }
+        if (state.uiMode === 'route' && state.pickTarget === 'origin') {
+            state.selectedOrigin = place;
+            await openRouteSelection(true);
+            return true;
+        }
+        setDestination(place.lat, place.lon, place.name, place.address || label);
+        const origin = getCurrentOrigin();
+        if (origin) {
+            await openRouteSelection(true);
+        } else {
+            showToast(`${label} selected · Waiting for GPS to route`);
+        }
+        return true;
     }
 
     function setUiMode(mode) {
@@ -634,13 +752,83 @@
         const dest = state.selectedDest;
         $('btn-pick-origin').textContent = origin ? origin.name : 'Your location';
         $('btn-pick-dest').textContent = dest ? dest.name : 'Choose destination';
+        renderRouteStopsList();
         setUiMode('route');
 
         if (!origin || !dest || !recalculate) {
             $('route-status-text').textContent = dest ? 'Tap a route or switch travel mode' : 'Choose a destination to route';
             return;
         }
+        mapStore.recordRecentDestination(dest);
         await computeRoutes();
+    }
+
+    function applyPickedStop(item) {
+        const idx = state.editingStopIdx;
+        state.editingStopIdx = null;
+        state.pickTarget = 'destination';
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.stops.length) {
+            editIntermediateStop(idx, item);
+            showToast(`Updated stop: ${item.name}`);
+        } else {
+            const added = addIntermediateStop(item);
+            if (added) showToast(`Added stop: ${added.name}`);
+        }
+        renderRouteStopsList();
+        if (state.selectedDest && getCurrentOrigin()) {
+            openRouteSelection(true);
+        } else {
+            openRouteSelection(false);
+        }
+    }
+
+    function renderRouteStopsList() {
+        const list = $('route-stops-list');
+        if (!list) return;
+        list.innerHTML = '';
+        state.stops.forEach((stop, idx) => {
+            const row = document.createElement('div');
+            row.className = 'route-stop-row';
+            row.innerHTML = `
+                <span class="stop-dot">${idx + 1}</span>
+                <button type="button" class="route-input-btn btn-stop-edit"></button>
+                <div class="route-stop-actions">
+                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">↑</button>
+                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">↓</button>
+                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">✕</button>
+                </div>
+            `;
+            row.querySelector('.btn-stop-edit').textContent = stop.name;
+            row.querySelector('.btn-stop-edit').addEventListener('click', () => {
+                state.pickTarget = 'stop';
+                state.editingStopIdx = idx;
+                $('btn-use-my-location').classList.add('hidden');
+                updateAnchorShortcuts();
+                $('search-modal').classList.remove('hidden');
+                renderDefaultSearchLists();
+            });
+            row.querySelector('.btn-stop-up').addEventListener('click', () => {
+                if (moveIntermediateStop(idx, idx - 1)) openRouteSelection(Boolean(state.selectedDest));
+            });
+            row.querySelector('.btn-stop-down').addEventListener('click', () => {
+                if (moveIntermediateStop(idx, idx + 1)) openRouteSelection(Boolean(state.selectedDest));
+            });
+            row.querySelector('.btn-stop-del').addEventListener('click', () => {
+                if (removeIntermediateStop(idx)) {
+                    showToast('Stop removed');
+                    openRouteSelection(Boolean(state.selectedDest));
+                }
+            });
+            list.appendChild(row);
+        });
+        const optBtn = $('btn-optimize-stops');
+        if (optBtn) {
+            optBtn.classList.toggle('hidden', state.stops.length < 2);
+            optBtn.classList.toggle('active', Boolean(state.optimizeStops));
+            if (typeof optBtn.setAttribute === 'function') optBtn.setAttribute('aria-pressed', state.optimizeStops ? 'true' : 'false');
+        }
+        const addBtn = $('btn-add-stop');
+        if (addBtn) addBtn.disabled = state.stops.length >= 8;
     }
 
     function clearRouteLines() {
@@ -648,6 +836,10 @@
             if (map && map.hasLayer(line)) map.removeLayer(line);
         }
         routeLines = [];
+        for (const m of stopMarkers) {
+            if (map && map.hasLayer(m)) map.removeLayer(m);
+        }
+        stopMarkers = [];
     }
 
     async function computeRoutes() {
@@ -655,19 +847,37 @@
         const dest = state.selectedDest;
         if (!origin || !dest) return;
 
-        $('route-status-text').textContent = state.online ? 'Finding routes...' : 'Computing offline A* route...';
+        let pendingStops = getRemainingStops();
+        if (state.optimizeStops && pendingStops.length >= 2) {
+            const optimized = NavigatorsRouter.optimizeStopOrder(origin, pendingStops, dest);
+            const prefix = state.stops.slice(0, state.activeStopIdx);
+            state.stops = [...prefix, ...optimized];
+            pendingStops = optimized;
+            persistStopsDraftState();
+            renderRouteStopsList();
+        }
+
+        const waypoints = [origin, ...pendingStops, dest];
+        $('route-status-text').textContent = state.online
+            ? (pendingStops.length ? `Finding ${pendingStops.length + 1}-leg route...` : 'Finding routes...')
+            : 'Computing offline A* route...';
         $('route-alternatives-list').innerHTML = '';
         $('btn-start-navigation').disabled = true;
         clearRouteLines();
 
         try {
-            const result = await router.route(
-                origin.lat, origin.lon, dest.lat, dest.lon,
-                state.activeLocalMap,
-                { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
-            );
+            const localMap = await ensureLocalMapForPoints(waypoints);
+            const result = waypoints.length > 2
+                ? await router.routeMultiStop(waypoints, localMap, { mode: state.navMode, isOnline: state.online, forceOffline: !state.online })
+                : await router.route(
+                    origin.lat, origin.lon, dest.lat, dest.lon,
+                    localMap,
+                    { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
+                );
             if (!result || !result.success) {
-                throw new Error(result?.error || 'No route found for current coverage');
+                throw new Error(!state.online
+                    ? 'Offline: download a map region covering this origin and destination to route offline.'
+                    : (result?.error || 'No route found for current coverage'));
             }
             state.routes = Array.isArray(result.routes) && result.routes.length ? result.routes : [result];
             state.selectedRouteIdx = 0;
@@ -680,13 +890,16 @@
             drawRoutePolylines();
             fitRouteBounds(state.routes[0].coordinates);
             $('btn-start-navigation').disabled = false;
-            $('route-status-text').textContent = state.routes[0].source === 'osrm_online'
-                ? 'Online road route ready'
-                : 'Offline A* road route ready';
+            const legCount = state.routes[0].legs?.length || 1;
+            const prefixText = state.routes[0].source === 'osrm_online' ? 'Online road route ready' : 'Offline A* road route ready';
+            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)` : prefixText;
 
             await mapStore.saveActiveRoute({
                 origin,
                 destination: dest,
+                stops: mapStore.normalizeStopList(state.stops),
+                activeStopIdx: state.activeStopIdx,
+                optimizeStops: state.optimizeStops,
                 mode: state.navMode,
                 routes: state.routes.map(({ _index, ...rest }) => rest),
                 selectedRouteIdx: state.selectedRouteIdx,
@@ -708,10 +921,13 @@
             const label = r.source === 'osrm_online'
                 ? (idx === 0 ? 'Fastest route' : `Alternative ${idx}`)
                 : 'Offline road route (A*)';
+            const legSummary = Array.isArray(r.legs) && r.legs.length > 1
+                ? ` · ${r.legs.length} legs (${r.legs.map((l, i) => `${i + 1}: ${formatDistance(l.distance_m)} / ${formatDuration(l.duration_s)}`).join(' → ')})`
+                : '';
             card.innerHTML = `
                 <div>
                     <div class="route-alt-title">${formatDuration(r.duration_s)}</div>
-                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers</div>
+                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
                 </div>
                 <div class="dest-meta-chip">${formatDistance(r.distance_m)}</div>
             `;
@@ -724,6 +940,8 @@
                     mapStore.saveActiveRoute({
                         origin: getCurrentOrigin(),
                         destination: state.selectedDest,
+                        stops: mapStore.normalizeStopList(state.stops),
+                        optimizeStops: Boolean(state.optimizeStops),
                         mode: state.navMode,
                         routes: state.routes.map(({ _index, ...rest }) => rest),
                         selectedRouteIdx: idx,
@@ -748,6 +966,12 @@
             if (selected) line.bringToFront();
             routeLines.push(line);
         });
+        if (map) {
+            getRemainingStops().forEach((stop) => {
+                const m = L.marker([stop.lat, stop.lon]).addTo(map);
+                stopMarkers.push(m);
+            });
+        }
     }
 
     function fitRouteBounds(coords) {
@@ -762,6 +986,7 @@
             return;
         }
         state.activeRoute = chosen;
+        if (state.selectedDest) mapStore.recordRecentDestination(state.selectedDest);
         state.nav = newNavigation(chosen, null);
         state.gpsProviderEnabled = true;
         voice.reset();
@@ -809,6 +1034,11 @@
         state.nav = null;
         state.navFollowCamera = true;
         state.gpsProviderEnabled = true;
+        if (!options.keepStops) {
+            state.stops = [];
+            state.activeStopIdx = 0;
+            mapStore.clearStopsDraft();
+        }
         setRerouting(false);
         if (!options.preserveSpeech) silenceSpeech();
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
@@ -818,11 +1048,77 @@
         await mapStore.releaseCorridors();
         await mapStore.clearNavigation('last_navigation');
         await mapStore.clearActiveRoute();
+        clearRouteLines();
+        updateStopNavUi();
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
             await engine.start('vehicle', state.stepLength);
         }
     }
+
+    let lastStopNavUiKey = '';
+    function updateStopNavUi() {
+        const pending = getRemainingStops();
+        const show = pending.length > 0 && state.uiMode === 'nav';
+        const text = show ? ` · Stop ${state.stops.length - pending.length + 1}/${state.stops.length}: ${pending[0].name}` : '';
+        const key = `${show ? 1 : 0}|${text}`;
+        if (key === lastStopNavUiKey) return;
+        lastStopNavUiKey = key;
+        const skipBtn = $('btn-nav-skip-stop');
+        if (skipBtn) skipBtn.classList.toggle('hidden', !show);
+        const chip = $('nav-stop-chip');
+        if (chip) {
+            chip.textContent = text;
+            chip.classList.toggle('hidden', !show);
+        }
+    }
+
+    function currentPendingStop() {
+        while (state.activeStopIdx < state.stops.length && state.stops[state.activeStopIdx]?.status !== 'pending') {
+            state.activeStopIdx += 1;
+        }
+        return state.activeStopIdx < state.stops.length ? state.stops[state.activeStopIdx] : null;
+    }
+
+    function stopArrivalEligible(sample, stop) {
+        if (!sample || !sample.gnssTrusted || !stop) return false;
+        return haversineMeters(sample.lat, sample.lon, stop.lat, stop.lon) <= 35;
+    }
+
+    function advancePastCurrentStop(modeLabel = 'completed') {
+        const current = currentPendingStop();
+        if (!current) return null;
+        current.status = modeLabel;
+        state.activeStopIdx += 1;
+        currentPendingStop();
+        persistStopsDraftState();
+        updateStopNavUi();
+        return current;
+    }
+
+    async function skipCurrentStop() {
+        const nav = state.nav;
+        if (!nav || nav.arrived || state.uiMode !== 'nav') return false;
+        const skipped = advancePastCurrentStop('skipped');
+        if (!skipped) return false;
+        const nextTarget = currentPendingStop() || state.selectedDest;
+        const origin = state.lastFix
+            ? { lat: state.lastFix.lat, lon: state.lastFix.lon, name: 'Current location' }
+            : getCurrentOrigin();
+        showToast(`Skipped ${skipped.name}`);
+        if (nextTarget) speakText(`Skipped ${skipped.name}. Heading to ${nextTarget.name}`);
+        if (origin && state.selectedDest) {
+            await requestReroute(origin, { reason: 'skip_stop', silent: true });
+        } else {
+            await persistNavigation();
+        }
+        return true;
+    }
+
+    window.xmapsNavControls = {
+        skipCurrentStop,
+        getStopsState: () => ({ stops: [...state.stops], activeStopIdx: state.activeStopIdx })
+    };
 
     async function releaseNavigation(saved) {
         if (saved) {
@@ -889,6 +1185,7 @@
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
         $('nav-mode-badge').textContent = state.nav?.stalePosition ? 'Uncertain' : (gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline')));
         $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
+        updateStopNavUi();
     }
 
     function maneuverIcon(step) {
@@ -943,6 +1240,7 @@
 
     function arrivalEligible(sample, summary, index, along) {
         if (!sample || !sample.gnssTrusted || !index || !summary) return false;
+        if (getRemainingStops().length > 0) return false;
         const dest = state.selectedDest;
         if (!dest) return false;
         const total = index.total || 0;
@@ -965,6 +1263,18 @@
         if (sample.canAdvance || !nav.appearance) {
             nav.appearance = advanced.appearance;
             if (sample.gnssTrusted) nav.needsResync = false;
+        }
+
+        const activeStop = currentPendingStop();
+        if (activeStop && stopArrivalEligible(sample, activeStop)) {
+            const reached = advancePastCurrentStop('completed');
+            const nextTarget = currentPendingStop() || state.selectedDest;
+            drawRoutePolylines();
+            if (nextTarget) {
+                speakText(`Arrived at ${reached.name}. Continuing to ${nextTarget.name}`);
+                showToast(`Reached ${reached.name} · Next: ${nextTarget.name}`);
+            }
+            persistNavigation();
         }
 
         const summary = RouteProgress.summary(nav.index, nav.appearance, state.navMode);
@@ -1071,7 +1381,7 @@
         return Boolean(a && b && Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6);
     }
 
-    async function requestReroute(origin) {
+    async function requestReroute(origin, options = {}) {
         const nav = state.nav;
         const dest = state.selectedDest;
         if (!nav || !dest || nav.arrived || state.uiMode !== 'nav') return;
@@ -1079,16 +1389,21 @@
         const version = nav.routeVersion;
         const reqId = (nav.rerouteSeq = (nav.rerouteSeq || 0) + 1);
         const mode = state.navMode === 'walking' ? 'walking' : 'driving';
+        const remainingStops = getRemainingStops();
+        const waypoints = [origin, ...remainingStops, dest];
         nav.rerouting = true;
         nav.rerouteTried = true;
         setRerouting(true);
         let result = null;
         try {
-            result = await router.route(
-                origin.lat, origin.lon, dest.lat, dest.lon,
-                state.activeLocalMap,
-                { mode, isOnline: state.online, forceOffline: false }
-            );
+            const localMap = await ensureLocalMapForPoints(waypoints);
+            result = waypoints.length > 2
+                ? await router.routeMultiStop(waypoints, localMap, { mode, isOnline: state.online, forceOffline: false })
+                : await router.route(
+                    origin.lat, origin.lon, dest.lat, dest.lon,
+                    localMap,
+                    { mode, isOnline: state.online, forceOffline: false }
+                );
         } catch (e) {
             result = null;
         }
@@ -1114,7 +1429,8 @@
         session.offCount = 0;
         session.routeVersion = version + 1;
         drawRoutePolylines();
-        speakText('Rerouting complete. Continue on the new route');
+        updateStopNavUi();
+        if (!options.silent) speakText('Rerouting complete. Continue on the new route');
         persistNavigation();
         prepareRouteCorridor();
     }
@@ -1137,6 +1453,9 @@
         return {
             destination: state.selectedDest,
             origin: state.selectedOrigin,
+            stops: mapStore.normalizeStopList(state.stops),
+            activeStopIdx: state.activeStopIdx,
+            optimizeStops: Boolean(state.optimizeStops),
             mode: state.navMode,
             routes: state.routes.map(({ _index, ...rest }) => rest),
             selectedRouteIdx: state.selectedRouteIdx,
@@ -1145,6 +1464,69 @@
             corridor: nav.corridor
         };
     }
+
+    function persistStopsDraftState() {
+        mapStore.saveStopsDraft(state.stops, state.optimizeStops);
+    }
+
+    function addIntermediateStop(place) {
+        if (state.stops.length >= 8) {
+            showToast('Maximum 8 intermediate stops supported');
+            return false;
+        }
+        const normalized = mapStore._normalizeStop(place, state.stops.length);
+        if (!normalized) return false;
+        state.stops.push(normalized);
+        persistStopsDraftState();
+        return normalized;
+    }
+
+    function removeIntermediateStop(idx) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.stops.length) return false;
+        state.stops.splice(idx, 1);
+        if (state.activeStopIdx >= state.stops.length) {
+            state.activeStopIdx = Math.max(0, state.stops.length);
+        }
+        persistStopsDraftState();
+        return true;
+    }
+
+    function moveIntermediateStop(fromIdx, toIdx) {
+        if (!Number.isInteger(fromIdx) || !Number.isInteger(toIdx)) return false;
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= state.stops.length || toIdx >= state.stops.length || fromIdx === toIdx) return false;
+        const [item] = state.stops.splice(fromIdx, 1);
+        state.stops.splice(toIdx, 0, item);
+        persistStopsDraftState();
+        return true;
+    }
+
+    function editIntermediateStop(idx, patch) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.stops.length || !patch || typeof patch !== 'object') return null;
+        const merged = mapStore._normalizeStop({ ...state.stops[idx], ...patch, stopId: state.stops[idx].stopId }, idx);
+        if (!merged) return null;
+        state.stops[idx] = merged;
+        persistStopsDraftState();
+        return merged;
+    }
+
+    function getRemainingStops() {
+        return state.stops.filter((s, i) => i >= state.activeStopIdx && s.status === 'pending');
+    }
+
+    function getRemainingWaypoints() {
+        const list = [...getRemainingStops()];
+        if (state.selectedDest) list.push(state.selectedDest);
+        return list;
+    }
+
+    window.xmapsStops = {
+        add: addIntermediateStop,
+        remove: removeIntermediateStop,
+        move: moveIntermediateStop,
+        edit: editIntermediateStop,
+        getAll: () => [...state.stops],
+        getRemainingWaypoints
+    };
 
     async function persistNavigation() {
         const payload = serializeNavigation();
@@ -1162,10 +1544,15 @@
 
         state.selectedOrigin = saved.origin || null;
         state.selectedDest = saved.destination;
+        state.stops = mapStore.normalizeStopList(saved.stops);
+        state.activeStopIdx = Number.isInteger(saved.activeStopIdx) ? Math.max(0, Math.min(saved.activeStopIdx, state.stops.length)) : 0;
+        currentPendingStop();
+        state.optimizeStops = Boolean(saved.optimizeStops);
         state.navMode = saved.mode || 'driving';
         state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
         state.activeRoute = validRoutes[activeIdx];
+        await ensureLocalMapForPoints([state.selectedOrigin, ...state.stops, state.selectedDest].filter(Boolean));
 
         const restoredApp = RouteProgress.validAppearance(saved.appearance, state.activeRoute.coordinates.length)
             ? saved.appearance
@@ -1177,7 +1564,10 @@
         if (destMarker && map) map.removeLayer(destMarker);
         if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
         setUiMode('nav');
+        lastStopNavUiKey = '';
+        renderRouteStopsList();
         drawRoutePolylines();
+        updateStopNavUi();
         const { index } = state.nav;
         const summary = RouteProgress.summary(index, state.nav.appearance, state.navMode);
         const along = state.nav.appearance ? state.nav.appearance.along : 0;
@@ -1319,52 +1709,113 @@
         }).slice(0, 20).forEach(r => appendSearchResultRow(list, r));
     }
 
-    function appendSearchResultRow(container, item) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'search-result-item';
-        btn.innerHTML = `
-            <div class="result-main">
+    function selectPlaceFromList(item) {
+        mapStore.addRecentSearch(item);
+        if (state.pickTarget !== 'origin' && !state.assignAnchorRole) mapStore.recordRecentDestination(item);
+        $('search-modal').classList.add('hidden');
+        $('saved-modal').classList.add('hidden');
+        if (state.pickTarget === 'origin') {
+            state.selectedOrigin = item;
+            openRouteSelection(true);
+        } else if (state.pickTarget === 'stop') {
+            applyPickedStop(item);
+        } else if (state.uiMode === 'route') {
+            state.selectedDest = item;
+            if (destMarker) map.removeLayer(destMarker);
+            destMarker = L.marker([item.lat, item.lon]).addTo(map);
+            openRouteSelection(true);
+        } else {
+            setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');
+        }
+    }
+
+    function appendSearchResultRow(container, item, options = {}) {
+        const row = document.createElement('div');
+        row.className = 'search-result-item';
+        const isSaved = mapStore.isPlaceSaved(item.lat, item.lon);
+        const allowDeleteRecent = Boolean(options.allowDeleteRecent);
+        row.innerHTML = `
+            <button type="button" class="saved-row-main result-main">
                 <div class="result-title"></div>
                 <div class="result-sub"></div>
+            </button>
+            <div class="saved-row-actions">
+                <span class="result-badge"></span>
+                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? '✓' : '+'}</button>
+                ${allowDeleteRecent ? '<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">✕</button>' : ''}
             </div>
-            <span class="result-badge"></span>
         `;
-        btn.querySelector('.result-title').textContent = item.name;
-        btn.querySelector('.result-sub').textContent = item.address || `${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}`;
-        btn.querySelector('.result-badge').textContent = item.badge || 'Place';
-        btn.addEventListener('click', () => {
-            mapStore.addRecentSearch(item);
-            $('search-modal').classList.add('hidden');
-            if (state.pickTarget === 'origin') {
-                state.selectedOrigin = item;
-                openRouteSelection(true);
-            } else if (state.uiMode === 'route') {
-                state.selectedDest = item;
-                if (destMarker) map.removeLayer(destMarker);
-                destMarker = L.marker([item.lat, item.lon]).addTo(map);
-                openRouteSelection(true);
-            } else {
-                setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');
-            }
+        row.querySelector('.result-title').textContent = item.name;
+        row.querySelector('.result-sub').textContent = item.address || `${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}`;
+        row.querySelector('.result-badge').textContent = item.badge || 'Place';
+        row.querySelector('.saved-row-main').addEventListener('click', () => selectPlaceFromList(item));
+        const saveBtn = row.querySelector('.btn-inline-save');
+        saveBtn.addEventListener('click', () => {
+            const nowSaved = mapStore.toggleSavedPlace(item);
+            saveBtn.classList.toggle('active', nowSaved);
+            saveBtn.textContent = nowSaved ? '✓' : '+';
+            if (typeof saveBtn.setAttribute === 'function') saveBtn.setAttribute('aria-label', nowSaved ? 'Remove from saved places' : 'Save place');
+            updateSavedPlaceButton();
+            updateAnchorShortcuts();
+            showToast(nowSaved ? 'Saved to places' : 'Removed from saved places');
         });
-        container.appendChild(btn);
+        if (allowDeleteRecent) {
+            row.querySelector('.btn-inline-del').addEventListener('click', () => {
+                const key = item.key || mapStore._coordKey(item.lat, item.lon);
+                mapStore.deleteRecentDestination(key);
+                mapStore.deleteRecentSearch(key);
+                renderDefaultSearchLists();
+                showToast('Removed from recent history');
+            });
+        }
+        container.appendChild(row);
+    }
+
+    function mergeRecentPlaces() {
+        const seen = new Set();
+        const merged = [];
+        for (const entry of [...mapStore.getRecentDestinations(), ...mapStore.getRecentSearches()]) {
+            const key = entry.key || mapStore._coordKey(entry.lat, entry.lon);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push({ ...entry, key, badge: 'Recent' });
+            if (merged.length >= 20) break;
+        }
+        return merged;
     }
 
     function renderDefaultSearchLists() {
         const list = $('search-results-list');
         list.innerHTML = '';
-        const recents = mapStore.getRecentSearches();
         const saved = mapStore.getSavedPlaces();
-        const combined = [
-            ...saved.slice(0, 5).map(p => ({ ...p, badge: 'Saved' })),
-            ...recents.map(r => ({ ...r, badge: 'Recent' }))
-        ];
-        if (!combined.length) {
+        const recents = mergeRecentPlaces();
+        if (!saved.length && !recents.length) {
             list.innerHTML = '<div class="empty-state">Search any address, road, coordinate, or downloaded place.</div>';
             return;
         }
-        combined.forEach(item => appendSearchResultRow(list, item));
+        if (saved.length) {
+            const h = document.createElement('div');
+            h.className = 'section-label-row';
+            h.innerHTML = '<span>Saved & Favourites</span>';
+            list.appendChild(h);
+            saved.slice(0, 6).forEach(p => {
+                const badge = p.category === 'home' ? 'Home' : p.category === 'work' ? 'Work' : (p.isFavourite ? 'Fav' : 'Saved');
+                appendSearchResultRow(list, { ...p, badge });
+            });
+        }
+        if (recents.length) {
+            const h = document.createElement('div');
+            h.className = 'section-label-row';
+            h.innerHTML = '<span>Recent Destinations</span><button type="button" class="btn-outline-sm btn-search-clear-recent">Clear</button>';
+            h.querySelector('.btn-search-clear-recent').addEventListener('click', () => {
+                mapStore.clearRecentDestinations();
+                mapStore.clearRecentSearches();
+                renderDefaultSearchLists();
+                showToast('Recent history cleared');
+            });
+            list.appendChild(h);
+            recents.slice(0, 8).forEach(r => appendSearchResultRow(list, r, { allowDeleteRecent: true }));
+        }
     }
 
     async function searchNearbyCategory(cat) {
@@ -1545,27 +1996,146 @@
         }
     }
 
-    function renderSavedModal() {
+    function openSavedRename(place) {
+        state.renameTargetId = place.id || place.key;
+        const bar = $('saved-rename-bar');
+        const input = $('saved-rename-input');
+        if (input) input.value = place.name || '';
+        if (bar) bar.classList.remove('hidden');
+        if (input) setTimeout(() => input.focus(), 30);
+    }
+
+    function renderSavedModal(filterOverride) {
+        if (typeof filterOverride === 'string') state.savedFilter = filterOverride;
+        const filter = state.savedFilter || 'all';
+        document.querySelectorAll('.saved-tab-btn').forEach(btn => {
+            const active = btn.dataset.savedFilter === filter;
+            btn.classList.toggle('active', active);
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+
+        const anchorsRow = $('saved-anchors-row');
+        if (anchorsRow) {
+            anchorsRow.innerHTML = '';
+            for (const role of ['home', 'work']) {
+                const label = role === 'home' ? 'Home' : 'Work';
+                const anchor = mapStore.getAnchorPlace(role);
+                const card = document.createElement('div');
+                card.className = 'saved-anchor-card';
+                card.innerHTML = `
+                    <div class="saved-anchor-title"></div>
+                    <div class="saved-anchor-sub"></div>
+                    <div class="anchor-actions">
+                        <button type="button" class="btn-primary-sm btn-anchor-go">${anchor ? 'Go' : 'Set'}</button>
+                        ${anchor ? '<button type="button" class="btn-outline-sm btn-anchor-edit">Edit</button><button type="button" class="btn-outline-sm btn-anchor-remove">Remove</button>' : ''}
+                    </div>
+                `;
+                card.querySelector('.saved-anchor-title').textContent = label;
+                card.querySelector('.saved-anchor-sub').textContent = anchor ? anchor.name : 'Not set';
+                card.querySelector('.btn-anchor-go').addEventListener('click', () => navigateToAnchor(role));
+                if (anchor) {
+                    card.querySelector('.btn-anchor-edit').addEventListener('click', () => {
+                        state.assignAnchorRole = role;
+                        state.pickTarget = 'destination';
+                        $('saved-modal').classList.add('hidden');
+                        updateAnchorShortcuts();
+                        $('search-modal').classList.remove('hidden');
+                        renderDefaultSearchLists();
+                        showToast(`Choose new ${label} location`);
+                    });
+                    card.querySelector('.btn-anchor-remove').addEventListener('click', () => {
+                        mapStore.removeAnchorPlace(role);
+                        updateAnchorShortcuts();
+                        updateSavedPlaceButton();
+                        renderSavedModal();
+                        showToast(`${label} removed`);
+                    });
+                }
+                anchorsRow.appendChild(card);
+            }
+        }
+
         const list = $('saved-places-list');
-        const places = mapStore.getSavedPlaces();
         list.innerHTML = '';
-        if (!places.length) {
-            list.innerHTML = '<div class="empty-state">Tap Save on any destination to bookmark it for offline access.</div>';
+        const clearRecentBtn = $('btn-clear-recent');
+
+        if (filter === 'recent') {
+            const recents = mergeRecentPlaces();
+            if (clearRecentBtn) clearRecentBtn.classList.toggle('hidden', recents.length === 0);
+            if (!recents.length) {
+                list.innerHTML = '<div class="empty-state">No recent destinations yet.</div>';
+                return;
+            }
+            recents.forEach(item => appendSearchResultRow(list, item, { allowDeleteRecent: true }));
             return;
         }
-        places.forEach(p => appendSearchResultRow(list, { ...p, badge: 'Saved' }));
+
+        if (clearRecentBtn) clearRecentBtn.classList.add('hidden');
+        const places = filter === 'favourites' ? mapStore.getFavouritePlaces() : mapStore.getSavedPlaces();
+        if (!places.length) {
+            list.innerHTML = filter === 'favourites'
+                ? '<div class="empty-state">Tap Favourite on any place to star it here.</div>'
+                : '<div class="empty-state">Tap Save on any destination to bookmark it for offline access.</div>';
+            return;
+        }
+
+        places.forEach(p => {
+            const row = document.createElement('div');
+            row.className = 'saved-row-item';
+            const isFav = Boolean(p.isFavourite || p.category === 'favourite');
+            const badge = p.category === 'home' ? 'Home' : p.category === 'work' ? 'Work' : (isFav ? 'Fav' : 'Saved');
+            row.innerHTML = `
+                <button type="button" class="saved-row-main">
+                    <div class="result-title"></div>
+                    <div class="result-sub"></div>
+                </button>
+                <div class="saved-row-actions">
+                    <span class="result-badge"></span>
+                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">★</button>
+                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">✎</button>
+                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">✕</button>
+                </div>
+            `;
+            row.querySelector('.result-title').textContent = p.name;
+            row.querySelector('.result-sub').textContent = p.address || `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`;
+            row.querySelector('.result-badge').textContent = badge;
+            row.querySelector('.saved-row-main').addEventListener('click', () => selectPlaceFromList(p));
+            row.querySelector('.btn-row-fav').addEventListener('click', () => {
+                const nowFav = mapStore.toggleFavouritePlace(p);
+                updateSavedPlaceButton();
+                renderSavedModal();
+                showToast(nowFav ? 'Added to favourites' : 'Removed from favourites');
+            });
+            row.querySelector('.btn-row-rename').addEventListener('click', () => openSavedRename(p));
+            row.querySelector('.btn-row-delete').addEventListener('click', () => {
+                mapStore.deleteSavedPlace(p.id || p.key);
+                updateSavedPlaceButton();
+                updateAnchorShortcuts();
+                renderSavedModal();
+                showToast('Place deleted');
+            });
+            list.appendChild(row);
+        });
     }
 
     function bindEvents() {
         $('btn-open-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
             state.pickTarget = 'destination';
             $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
             $('search-modal').classList.remove('hidden');
             renderDefaultSearchLists();
             setTimeout(() => $('search-input').focus(), 50);
         });
 
-        $('btn-close-search').addEventListener('click', () => $('search-modal').classList.add('hidden'));
+        $('btn-shortcut-home').addEventListener('click', () => navigateToAnchor('home'));
+        $('btn-shortcut-work').addEventListener('click', () => navigateToAnchor('work'));
+
+        $('btn-close-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
+            $('search-modal').classList.add('hidden');
+        });
         $('btn-clear-search').addEventListener('click', () => {
             $('search-input').value = '';
             $('btn-clear-search').classList.add('hidden');
@@ -1587,6 +2157,7 @@
         });
 
         $('btn-use-my-location').addEventListener('click', () => {
+            state.assignAnchorRole = null;
             $('search-modal').classList.add('hidden');
             if (state.pickTarget === 'origin') {
                 state.selectedOrigin = null;
@@ -1627,12 +2198,29 @@
 
         $('btn-close-dest').addEventListener('click', () => setUiMode('explore'));
         $('btn-dest-directions').addEventListener('click', () => openRouteSelection(true));
+        $('btn-dest-add-stop').addEventListener('click', () => {
+            if (!state.selectedDest) return;
+            const added = addIntermediateStop(state.selectedDest);
+            if (added) {
+                showToast(`Added stop: ${added.name}`);
+                openRouteSelection(false);
+            }
+        });
         $('btn-dest-save').addEventListener('click', () => {
             if (!state.selectedDest) return;
             const saved = mapStore.toggleSavedPlace(state.selectedDest);
             updateSavedPlaceButton();
+            updateAnchorShortcuts();
             showToast(saved ? 'Saved to places' : 'Removed from saved places');
         });
+        $('btn-dest-fav').addEventListener('click', () => {
+            if (!state.selectedDest) return;
+            const fav = mapStore.toggleFavouritePlace(state.selectedDest);
+            updateSavedPlaceButton();
+            showToast(fav ? 'Added to favourites' : 'Removed from favourites');
+        });
+        $('btn-dest-home').addEventListener('click', () => assignCurrentDestinationAs('home'));
+        $('btn-dest-work').addEventListener('click', () => assignCurrentDestinationAs('work'));
         $('btn-dest-download').addEventListener('click', () => {
             if (state.selectedDest) {
                 map.setView([state.selectedDest.lat, state.selectedDest.lon], 15);
@@ -1651,9 +2239,25 @@
         });
         $('btn-pick-dest').addEventListener('click', () => {
             state.pickTarget = 'destination';
+            state.editingStopIdx = null;
             $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
             $('search-modal').classList.remove('hidden');
             renderDefaultSearchLists();
+        });
+        $('btn-add-stop').addEventListener('click', () => {
+            state.pickTarget = 'stop';
+            state.editingStopIdx = null;
+            $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
+            $('search-modal').classList.remove('hidden');
+            renderDefaultSearchLists();
+        });
+        $('btn-optimize-stops').addEventListener('click', () => {
+            state.optimizeStops = !state.optimizeStops;
+            persistStopsDraftState();
+            renderRouteStopsList();
+            if (state.selectedDest && getCurrentOrigin()) computeRoutes();
         });
         $('btn-swap-points').addEventListener('click', () => {
             const oldOrigin = getCurrentOrigin();
@@ -1673,6 +2277,7 @@
 
         $('btn-start-navigation').addEventListener('click', startTurnByTurnNavigation);
         $('btn-exit-navigation').addEventListener('click', exitTurnByTurnNavigation);
+        $('btn-nav-skip-stop').addEventListener('click', () => skipCurrentStop());
         $('btn-nav-recenter').addEventListener('click', () => {
             state.navFollowCamera = true;
             $('btn-nav-recenter').classList.add('hidden');
@@ -1723,7 +2328,41 @@
             refreshOfflineModal();
         });
         $('btn-close-offline').addEventListener('click', () => $('offline-modal').classList.add('hidden'));
-        $('btn-close-saved').addEventListener('click', () => $('saved-modal').classList.add('hidden'));
+        $('btn-close-saved').addEventListener('click', () => {
+            state.renameTargetId = null;
+            if ($('saved-rename-bar')) $('saved-rename-bar').classList.add('hidden');
+            $('saved-modal').classList.add('hidden');
+        });
+        document.querySelectorAll('.saved-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
+        });
+        $('btn-clear-recent').addEventListener('click', () => {
+            mapStore.clearRecentDestinations();
+            mapStore.clearRecentSearches();
+            renderSavedModal('recent');
+            showToast('Recent history cleared');
+        });
+        $('btn-save-rename').addEventListener('click', () => {
+            if (!state.renameTargetId) return;
+            const nextName = $('saved-rename-input').value.trim();
+            if (!nextName) {
+                showToast('Enter a valid name');
+                return;
+            }
+            const updated = mapStore.renameSavedPlace(state.renameTargetId, nextName);
+            state.renameTargetId = null;
+            $('saved-rename-bar').classList.add('hidden');
+            if (updated) {
+                updateAnchorShortcuts();
+                updateSavedPlaceButton();
+                renderSavedModal();
+                showToast(`Renamed to ${updated.name}`);
+            }
+        });
+        $('btn-cancel-rename').addEventListener('click', () => {
+            state.renameTargetId = null;
+            $('saved-rename-bar').classList.add('hidden');
+        });
 
         document.querySelectorAll('.radius-chip').forEach(chip => {
             chip.addEventListener('click', () => {
@@ -1866,9 +2505,11 @@
         if (!restored) {
             await releaseNavigation(previous);
             const savedRoute = await mapStore.getActiveRoute();
-            if (savedRoute && savedRoute.destination && savedRoute.route) {
+            if (!state.selectedDest && !state.routes.length && savedRoute && savedRoute.destination && savedRoute.route) {
                 state.selectedDest = savedRoute.destination;
                 state.selectedOrigin = savedRoute.origin || null;
+                if (Array.isArray(savedRoute.stops)) state.stops = mapStore.normalizeStopList(savedRoute.stops);
+                if (savedRoute.optimizeStops !== undefined) state.optimizeStops = Boolean(savedRoute.optimizeStops);
                 state.navMode = savedRoute.mode || 'driving';
                 state.routes = Array.isArray(savedRoute.routes) && savedRoute.routes.length
                     ? savedRoute.routes
@@ -1878,6 +2519,7 @@
                     savedRoute.selectedRouteIdx < state.routes.length
                     ? savedRoute.selectedRouteIdx
                     : 0;
+                renderRouteStopsList();
             }
             await engine.start('vehicle', state.stepLength);
         }

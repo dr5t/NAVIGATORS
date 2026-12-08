@@ -138,20 +138,30 @@ public class XMapsTtsPlugin extends Plugin implements TextToSpeech.OnInitListene
         abandonFocus();
     }
 
+    static boolean shouldSpeakNow(boolean globalMuted, boolean engineReady, String text) {
+        return !globalMuted && engineReady && text != null && !text.isEmpty();
+    }
+
+    static boolean shouldQueuePendingSpeech(boolean globalMuted, boolean engineReady, String text) {
+        return !globalMuted && !engineReady && text != null && !text.isEmpty();
+    }
+
     @PluginMethod
     public synchronized void speak(PluginCall call) {
         String text = call.getString("text", "");
-        if (sGlobalMuted || text == null || text.isEmpty() || engine == null) {
+        if (engine == null || sGlobalMuted || text == null || text.isEmpty()) {
             call.resolve();
             return;
         }
-        if (!ready) {
+        if (shouldQueuePendingSpeech(sGlobalMuted, ready, text)) {
             pendingText = text;
             call.resolve();
             return;
         }
         pendingText = null;
-        flushSpeak(text);
+        if (shouldSpeakNow(sGlobalMuted, ready, text)) {
+            flushSpeak(text);
+        }
         call.resolve();
     }
 
