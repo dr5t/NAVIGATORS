@@ -3,6 +3,7 @@ class XMapsMapStore {
         this.dbName = 'xmaps_storage_v1';
         this.dbVersion = 1;
         this.tileLimitBytes = tileLimitBytes;
+        this.corridorLimitBytes = 8 * 1024 * 1024;
         this.db = null;
         this.memoryTileIndex = new Map();
     }
@@ -67,23 +68,18 @@ class XMapsMapStore {
         return null;
     }
 
-    async putTile(key, blob, pinned = false) {
+    async putTile(key, blob) {
         if (!blob || !blob.size) return;
         try {
-            const existing = await this._tx('tiles', 'readonly', s => s.get(key));
-            const flags = { pinned: pinned || Boolean(existing && existing.pinned) };
-            if (!flags.pinned) {
-                const stats = await this.getCacheUsage();
-                if (stats.tileBytes + blob.size > this.tileLimitBytes) {
-                    await this._evictOldestTiles(Math.max(blob.size, Math.floor(this.tileLimitBytes * 0.2)));
-                }
+            const stats = await this.getCacheUsage();
+            if (stats.tileBytes + blob.size > this.tileLimitBytes) {
+                await this._evictOldestTiles(Math.max(blob.size, Math.floor(this.tileLimitBytes * 0.2)));
             }
             await this._tx('tiles', 'readwrite', s => s.put({
                 key,
                 blob,
                 bytes: blob.size,
-                lastAccess: Date.now(),
-                ...flags
+                lastAccess: Date.now()
             }));
         } catch (e) {
         }
@@ -103,10 +99,6 @@ class XMapsMapStore {
                     return;
                 }
                 const rec = cursor.value;
-                if (rec.pinned) {
-                    cursor.continue();
-                    return;
-                }
                 freed += rec.bytes || 0;
                 cursor.delete();
                 cursor.continue();
@@ -321,15 +313,27 @@ class XMapsMapStore {
     }
 
     async putCorridor(key, data) {
-        await this._tx('corridors', 'readwrite', s => s.put({ key, bytes: new Blob([JSON.stringify(data)]).size, data }));
+        const bytes = new Blob([JSON.stringify(data)]).size;
+        const existing = await this._tx('corridors', 'readonly', s => s.getAll());
+        const others = (existing || []).filter(r => r.key !== key);
+        let used = others.reduce((sum, r) => sum + (r.bytes || 0), 0);
+        others.sort((a, b) => (a.savedAt || 0) - (b.savedAt || 0));
+        const evicted = [];
+        while (others.length && used + bytes > this.corridorLimitBytes) {
+            const oldest = others.shift();
+            used -= oldest.bytes || 0;
+            evicted.push(oldest.key);
+        }
+        if (used + bytes > this.corridorLimitBytes) return false;
+        for (const k of evicted) await this._tx('corridors', 'readwrite', s => s.delete(k));
+        await this._tx('corridors', 'readwrite', s => s.put({ key, bytes, data, savedAt: Date.now() }));
+        return true;
     }
 
-    async getCorridor(key) {
-        try {
-            const record = await this._tx('corridors', 'readonly', s => s.get(key));
-            return record ? record.data : null;
-        } catch (e) {
-            return null;
+    async releaseCorridors(keepKey) {
+        const all = await this._tx('corridors', 'readonly', s => s.getAll()).catch(() => []);
+        for (const record of all || []) {
+            if (record.key !== keepKey) await this._tx('corridors', 'readwrite', s => s.delete(record.key));
         }
     }
 

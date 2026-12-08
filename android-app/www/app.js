@@ -132,8 +132,6 @@
                 tile.setAttribute('role', 'presentation');
                 const key = `${mode}:${coords.z}:${coords.x}:${coords.y}`;
                 const remoteUrl = this.getTileUrl(coords);
-                const nav = state.nav;
-                const pinned = Boolean(nav && nav.corridor && nav.corridor.tileKeys.includes(key));
                 mapStore.getTile(key).then(async (cachedBlob) => {
                     if (cachedBlob) {
                         const objUrl = URL.createObjectURL(cachedBlob);
@@ -151,7 +149,7 @@
                         const resp = await fetch(remoteUrl);
                         if (!resp.ok) throw new Error('tile fetch error');
                         const blob = await resp.blob();
-                        mapStore.putTile(key, blob, pinned);
+                        mapStore.putTile(key, blob);
                         const objUrl = URL.createObjectURL(blob);
                         tile.onload = () => { URL.revokeObjectURL(objUrl); done(null, tile); };
                         tile.onerror = () => { URL.revokeObjectURL(objUrl); done(null, tile); };
@@ -696,19 +694,8 @@
             showToast('Selected route is invalid');
             return;
         }
-        const origin = getCurrentOrigin();
         state.activeRoute = chosen;
-        state.nav = {
-            index: RouteProgress.index(chosen),
-            appearance: null,
-            travelOffset: null,
-            routeVersion: 1,
-            offCount: 0,
-            lastRerouteAt: 0,
-            arrived: false,
-            rerouting: false,
-            corridor: null
-        };
+        state.nav = newNavigation(chosen, null);
         voice.reset();
         setRerouting(false);
         setUiMode('nav');
@@ -717,14 +704,15 @@
         if (engine) {
             await engine.start(engineMode, state.stepLength);
         }
-        const startIndex = RouteProgress.index(chosen);
-        renderActiveStep(0, startIndex.maneuverAlong[0] || startIndex.total, startIndex.total, chosen.duration_s, 0, 0);
+        const { index } = state.nav;
+        renderActiveStep(0, index.maneuverAlong[0] || index.total, index.total, chosen.duration_s, 0, 0);
         speakText(chosen.steps?.[0]?.instruction ? `Start. ${chosen.steps[0].instruction}` : 'Starting navigation');
         if (state.lastFix) {
             map.setView([state.lastFix.lat, state.lastFix.lon], 17);
         }
+        await mapStore.clearNavigation('last_navigation');
         await persistNavigation();
-        prepareRouteCorridor(origin, state.selectedDest, chosen);
+        prepareRouteCorridor();
     }
 
     async function exitTurnByTurnNavigation() {
@@ -733,11 +721,36 @@
         state.navFollowCamera = true;
         setRerouting(false);
         silenceSpeech();
+        await mapStore.releaseCorridors();
         await mapStore.clearNavigation('last_navigation');
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
             await engine.start('vehicle', state.stepLength);
         }
+    }
+
+    async function releaseNavigation(saved) {
+        if (saved) {
+            const keep = saved.corridor && saved.corridor.key;
+            await mapStore.releaseCorridors(keep);
+        }
+        await mapStore.clearNavigation('last_navigation');
+    }
+
+    function newNavigation(route, appearance) {
+        return {
+            index: RouteProgress.index(route),
+            appearance: appearance || null,
+            startedAt: Date.now(),
+            elapsed: 0,
+            routeVersion: 1,
+            offCount: 0,
+            lastRerouteAt: 0,
+            rerouteTried: false,
+            arrived: false,
+            rerouting: false,
+            corridor: null
+        };
     }
 
     function arrive() {
@@ -805,7 +818,7 @@
         let heading = Number.isFinite(payload.heading) ? payload.heading : null;
         if (heading === null && payload.speed > 0.8 && state.activeRoute) {
             const idx = RouteProgress.index(state.activeRoute);
-            const seg = state.nav && state.nav.appearance ? state.nav.appearance[6] : 0;
+            const seg = state.nav && state.nav.appearance ? state.nav.appearance.seg : 0;
             const a = idx.coords[seg];
             const b = idx.coords[seg + 1];
             if (a && b) heading = Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]);
@@ -815,55 +828,39 @@
             lon: payload.estimated_lon,
             heading,
             reliable,
-            teleported: !state.nav.appearance && Boolean(state.nav.startedAt),
+            teleported: Boolean(state.nav && !state.nav.appearance),
             positionError: Math.min(250, Math.max(accuracy, reliable ? 15 : 45)),
             speed: payload.speed
         };
     }
 
-    function arrivalEligible(payload, sample, nav) {
-        if (!sample.reliable || nav.arrived) return false;
-        const last = state.lastFix;
+    function arrivalEligible(sample, summary) {
+        if (!sample.reliable || summary.remaining > 25) return false;
         const dest = state.selectedDest;
-        const straight = last && dest ? haversineMeters(last.lat, last.lon, dest.lat, dest.lon) : Infinity;
-        const stopped = payload.motion_state === 'STATIONARY' || (Number.isFinite(payload.speed) && payload.speed < 0.7);
-        if (nav.remaining < 30) return straight < 40 || stopped;
-        return false;
+        if (!dest) return false;
+        return haversineMeters(sample.lat, sample.lon, dest.lat, dest.lon) <= 30;
     }
 
     function updateActiveNavigationProgress(payload) {
         const nav = state.nav;
         if (!nav || !state.activeRoute) return;
         if (!Number.isFinite(payload.estimated_lat) || !Number.isFinite(payload.estimated_lon)) return;
-        const index = RouteProgress.index(state.activeRoute);
         const sample = routeSample(payload);
-        const now = Date.now();
-
-        const advanced = RouteProgress.advance(index, nav.appearance, sample, { reliable: sample.reliable, teleported: sample.teleported });
+        const advanced = RouteProgress.advance(nav.index, nav.appearance, sample, { reliable: sample.reliable, teleported: sample.teleported });
         if (!advanced || !advanced.appearance) return;
-        if (sample.reliable) nav.appearance = advanced.appearance;
-        nav.lastFixTime = now;
+        if (sample.reliable || !nav.appearance) nav.appearance = advanced.appearance;
 
-        const summary = RouteProgress.summary(index, nav.appearance, state.navMode);
-        nav.remaining = summary.remaining;
-
-        const travel = engine ? engine.getTraveledDistance() : 0;
-        if (nav.travelOffset === null) nav.travelOffset = summary.remaining - travel;
-        const stopOffset = nav.travelOffset - travel;
-        if (stopOffset > 5) nav.appearance = [...nav.appearance.slice(0, 4), Math.min(index.total, Math.max(0, stopOffset)), nav.appearance[5], nav.appearance[6], nav.appearance[7]];
-
-        const finalSummary = RouteProgress.summary(index, nav.appearance, state.navMode);
-        const progress = index.total > 0 ? nav.appearance[4] / index.total : 0;
-        renderActiveStep(finalSummary.maneuverIdx, finalSummary.distToManeuver, finalSummary.remaining, finalSummary.remainingDuration, payload.speed, progress);
+        const summary = RouteProgress.summary(nav.index, nav.appearance, state.navMode);
+        const progress = nav.index.total > 0 ? nav.appearance.along / nav.index.total : 0;
+        renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload.speed, progress);
         followCamera(cameraTarget());
 
-        if (arrivalEligible(payload, sample, finalSummary)) {
+        if (arrivalEligible(sample, summary)) {
             arrive();
             return;
         }
-
-        maybeReroute(payload, sample, advanced, finalSummary);
-        maybeVoice(payload, sample, advanced, finalSummary);
+        maybeReroute(sample, advanced, summary, payload);
+        maybeVoice(payload, sample, advanced, summary);
     }
 
     function speakText(text) {
@@ -906,10 +903,12 @@
         const installed = await tts.getVoices().catch(() => ({ voices: [] }));
         const voices = installed.voices || [];
         const preferred = voices.find(v => v.id === voicePrefs.voiceId) || voices.find(v => v.networkRequired === false);
-        voicePrefs.offlineAvailable = voices.some(v => v.networkRequired === false);
-        if (preferred) voicePrefs.voiceId = preferred.id;
-        persistVoicePrefs();
-        await tts.setVoice({ voiceId: preferred ? preferred.id : '' }).catch(() => {});
+        const voiceId = preferred ? preferred.id : '';
+        if (voicePrefs.voiceId !== voiceId) {
+            voicePrefs.voiceId = voiceId;
+            persistVoicePrefs();
+            await tts.setVoice({ voiceId }).catch(() => {});
+        }
     }
 
     function maybeVoice(payload, sample, advanced, summary) {
@@ -940,68 +939,59 @@
         return Math.min(75, Math.max(30, sample.positionError * 1.6));
     }
 
-    async function rerouteWithLocal(start, dest, mode) {
+    async function rerouteWithLocal(origin, dest, mode) {
         if (!state.activeLocalMap) return null;
-        const result = await router.routeOffline(start.lat, start.lon, dest.lat, dest.lon, state.activeLocalMap, mode);
-        return result && result.success ? result : null;
+        return router.routeOffline(origin.lat, origin.lon, dest.lat, dest.lon, state.activeLocalMap, mode);
     }
 
     async function requestReroute(origin) {
         const nav = state.nav;
         const dest = state.selectedDest;
-        if (!nav || !dest) return;
-        const mode = state.navMode === 'walking' ? 'walking' : 'driving';
+        if (!nav || !dest || nav.arrived) return;
+        const session = nav;
         const version = nav.routeVersion;
+        const mode = state.navMode === 'walking' ? 'walking' : 'driving';
         nav.rerouting = true;
+        nav.rerouteTried = true;
         setRerouting(true);
-        let candidate = null;
+        let result = null;
         try {
-            if (state.online) {
-                candidate = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, null, { mode, isOnline: true, forceOffline: true });
-            } else {
-                candidate = await rerouteWithLocal(origin, dest, mode);
-            }
+            result = state.online
+                ? await router.route(origin.lat, origin.lon, dest.lat, dest.lon, null, { mode, isOnline: true })
+                : await rerouteWithLocal(origin, dest, mode);
         } catch (e) {
-            candidate = null;
+            result = null;
         }
-
-        if (!state.nav || nav.routeVersion !== version || version !== nav.routeVersion) {
-            nav.rerouting = false;
-            setRerouting(false);
-            return;
-        }
+        if (state.nav !== session) return;
         nav.rerouting = false;
         setRerouting(false);
         nav.lastRerouteAt = Date.now();
-        const route = candidate && candidate.routes?.[0];
-        if (!candidate || !candidate.success || !NavigatorsRouter.isValid(route, origin, dest)) {
+        const route = result && result.success ? result.routes?.[0] : null;
+        if (nav.routeVersion !== version || state.selectedDest !== dest || !NavigatorsRouter.isValid(route, origin, dest)) {
             showToast(state.online
                 ? 'Could not update the route. Keeping current route.'
                 : (state.activeLocalMap ? 'Offline rerouting failed. Keeping current route.' : 'Offline rerouting unavailable: download this area.'), 4000);
-            if (!state.online && !state.activeLocalMap) speakText('Offline rerouting unavailable. Continue on the current route.');
             return;
         }
-
-        nav.index = RouteProgress.index(route);
-        nav.appearance = null;
-        nav.offCount = 0;
-        nav.travelOffset = null;
-        nav.routeVersion = version + 1;
         state.activeRoute = route;
         state.routes = [route];
         state.selectedRouteIdx = 0;
+        nav.index = RouteProgress.index(route);
+        nav.appearance = null;
+        nav.offCount = 0;
+        nav.routeVersion = version + 1;
         drawRoutePolylines();
         speakText('Rerouting complete. Continue on the new route');
         persistNavigation();
+        prepareRouteCorridor();
     }
 
-    function maybeReroute(payload, sample, advanced, summary) {
+    function maybeReroute(sample, advanced, summary) {
         const nav = state.nav;
         if (!nav || nav.rerouting || nav.arrived || state.uiMode !== 'nav') return;
-        const threshold = deviationThreshold(sample);
-        const off = advanced.offRoute && advanced.offDistance > threshold;
+        const off = advanced.offRoute && advanced.offDistance > deviationThreshold(sample);
         nav.offCount = off && sample.reliable ? nav.offCount + 1 : 0;
-        if (!sample.reliable || nav.offCount < 4 || nav.arrived) return;
+        if (!sample.reliable || nav.offCount < 4) return;
         if (Date.now() - nav.lastRerouteAt < 25000) return;
         if (summary.remaining < 30) return;
         requestReroute({ lat: sample.lat, lon: sample.lon });
@@ -1019,8 +1009,7 @@
             selectedRouteIdx: state.selectedRouteIdx,
             activeRoute: activeIdx >= 0 ? activeIdx : 0,
             appearance: nav.appearance,
-            travelOffset: nav.travelOffset,
-            corridor: nav.corridor ? { key: nav.corridor.key, radius: nav.corridor.radius, tileKeys: nav.corridor.tileKeys } : null
+            corridor: nav.corridor
         };
     }
 
@@ -1032,109 +1021,22 @@
     function restoreNavigation(saved) {
         if (!saved || !saved.destination || !Array.isArray(saved.routes) || !saved.routes.length) return false;
         const routes = saved.routes.filter(r => NavigatorsRouter.isValid(r, null, null));
-        if (!routes.length) return false;
-        const selected = routes.length === saved.routes.length ? saved.routes : routes;
+        const activeIdx = Number.isInteger(saved.activeRoute) ? saved.activeRoute : saved.selectedRouteIdx;
+        if (!routes.length || activeIdx < 0 || activeIdx >= saved.routes.length) return false;
         state.selectedOrigin = saved.origin || null;
         state.selectedDest = saved.destination;
         state.navMode = saved.mode || 'driving';
-        state.routes = selected;
-        const active = typeof saved.activeRoute === 'number' ? selected[saved.activeRoute] : selected[0];
-        const activeIdx = selected.indexOf(active);
-        if (activeIdx < 0) return false;
+        state.routes = saved.routes;
         state.selectedRouteIdx = activeIdx;
-        state.activeRoute = active;
-        state.nav = {
-            index: RouteProgress.index(active),
-            appearance: RouteProgress.validAppearance(saved.appearance) ? saved.appearance : null,
-            travelOffset: Number.isFinite(saved.travelOffset) ? saved.travelOffset : null,
-            routeVersion: 1,
-            offCount: 0,
-            lastRerouteAt: 0,
-            arrived: false,
-            rerouting: false,
-            corridor: saved.corridor ? { ...saved.corridor, tileKeys: saved.corridor.tileKeys || [] } : null
-        };
+        state.activeRoute = saved.routes[activeIdx];
+        state.nav = newNavigation(state.activeRoute, RouteProgress.validAppearance(saved.appearance, state.activeRoute.coordinates.length) ? saved.appearance : null);
+        state.nav.corridor = saved.corridor || null;
         voice.reset();
         setUiMode('nav');
-        const index = RouteProgress.index(active);
-        renderActiveStep(0, index.maneuverAlong[0] || index.total, index.total, active.duration_s, 0, 0);
-        const engineMode = state.navMode === 'walking' ? 'walking' : 'vehicle';
-        engine.start(engineMode, state.stepLength);
-        prepareRouteCorridor(saved.origin, saved.destination, active);
+        const { index } = state.nav;
+        renderActiveStep(0, index.maneuverAlong[0] || index.total, index.total, state.activeRoute.duration_s, 0, 0);
+        engine.start(state.navMode === 'walking' ? 'walking' : 'vehicle', state.stepLength);
         return true;
-    }
-
-    function corridorTileCoordinates(coords, radiusMeters) {
-        const keys = [];
-        const seen = new Set();
-        for (const [lat, lon] of coords) {
-            const n = Math.pow(2, 16);
-            const x = Math.floor((lon + 180) / 360 * n);
-            const w = 360 / n * 111320 * Math.cos(lat * degToRad(lat));
-            const extent = Math.min(2, Math.max(0, Math.ceil(radiusMeters / Math.max(50, w)))) + 1;
-            const y0 = Math.floor((1 - Math.log(Math.tan(lat * degToRad(lat) / 1) + 1 / Math.cos(lat * degToRad(lat))) / Math.PI) / 2 * n);
-            for (let dx = -extent; dx <= extent; dx++) {
-                for (let dy = -extent; dy <= extent; dy++) {
-                    const key = `standard:16:${x + dx}:${y0 + dy}`;
-                    if (seen.has(key)) continue;
-                    if (keys.length >= 900) return keys;
-                    seen.add(key);
-                    keys.push(key);
-                }
-            }
-        }
-        return keys;
-    }
-
-    async function prepareRouteCorridor(origin, dest, route) {
-        if (!state.online || !route || !route.coordinates) return;
-        const totalMeters = route.distance_m || 0;
-        const radius = Math.min(2500, Math.max(400, Math.round(totalMeters * 0.04)));
-        const key = `${route.source}|${route.distance_m}`;
-        const nav = state.nav;
-        if (!nav) return;
-        if (nav.corridor && nav.corridor.key === key) return;
-        const existing = await mapStore.getCorridor(key);
-        const corridorRoads = existing && existing.roads ? existing.roads : filterCorridorRoads(state.activeLocalMap?.data?.roads || [], route.coordinates, radius);
-        const record = { roads: corridorRoads, tileKeys: [], savedAt: Date.now() };
-        nav.corridor = { key, radius, tileKeys: existing && existing.tileKeys ? existing.tileKeys : record.tileKeys };
-        if (!existing) {
-            const bytes = new Blob([JSON.stringify(corridorRoads)]).size;
-            const estimate = bytes + corridorTileCoordinates(route.coordinates, radius).length * 15000;
-            showToast(`Downloading route corridor (~${formatBytes(estimate)})`);
-        }
-        await cacheCorridorTiles(nav.corridor, route.coordinates, radius);
-        await mapStore.putCorridor(key, record);
-        nav.destination = dest;
-        await persistNavigation();
-    }
-
-    function filterCorridorRoads(roads, coords, radius) {
-        const selected = [];
-        for (const road of roads) {
-            if (!Array.isArray(road.points)) continue;
-            if (road.points.some(p => coords.some(c => haversineMeters(p[1], p[0], c[0], c[1]) <= radius))) selected.push(road);
-        }
-        return selected;
-    }
-
-    async function cacheCorridorTiles(corridor, coords, radius) {
-        const keys = corridorTileCoordinates(coords, radius).filter(k => !corridor.tileKeys.includes(k));
-        for (const key of keys) {
-            const [, z, x, y] = key.split(':');
-            try {
-                const resp = await fetch(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
-                if (!resp.ok) continue;
-                await mapStore.putTile(key, await resp.blob(), true);
-                corridor.tileKeys.push(key);
-            } catch (e) {
-            }
-        }
-    }
-
-    function updateVoiceIcons() {
-        $('icon-voice-on').classList.toggle('hidden', !state.voiceEnabled);
-        $('icon-voice-off').classList.toggle('hidden', state.voiceEnabled);
     }
 
     function tileY(lat, n) {
@@ -1163,164 +1065,46 @@
         return keys;
     }
 
-    async function prepareRouteCorridor(origin, dest, route) {
+    async function prepareRouteCorridor() {
         const nav = state.nav;
-        if (!state.online || !route || !route.coordinates || !nav) return;
-        const totalMeters = route.distance_m || 0;
-        const radius = Math.min(2500, Math.max(400, Math.round(totalMeters * 0.04)));
-        const key = `${route.source}|${route.distance_m}`;
+        const route = state.activeRoute;
+        if (!nav || !route || !route.coordinates) return;
+        const radius = Math.min(2500, Math.max(400, Math.round((route.distance_m || 0) * 0.04)));
+        const key = `${route.source}|${state.navMode}|${route.distance_m}|${route.coordinates.length}|${route.coordinates[route.coordinates.length - 1].join(',')}`;
         if (nav.corridor && nav.corridor.key === key) return;
-        const existing = await mapStore.getCorridor(key);
-        const corridorRoads = existing && existing.roads
-            ? existing.roads
-            : filterCorridorRoads(state.activeLocalMap?.data?.roads || [], route.coordinates, radius);
-        const record = { roads: corridorRoads, tileKeys: [], savedAt: Date.now() };
-        nav.corridor = { key, radius, tileKeys: existing && existing.tileKeys ? existing.tileKeys : record.tileKeys };
-        if (!existing) {
-            const bytes = new Blob([JSON.stringify(corridorRoads)]).size;
-            const estimate = bytes + record.tileKeys.length * 15000 + corridorTileCoordinates(route.coordinates, radius).length * 15000;
-            showToast(`Downloading route corridor (~${formatBytes(estimate)})`);
+        const map = state.activeLocalMap;
+        const roads = map ? filterCorridorRoads(map, route.coordinates, radius) : [];
+        if (!roads.length) {
+            nav.corridor = { key, radius, roadCount: 0 };
+            return;
         }
-        await cacheCorridorTiles(nav.corridor, route.coordinates, radius);
-        await mapStore.putCorridor(key, record);
-        nav.destination = dest;
+        const bytes = new Blob([JSON.stringify(roads)]).size;
+        showToast(`Saving offline route corridor (${formatBytes(bytes)})`);
+        const saved = await mapStore.putCorridor(key, { roads, origin: map.data.origin });
+        if (!saved) {
+            showToast('Route corridor not saved: local storage budget full', 4000);
+            return;
+        }
+        nav.corridor = { key, radius, roadCount: roads.length };
         await persistNavigation();
     }
 
-    function filterCorridorRoads(roads, coords, radius) {
+    function filterCorridorRoads(map, coords, radius) {
         const selected = [];
-        for (const road of roads) {
+        for (const road of map.data.roads || []) {
             if (!Array.isArray(road.points)) continue;
-            if (road.points.some(p => coords.some(c => haversineMeters(p[1], p[0], c[0], c[1]) <= radius))) selected.push(road);
+            const hits = road.points.some(p => {
+                const [lat, lon] = map.toLatLon(p);
+                return coords.some(c => haversineMeters(lat, lon, c[0], c[1]) <= radius);
+            });
+            if (hits) selected.push(road);
         }
         return selected;
-    }
-
-    async function cacheCorridorTiles(corridor, coords, radius) {
-        const keys = corridorTileCoordinates(coords, radius).filter(k => !corridor.tileKeys.includes(k));
-        for (const key of keys) {
-            const [, z, x, y] = key.split(':');
-            try {
-                const resp = await fetch(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
-                if (!resp.ok) continue;
-                await mapStore.putTile(key, await resp.blob(), true);
-                corridor.tileKeys.push(key);
-            } catch (e) {
-            }
-        }
     }
 
     function updateVoiceIcons() {
         $('icon-voice-on').classList.toggle('hidden', !state.voiceEnabled);
         $('icon-voice-off').classList.toggle('hidden', state.voiceEnabled);
-    }
-
-    async function startTurnByTurnNavigation() {
-        const chosen = state.routes[state.selectedRouteIdx];
-        if (!chosen || !NavigatorsRouter.isValid(chosen, null, state.selectedDest)) {
-            showToast('Selected route is invalid');
-            return;
-        }
-        const now = Date.now();
-        state.activeRoute = chosen;
-        state.nav = {
-            index: RouteProgress.index(chosen),
-            appearance: null,
-            startedAt: now,
-            elapsed: 0,
-            travelOffset: null,
-            routeVersion: 1,
-            offCount: 0,
-            lastRerouteAt: 0,
-            arrived: false,
-            rerouting: false,
-            corridor: null
-        };
-        voice.reset();
-        setRerouting(false);
-        setUiMode('nav');
-
-        const engineMode = state.navMode === 'walking' ? 'walking' : 'vehicle';
-        if (engine) {
-            await engine.start(engineMode, state.stepLength);
-        }
-        const index = RouteProgress.index(chosen);
-        renderActiveStep(0, index.maneuverAlong[0] || 0, index.total, chosen.duration_s, 0, 0);
-        speakText(chosen.steps?.[0]?.instruction ? `Start. ${chosen.steps[0].instruction}` : 'Starting navigation');
-        if (state.lastFix) {
-            map.setView([state.lastFix.lat, state.lastFix.lon], 17);
-        }
-        await persistNavigation();
-        prepareRouteCorridor(getCurrentOrigin(), state.selectedDest, chosen);
-    }
-
-    async function exitTurnByTurnNavigation() {
-        state.activeRoute = null;
-        state.nav = null;
-        state.navFollowCamera = true;
-        setRerouting(false);
-        if (typeof speakText.cancel === 'function') speakText.cancel();
-        if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
-        await mapStore.clearNavigation('last_navigation');
-        setUiMode('explore');
-        if (engine && engine.navigationMode !== 'vehicle') {
-            await engine.start('vehicle', state.stepLength);
-        }
-    }
-
-    function renderActiveStep(step, nextStep, remDist, remDur, speedMps) {
-        $('nav-step-distance').textContent = step ? formatDistance(step.distance_m) : formatDistance(remDist);
-        $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
-
-        if (nextStep) {
-            $('nav-next-step-strip').classList.remove('hidden');
-            $('nav-next-step-text').textContent = nextStep.instruction;
-        } else {
-            $('nav-next-step-strip').classList.add('hidden');
-        }
-
-        $('nav-rem-time').textContent = formatDuration(remDur);
-        const etaDate = new Date(Date.now() + Math.max(0, remDur) * 1000);
-        const hh = String(etaDate.getHours()).padStart(2, '0');
-        const mm = String(etaDate.getMinutes()).padStart(2, '0');
-        $('nav-eta-clock').textContent = `ETA ${hh}:${mm}`;
-        $('nav-rem-dist').textContent = formatDistance(remDist);
-        const kmh = Math.round((speedMps || 0) * 3.6);
-        $('nav-live-speed').textContent = state.units === 'imperial' ? `${Math.round(kmh * 0.621371)} mph` : `${kmh} km/h`;
-
-        const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        $('nav-mode-badge').textContent = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : 'GPS');
-    }
-
-    function updateActiveNavigationProgress(payload) {
-        const nav = state.nav;
-        if (!nav || !state.activeRoute) return;
-        if (!Number.isFinite(payload.estimated_lat) || !Number.isFinite(payload.estimated_lon)) return;
-        const index = RouteProgress.index(state.activeRoute);
-        const sample = routeSample(payload);
-        const now = Date.now();
-        const advanced = RouteProgress.advance(index, nav.appearance, sample, { reliable: sample.reliable, teleported: sample.teleported });
-        if (!advanced || !advanced.appearance) return;
-        if (sample.reliable) nav.appearance = advanced.appearance;
-        nav.lastFixTime = now;
-
-        const travel = engine ? engine.getTraveledDistance() : 0;
-        const summary = RouteProgress.summary(index, nav.appearance, state.navMode);
-        if (nav.travelOffset === null) nav.travelOffset = summary.remaining - travel;
-        const stopOffset = nav.travelOffset - travel;
-        if (stopOffset > 5) nav.appearance = [...nav.appearance.slice(0, 4), Math.min(index.total, Math.max(0, stopOffset)), nav.appearance[5], nav.appearance[6], nav.appearance[7]];
-
-        const finalSummary = RouteProgress.summary(index, nav.appearance, state.navMode);
-        const progress = index.total > 0 ? nav.appearance[4] / index.total : 0;
-        renderActiveStep(finalSummary.maneuverIdx, finalSummary.distToManeuver, finalSummary.remaining, finalSummary.remainingDuration, payload.speed, progress);
-        followCamera(cameraTarget());
-
-        if (arrivalEligible(payload, sample, finalSummary)) {
-            arrive();
-            return;
-        }
-        maybeReroute(payload, sample, advanced, finalSummary);
-        maybeVoice(payload, sample, advanced, finalSummary);
     }
 
     async function searchPlaces(query) {
@@ -1898,8 +1682,10 @@
             activateLocalRegion(regions[0], false);
         }
 
-        const restored = await restoreNavigation(await mapStore.getNavigation('last_navigation'));
+        const previous = await mapStore.getNavigation('last_navigation');
+        const restored = restoreNavigation(previous);
         if (!restored) {
+            await releaseNavigation(previous);
             const savedRoute = await mapStore.getActiveRoute();
             if (savedRoute && savedRoute.destination && savedRoute.route) {
                 state.selectedDest = savedRoute.destination;

@@ -57,13 +57,24 @@ class RouteProgress {
             if (maneuverAlong[i] < maneuverAlong[i - 1]) maneuverAlong[i] = maneuverAlong[i - 1];
         }
 
-        const index = { ref: coords, coords, seg, cum, total, maneuverAlong, stepDurations: steps.map(s => s.duration_s) };
+        const stepDurations = steps.map(s => s.duration_s);
+        const unit = median(stepDurations.filter(Number.isFinite));
+        const maneuverDuration = steps.map((s, i) => {
+            const measured = Number.isFinite(s.duration_s) && s.duration_s > 0 ? s.duration_s : unit;
+            if (measured > 0) return measured;
+            const to = maneuverAlong[i] ?? total;
+            const from = i ? maneuverAlong[i - 1] : 0;
+            return (fallbackDuration({ stepDurations }) / Math.max(1, total)) * Math.max(0, to - from);
+        });
+
+        const index = { ref: coords, coords, seg, cum, total, maneuverAlong, maneuverDuration, stepDurations };
         route._index = index;
         return index;
     }
 
-    static validAppearance(appearance) {
-        return Array.isArray(appearance) && appearance.length === 8 && appearance.every(Number.isFinite);
+    static validAppearance(appearance, segCount) {
+        return Array.isArray(appearance) && appearance.length === 8 && appearance.every(Number.isFinite)
+            && appearance[6] >= 0 && appearance[6] < Math.max(1, segCount - 1);
     }
 
     static project(index, point, headingRad, candidates) {
@@ -84,7 +95,7 @@ class RouteProgress {
     }
 
     static candidates(index, appearance, point) {
-        const last = appearance ? appearance[6] : null;
+        const last = appearance ? appearance.seg : null;
         const list = [];
         if (last !== null) {
             for (let i = last - 4; i <= last + 8; i++) list.push(i);
@@ -111,45 +122,40 @@ class RouteProgress {
 
     static advance(index, appearance, sample, options = {}) {
         const reliable = Boolean(options.reliable);
-        const tolerance = Math.max(15, Number.isFinite(sample.positionError) ? sample.positionError : 0);
         const teleported = Boolean(options.teleported);
+        const tolerance = Math.max(15, Number.isFinite(sample.positionError) ? sample.positionError : 0);
         const point = [sample.lat, sample.lon];
         const cands = RouteProgress.candidates(index, appearance, point);
         let proj = RouteProgress.project(index, point, sample.heading, cands);
         if (!proj) proj = RouteProgress.project(index, point, null, rangeOf(index.coords.length - 1));
+        if (!proj) return appearance ? { appearance, offRoute: true, offDistance: Infinity } : null;
 
-        if (!proj) {
-            return appearance ? { appearance, offRoute: true, offDistance: Infinity } : null;
-        }
-
-        if (appearance) {
-            const moved = proj.along - appearance[6];
-            if (!teleported && Math.abs(moved) > 30) proj = { ...proj, along: appearance[6] };
+        if (appearance && !teleported) {
+            const delta = proj.along - appearance.along;
+            const cap = Math.max(60, ((Number.isFinite(sample.speed) ? sample.speed : 0) * 0.25) * 3);
+            if (delta < -(reliable ? 60 : 20) || delta > cap) proj = { ...proj, along: appearance.along, seg: appearance.seg, point: appearance.snapped };
         }
 
         const offRoute = proj.d > tolerance;
-        const next = [sample.lat, sample.lon, proj.point[0], proj.point[1], proj.along, proj.d, proj.seg, offRoute ? 1 : 0];
-        if (reliable) {
-            return { appearance: next, offRoute, offDistance: proj.d };
-        }
-        return { appearance: appearance || next, offRoute, offDistance: proj.d };
+        const next = {
+            lat: sample.lat,
+            lon: sample.lon,
+            snapped: proj.point,
+            along: Math.max(0, Math.min(index.total, proj.along)),
+            offset: proj.d,
+            seg: proj.seg,
+            offRoute
+        };
+        return { appearance: reliable || !appearance ? next : appearance, offRoute, offDistance: proj.d };
     }
 
     static summary(index, appearance, mode) {
-        const along = appearance ? appearance[4] : 0;
+        const along = appearance ? appearance.along : 0;
         const remaining = Math.max(0, index.total - along);
         const maneuverIdx = RouteProgress.nextManeuver(index, along);
         const distToManeuver = maneuverIdx < index.maneuverAlong.length ? Math.max(0, index.maneuverAlong[maneuverIdx] - along) : remaining;
-        let remainingDuration = 0;
-        const samples = [];
-        for (let i = maneuverIdx + 1; i < index.maneuverAlong.length; i++) {
-            samples.push(Math.max(0, index.maneuverAlong[i] - (i ? index.maneuverAlong[i - 1] : along)));
-        }
-        if (samples.length) {
-            remainingDuration = median(samples) * (samples.length + 1);
-        } else if (index.total > 0) {
-            remainingDuration = (remaining / index.total) * fallbackDuration(index);
-        }
+        const durations = index.maneuverDuration;
+        const remainingDuration = durations.slice(maneuverIdx).reduce((sum, d) => sum + (d || 0), 0);
         return { remaining, maneuverIdx, distToManeuver, remainingDuration };
     }
 }

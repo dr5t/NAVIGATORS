@@ -212,15 +212,18 @@ class NavigatorsRouter {
 
         for (const road of roads) {
             if (!road.points || road.points.length < 2) continue;
+            if (road.access === 'no' || road.access === 'private') continue;
+            if (mode === 'walking' && road.foot === 'no') continue;
+            if (mode !== 'walking' && road.motor_vehicle === 'no') continue;
+            const speed = Number.isFinite(road.speed_limit) && road.speed_limit > 0 ? road.speed_limit / 3.6 : assumedSpeedMps;
             let prevNodeId = getOrCreateNode(road.points[0][0], road.points[0][1]);
             for (let i = 1; i < road.points.length; i++) {
                 const currNodeId = getOrCreateNode(road.points[i][0], road.points[i][1]);
                 if (currNodeId !== prevNodeId) {
-                    const dx = nodes[currNodeId].x - nodes[prevNodeId].x;
-                    const dy = nodes[currNodeId].y - nodes[prevNodeId].y;
-                    const dist = Math.hypot(dx, dy);
-                    nodes[prevNodeId].neighbors.push({ id: currNodeId, dist, roadName: road.name });
-                    nodes[currNodeId].neighbors.push({ id: prevNodeId, dist, roadName: road.name });
+                    const dist = Math.hypot(nodes[currNodeId].x - nodes[prevNodeId].x, nodes[currNodeId].y - nodes[prevNodeId].y);
+                    const forward = { id: currNodeId, dist, roadName: road.name, speed };
+                    nodes[prevNodeId].neighbors.push(forward);
+                    if (mode === 'walking' || !road.one_way) nodes[currNodeId].neighbors.push({ ...forward, id: prevNodeId });
                 }
                 prevNodeId = currNodeId;
             }
@@ -263,20 +266,22 @@ class NavigatorsRouter {
             let current = -1;
             let lowestF = Infinity;
             for (const nodeId of openSet) {
-                if (fScore[nodeId] < lowestF) {
-                    lowestF = fScore[nodeId];
+                if ((fScore.get(nodeId) ?? Infinity) < lowestF) {
+                    lowestF = fScore.get(nodeId);
                     current = nodeId;
                 }
             }
 
             if (current === endNode) {
                 const pathNodeIds = [current];
-                while (cameFrom.has(current)) {
-                    current = cameFrom.get(current);
-                    pathNodeIds.unshift(current);
+                let walker = current;
+                while (cameFrom.has(walker)) {
+                    walker = cameFrom.get(walker);
+                    pathNodeIds.unshift(walker);
                 }
 
                 const arrive = pathNodeIds[pathNodeIds.length - 1];
+                if (!gScore.has(arrive)) return { success: false, error: 'No connected local road path between these points.' };
                 const pathEdges = [];
                 for (let i = 1; i < pathNodeIds.length; i++) {
                     const edge = nodes[pathNodeIds[i - 1]].neighbors.find(n => n.id === pathNodeIds[i]);
