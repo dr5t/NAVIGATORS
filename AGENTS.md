@@ -36,7 +36,9 @@ Apply this mandatory Multi-PR Autonomous Development Workflow to every feature, 
 
 ## 4. GitHub Authentication and Connectivity
 
-- Verify GitHub authentication (`gh` or authorized GitHub integration) before implementation and resolve auth or TLS trust issues only through secure supported mechanisms.
+- Prefer the existing authenticated GitHub CLI for PR operations on `dr5t/NAVIGATORS`; the previously configured MCP PAT returns 403 on writes. Use the supported native terminal execution path where available. Verify authentication once per session, not per stage.
+- Reuse an existing PR for the branch or create it with `gh pr create --repo dr5t/NAVIGATORS --base main --head <branch> --title <title> --body <summary>`. Review the exact head and enable GitHub-native auto-merge with `gh pr merge <number> --repo dr5t/NAVIGATORS --squash --auto --match-head-commit <reviewed-sha>`. Branch protection requires CI Gate, GitGuardian, and Vercel. Never use --admin. Confirm the PR merged before starting a dependent stage. Do not enable auto-merge on draft PR #2 or any PR with pending physical-device validation.
+- If native CLI access is unavailable, use an authorized GitHub integration with adequate permissions. Do not retry a known 403, extract or copy credentials, disable TLS, or circumvent client approvals. Report only a genuine remaining blocker.
 - Never disable TLS certificate verification, expose access tokens, or commit credentials.
 - If GitHub API access is unavailable, preserve completed work and report the exact blocker.
 

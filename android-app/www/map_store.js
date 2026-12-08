@@ -504,7 +504,7 @@ class XMapsMapStore {
         const list = this.getSavedPlaces();
         const idx = list.findIndex(p => p.key === normalized.key || p.id === normalized.id);
         if (idx >= 0) {
-            this.deleteSavedPlace(normalized.key);
+            this.deleteSavedPlace(list[idx].key);
             return false;
         }
         this.savePlace(normalized);
