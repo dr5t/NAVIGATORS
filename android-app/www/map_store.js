@@ -231,6 +231,7 @@ class XMapsMapStore {
                     maxspeed_forward: speedMeta.legalForward,
                     maxspeed_backward: speedMeta.legalBackward,
                     maxspeed_conditional_only: speedMeta.hasConditionalOnly,
+                    maxspeed_conditional_present: Boolean(speedMeta.hasConditional),
                     speed_limit: routingKmh,
                     one_way: tags.oneway === '-1' ? -1 : (tags.oneway === 'yes' || tags.junction === 'roundabout'),
                     points: way.geometry.map(pt => [

@@ -2239,6 +2239,10 @@ test('Speed Limit PR 1: OSM maxspeed parsing (km/h, mph, directional, conditiona
     });
     assert.equal(condMeta.legalLimit, null);
     assert.equal(condMeta.hasConditionalOnly, true);
+    const conditionalOverride = XMapsSpeedLimit.parseRoadSpeedMetadata({ maxspeed: '50', 'maxspeed:forward:conditional': '30 @ (Mo-Fr 07:00-16:00)' });
+    assert.equal(conditionalOverride.hasConditional, true);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit({ legal_speed_limit: conditionalOverride.legalLimit, maxspeed_conditional_present: conditionalOverride.hasConditional }, 1), null);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit({ legal_speed_limit: conditionalOverride.legalLimit, maxspeed_forward: dirMeta.legalForward }, 0), null);
 
     const store = new XMapsMapStore(1024 * 1024);
     rt.ctx.fetch = async () => ({

@@ -68,19 +68,21 @@
         const general = parseMaxspeed(src.maxspeed);
         const forward = parseMaxspeed(src['maxspeed:forward']);
         const backward = parseMaxspeed(src['maxspeed:backward']);
-        const conditionalPresent = typeof src['maxspeed:conditional'] === 'string' && src['maxspeed:conditional'].trim().length > 0;
+        const conditionalPresent = Object.keys(src).some(key => /^maxspeed(?::[^:]+)*:conditional$/.test(key) && typeof src[key] === 'string' && src[key].trim().length > 0) || [general, forward, backward].some(limit => limit.reason === 'conditional');
         const hasAnyLimit = general.valid || forward.valid || backward.valid;
         return {
             legalLimit: general.valid ? general : null,
             legalForward: forward.valid ? forward : null,
             legalBackward: backward.valid ? backward : null,
-            hasConditionalOnly: !hasAnyLimit && (conditionalPresent || general.reason === 'conditional'),
+            hasConditionalOnly: !hasAnyLimit && conditionalPresent,
+            hasConditional: conditionalPresent,
             rawMaxspeed: typeof src.maxspeed === 'string' ? src.maxspeed.trim() : ''
         };
     }
 
     function resolveSegmentLimit(segment, travelDot = 0) {
-        if (!segment || typeof segment !== 'object') return null;
+        if (!segment || typeof segment !== 'object' || segment.maxspeed_conditional_only || segment.maxspeed_conditional_present) return null;
+        if ((!Number.isFinite(travelDot) || Math.abs(travelDot) < 0.35) && (segment.maxspeed_forward?.valid || segment.maxspeed_backward?.valid)) return null;
         if (Number.isFinite(travelDot)) {
             if (travelDot >= 0.35 && segment.maxspeed_forward?.valid) {
                 return segment.maxspeed_forward;

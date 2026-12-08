@@ -16,6 +16,7 @@ class RoadSegment {
         this.maxspeed_forward = meta?.maxspeed_forward || null;
         this.maxspeed_backward = meta?.maxspeed_backward || null;
         this.maxspeed_conditional_only = Boolean(meta?.maxspeed_conditional_only);
+        this.maxspeed_conditional_present = Boolean(meta?.maxspeed_conditional_present);
 
         let dx = this.end[0] - this.start[0];
         let dy = this.end[1] - this.start[1];
