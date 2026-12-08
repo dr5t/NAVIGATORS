@@ -1,4 +1,5 @@
 :root {
+    color-scheme: light;
     --bg: #FFFFFF;
     --surface: #F8F9FA;
     --surface-alt: #F1F3F4;
@@ -12,9 +13,64 @@
     --green-bright: #188038;
     --amber: #E37400;
     --red: #D93025;
+    --map-bg: #E8ECEF;
+    --glass-bg: rgba(255, 255, 255, 0.94);
+    --attr-bg: rgba(255, 255, 255, 0.78);
+    --err-bg: #FCE8E6;
+    --err-text: #A50E0E;
+    --err-border: #F6AEA9;
+    --warn-bg: #FEF7E0;
+    --warn-border: #F9AB00;
+    --warn-text: #5F370E;
+    --toast-bg: #202124;
+    --toast-text: #FFFFFF;
     --shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
     --shadow-lg: 0 -2px 16px rgba(0, 0, 0, 0.14);
     --font: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #15191E;
+    --surface: #1E242B;
+    --surface-alt: #28303A;
+    --border: #38424F;
+    --text: #E8EAED;
+    --text-muted: #A8B1BC;
+    --blue: #8AB4F8;
+    --blue-dark: #AECBFA;
+    --blue-soft: rgba(138, 180, 248, 0.18);
+    --green: #146C43;
+    --green-bright: #5BB974;
+    --amber: #FDD663;
+    --red: #F28B82;
+    --map-bg: #101418;
+    --glass-bg: rgba(21, 25, 30, 0.94);
+    --attr-bg: rgba(21, 25, 30, 0.82);
+    --err-bg: #3D1F21;
+    --err-text: #F6AEA9;
+    --err-border: #8C2F2B;
+    --warn-bg: #362912;
+    --warn-border: #D98A00;
+    --warn-text: #FAD689;
+    --toast-bg: #2D3540;
+    --toast-text: #E8EAED;
+    --shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 -2px 18px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-theme="dark"] .leaflet-tile-pane {
+    filter: invert(0.92) hue-rotate(180deg) brightness(0.94) contrast(0.92);
+}
+
+:root[data-theme="dark"] .btn-primary,
+:root[data-theme="dark"] .btn-primary-sm,
+:root[data-theme="dark"] .directions-fab {
+    color: #0F1419;
+}
+
+:root[data-theme="dark"] .stop-dot {
+    color: #0F1419;
 }
 
 * {
@@ -42,12 +98,12 @@ html, body, #app {
     position: absolute;
     inset: 0;
     z-index: 1;
-    background: #E8ECEF;
+    background: var(--map-bg);
 }
 
 .leaflet-control-attribution {
     font-size: 9px !important;
-    background: rgba(255, 255, 255, 0.78) !important;
+    background: var(--attr-bg) !important;
     color: var(--text-muted) !important;
     margin-bottom: calc(62px + env(safe-area-inset-bottom)) !important;
 }
@@ -181,7 +237,7 @@ body.mode-route .leaflet-control-attribution {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    background: rgba(255, 255, 255, 0.94);
+    background: var(--glass-bg);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -211,9 +267,9 @@ body.mode-route .leaflet-control-attribution {
 }
 
 .micro-pill.net-offline {
-    background: #FCE8E6;
-    color: #A50E0E;
-    border-color: #F6AEA9;
+    background: var(--err-bg);
+    color: var(--err-text);
+    border-color: var(--err-border);
 }
 
 .micro-pill.ai-ready {
@@ -436,9 +492,9 @@ body.mode-route .leaflet-control-attribution {
     left: 16px;
     right: 16px;
     z-index: 440;
-    background: #FEF7E0;
-    border: 1px solid #F9AB00;
-    color: #5F370E;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn-text);
     border-radius: 12px;
     padding: 9px 12px;
     display: flex;
@@ -1277,8 +1333,8 @@ body.has-sheet .bottom-fabs {
     margin: 0;
     padding: 8px 10px;
     border-radius: 10px;
-    background: #FCE8E6;
-    color: #A50E0E;
+    background: var(--err-bg);
+    color: var(--err-text);
     font-size: 12px;
 }
 
@@ -1386,6 +1442,36 @@ body.has-sheet .bottom-fabs {
     margin-bottom: 8px;
 }
 
+.layers-subtitle {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin: 10px 0 6px;
+}
+
+.theme-quick-row {
+    display: flex;
+    gap: 6px;
+}
+
+.theme-option {
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 7px 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.theme-option.active {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue-dark);
+}
+
 .layers-grid {
     display: flex;
     flex-direction: column;
@@ -1427,7 +1513,7 @@ body.has-sheet .bottom-fabs {
     font-size: 9px;
     font-weight: 600;
     color: var(--text);
-    background: rgba(255, 255, 255, 0.9);
+    background: var(--glass-bg);
     border-radius: 8px;
     padding: 1px 5px;
     white-space: nowrap;
@@ -1510,8 +1596,8 @@ body.has-sheet .bottom-fabs {
     bottom: calc(82px + env(safe-area-inset-bottom));
     transform: translateX(-50%);
     z-index: 700;
-    background: #202124;
-    color: #FFFFFF;
+    background: var(--toast-bg);
+    color: var(--toast-text);
     font-size: 13px;
     padding: 10px 16px;
     border-radius: 20px;

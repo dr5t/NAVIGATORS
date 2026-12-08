@@ -14,6 +14,9 @@
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
         layerMode: 'standard',
+        themeMode: 'auto',
+        resolvedTheme: 'light',
+        themeReason: 'system',
         activeTab: 'explore',
         uiMode: 'explore',
         pickTarget: 'destination',
@@ -56,25 +59,124 @@
 
     const $ = (id) => document.getElementById(id);
 
+    function getSystemPrefersDark() {
+        try {
+            return typeof window.matchMedia === 'function'
+                ? Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches)
+                : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function getThemeCoordinates() {
+        if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+            return state.lastFix;
+        }
+        return { lat: null, lon: null };
+    }
+
+    let lastSyncedThemeMode = '';
+    function syncThemeControls() {
+        if (lastSyncedThemeMode === state.themeMode) return;
+        lastSyncedThemeMode = state.themeMode;
+        const sel = $('setting-theme');
+        if (sel) sel.value = state.themeMode;
+        if (typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('.theme-option').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.themeMode === state.themeMode);
+            });
+        }
+    }
+
+    function resolveAndApplyTheme(force = false) {
+        const coords = getThemeCoordinates();
+        const themeApi = window.XMapsTheme;
+        const sysDark = getSystemPrefersDark();
+        const result = themeApi
+            ? themeApi.resolveTheme({
+                mode: state.themeMode,
+                now: new Date(),
+                lat: coords.lat,
+                lon: coords.lon,
+                systemPrefersDark: sysDark
+            })
+            : {
+                mode: state.themeMode === 'dark' || state.themeMode === 'light' ? state.themeMode : 'auto',
+                resolved: state.themeMode === 'dark' ? 'dark' : 'light',
+                reason: state.themeMode === 'auto' ? 'system' : 'manual'
+            };
+        const changed = force || state.resolvedTheme !== result.resolved;
+        state.themeMode = result.mode;
+        state.resolvedTheme = result.resolved;
+        state.themeReason = result.reason;
+        if (changed) {
+            const isDark = result.resolved === 'dark';
+            const rootEl = document.documentElement;
+            if (rootEl && rootEl.dataset) rootEl.dataset.theme = result.resolved;
+            const meta = $('meta-theme-color');
+            if (meta && typeof meta.setAttribute === 'function') {
+                meta.setAttribute('content', isDark ? '#15191E' : '#FFFFFF');
+            }
+            if (window.XMapsSystemUi && typeof window.XMapsSystemUi.setDarkTheme === 'function') {
+                try { window.XMapsSystemUi.setDarkTheme(isDark); } catch (e) {}
+            }
+            updateRoutePolylineColors();
+            if (vectorGroup) drawOfflineVectorOverlay();
+        }
+        syncThemeControls();
+        return result;
+    }
+
+    function updateRoutePolylineColors() {
+        const isDark = state.resolvedTheme === 'dark';
+        routeLines.forEach((line, idx) => {
+            if (!line || typeof line.setStyle !== 'function') return;
+            const selected = idx === state.selectedRouteIdx;
+            line.setStyle({
+                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6')
+            });
+        });
+    }
+
+    function setThemeMode(mode) {
+        const themeApi = window.XMapsTheme;
+        state.themeMode = themeApi ? themeApi.normalizeMode(mode) : (['auto', 'light', 'dark'].includes(mode) ? mode : 'auto');
+        saveSettings();
+        return resolveAndApplyTheme(true);
+    }
+
+    window.xmapsTheme = {
+        setMode: setThemeMode,
+        getState: () => ({ mode: state.themeMode, resolved: state.resolvedTheme, reason: state.themeReason })
+    };
+
     function loadSettings() {
         try {
             const raw = JSON.parse(localStorage.getItem('xmaps_prefs') || '{}');
             if (raw.units === 'imperial' || raw.units === 'metric') state.units = raw.units;
             if (typeof raw.voiceEnabled === 'boolean') state.voiceEnabled = raw.voiceEnabled;
             if (Number.isFinite(raw.stepLength)) state.stepLength = Math.min(1.1, Math.max(0.4, raw.stepLength));
+            if (raw.themeMode !== undefined) {
+                state.themeMode = window.XMapsTheme
+                    ? window.XMapsTheme.normalizeMode(raw.themeMode)
+                    : (['auto', 'light', 'dark'].includes(raw.themeMode) ? raw.themeMode : 'auto');
+            }
         } catch (e) {
         }
         $('setting-units').value = state.units;
         $('setting-voice').checked = state.voiceEnabled;
         $('setting-step-length').value = state.stepLength.toFixed(2);
         updateVoiceIcons();
+        resolveAndApplyTheme(true);
     }
 
     function saveSettings() {
         localStorage.setItem('xmaps_prefs', JSON.stringify({
             units: state.units,
             voiceEnabled: state.voiceEnabled,
-            stepLength: state.stepLength
+            stepLength: state.stepLength,
+            themeMode: state.themeMode
         }));
     }
 
@@ -149,7 +251,7 @@
                         return;
                     }
                     if (!state.online) {
-                        tile.style.background = '#E8ECEF';
+                        tile.style.background = state.resolvedTheme === 'dark' ? '#101418' : '#E8ECEF';
                         done(null, tile);
                         return;
                     }
@@ -163,7 +265,7 @@
                         tile.onerror = () => { URL.revokeObjectURL(objUrl); done(null, tile); };
                         tile.src = objUrl;
                     } catch (e) {
-                        tile.style.background = '#E8ECEF';
+                        tile.style.background = state.resolvedTheme === 'dark' ? '#101418' : '#E8ECEF';
                         done(null, tile);
                     }
                 });
@@ -200,10 +302,11 @@
         if (state.layerMode !== 'vector' && state.online) return;
 
         const renderer = L.canvas({ padding: 0.5 });
+        const vectorColor = state.resolvedTheme === 'dark' ? '#4B5563' : '#5F6368';
         const layers = lm.data.roads.map(road => {
             return L.polyline(road.points.map(p => lm.toLatLon(p)), {
                 renderer,
-                color: '#5F6368',
+                color: vectorColor,
                 weight: 2.5,
                 opacity: 0.85
             });
@@ -345,9 +448,17 @@
         state.lastBannerState = gnssState;
     }
 
+    let lastAutoThemeCheckAt = 0;
     function handleEngineUpdate(payload) {
         if (!payload) return;
         state.lastEstimate = payload;
+        if (state.themeMode === 'auto') {
+            const nowMs = Date.now();
+            if (nowMs - lastAutoThemeCheckAt >= 30000) {
+                lastAutoThemeCheckAt = nowMs;
+                resolveAndApplyTheme(false);
+            }
+        }
         const gState = payload.gnss_state || 'STANDBY';
 
         const pill = $('pill-gnss');
@@ -905,11 +1016,12 @@
 
     function drawRoutePolylines() {
         clearRouteLines();
+        const isDark = state.resolvedTheme === 'dark';
         state.routes.forEach((r, idx) => {
             if (!Array.isArray(r.coordinates) || !r.coordinates.length) return;
             const selected = idx === state.selectedRouteIdx;
             const line = L.polyline(r.coordinates, {
-                color: selected ? '#1A73E8' : '#9AA0A6',
+                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6'),
                 weight: selected ? 6 : 4,
                 opacity: selected ? 0.92 : 0.7
             }).addTo(map);
@@ -2288,6 +2400,16 @@
         $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
         $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 
+        if ($('setting-theme')) {
+            $('setting-theme').addEventListener('change', (e) => {
+                setThemeMode(e.target.value);
+            });
+        }
+        document.querySelectorAll('.theme-option').forEach(btn => {
+            btn.addEventListener('click', () => {
+                setThemeMode(btn.dataset.themeMode);
+            });
+        });
         $('setting-units').addEventListener('change', (e) => {
             state.units = e.target.value;
             saveSettings();
@@ -2327,11 +2449,20 @@
 
         window.addEventListener('online', () => updateNetworkBadge(true));
         window.addEventListener('offline', () => updateNetworkBadge(false));
+        if (typeof window.matchMedia === 'function') {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            const onMediaChange = () => {
+                if (state.themeMode === 'auto') resolveAndApplyTheme(false);
+            };
+            if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onMediaChange);
+            else if (typeof mq.addListener === 'function') mq.addListener(onMediaChange);
+        }
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
                 if (state.uiMode === 'nav') persistNavigation();
             } else {
                 checkPermissionsAndCapabilities();
+                if (state.themeMode === 'auto') resolveAndApplyTheme(false);
             }
         });
     }
