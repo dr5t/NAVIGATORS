@@ -498,6 +498,12 @@
         const btn = $('btn-dest-save');
         btn.textContent = saved ? 'Saved' : 'Save';
         btn.classList.toggle('saved', saved);
+        const btnFav = $('btn-dest-fav');
+        if (btnFav) {
+            const fav = mapStore.isPlaceFavourite(state.selectedDest.lat, state.selectedDest.lon);
+            btnFav.textContent = fav ? 'Favourited ★' : 'Favourite';
+            btnFav.classList.toggle('saved', fav);
+        }
         const home = mapStore.getHome();
         const work = mapStore.getWork();
         const key = mapStore._coordKey(state.selectedDest.lat, state.selectedDest.lon);
@@ -660,6 +666,7 @@
             $('route-status-text').textContent = dest ? 'Tap a route or switch travel mode' : 'Choose a destination to route';
             return;
         }
+        mapStore.recordRecentDestination(dest);
         await computeRoutes();
     }
 
@@ -782,6 +789,7 @@
             return;
         }
         state.activeRoute = chosen;
+        if (state.selectedDest) mapStore.recordRecentDestination(state.selectedDest);
         state.nav = newNavigation(chosen, null);
         voice.reset();
         setRerouting(false);
@@ -1310,6 +1318,7 @@
         btn.querySelector('.result-badge').textContent = item.badge || 'Place';
         btn.addEventListener('click', () => {
             mapStore.addRecentSearch(item);
+            mapStore.recordRecentDestination(item);
             $('search-modal').classList.add('hidden');
             if (state.pickTarget === 'origin') {
                 state.selectedOrigin = item;
@@ -1616,6 +1625,12 @@
             updateSavedPlaceButton();
             updateAnchorShortcuts();
             showToast(saved ? 'Saved to places' : 'Removed from saved places');
+        });
+        $('btn-dest-fav').addEventListener('click', () => {
+            if (!state.selectedDest) return;
+            const fav = mapStore.toggleFavouritePlace(state.selectedDest);
+            updateSavedPlaceButton();
+            showToast(fav ? 'Added to favourites' : 'Removed from favourites');
         });
         $('btn-dest-home').addEventListener('click', () => assignCurrentDestinationAs('home'));
         $('btn-dest-work').addEventListener('click', () => assignCurrentDestinationAs('work'));
