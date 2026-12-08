@@ -233,6 +233,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/router.js',
         'engine/route_progress.js',
         'engine/route_prefs.js',
+        'engine/speed_limit.js',
         'engine/theme_manager.js',
         'device_profiler.js',
         'local_map.js',
@@ -902,7 +903,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1117,7 +1118,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1303,7 +1304,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -2204,4 +2205,301 @@ test('Route Prefs PR 5: multi-stop offline avoidance reroute, walking toggle, an
     assert.equal(prefs2.avoidTolls, true);
     assert.equal(h2.getEl('pref-shortest').classList.contains('active'), true);
     assert.equal(h2.getEl('pref-avoid-highways').classList.contains('active'), true);
+});
+
+test('Speed Limit PR 1: OSM maxspeed parsing (km/h, mph, directional, conditional, missing) and Overpass separation', async () => {
+    const rt = loadAppRuntime();
+    const { XMapsSpeedLimit, XMapsMapStore } = rt.ctx.window;
+
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('50').valueKmh, 50);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('60 km/h').displayValue, 60);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('60 kph').displayUnit, 'km/h');
+    const mph = XMapsSpeedLimit.parseMaxspeed('30 mph');
+    assert.equal(mph.valid, true);
+    assert.equal(mph.displayValue, 30);
+    assert.equal(mph.displayUnit, 'mph');
+    assert.ok(Math.abs(mph.valueKmh - 48.28) < 0.05);
+
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('none').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('signals').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('40 @ (07:00-19:00)').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('40 @ (07:00-19:00)').reason, 'conditional');
+
+    const dirMeta = XMapsSpeedLimit.parseRoadSpeedMetadata({
+        'maxspeed:forward': '70',
+        'maxspeed:backward': '30 mph'
+    });
+    assert.equal(dirMeta.legalLimit, null);
+    assert.equal(dirMeta.legalForward.valueKmh, 70);
+    assert.equal(dirMeta.legalBackward.displayUnit, 'mph');
+
+    const condMeta = XMapsSpeedLimit.parseRoadSpeedMetadata({
+        'maxspeed:conditional': '30 @ (Mo-Fr 07:00-16:00)'
+    });
+    assert.equal(condMeta.legalLimit, null);
+    assert.equal(condMeta.hasConditionalOnly, true);
+    const conditionalOverride = XMapsSpeedLimit.parseRoadSpeedMetadata({ maxspeed: '50', 'maxspeed:forward:conditional': '30 @ (Mo-Fr 07:00-16:00)' });
+    assert.equal(conditionalOverride.hasConditional, true);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit({ legal_speed_limit: conditionalOverride.legalLimit, maxspeed_conditional_present: conditionalOverride.hasConditional }, 1), null);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit({ legal_speed_limit: conditionalOverride.legalLimit, maxspeed_forward: dirMeta.legalForward }, 0), null);
+
+    const store = new XMapsMapStore(1024 * 1024);
+    rt.ctx.fetch = async () => ({
+        ok: true,
+        async json() {
+            return {
+                elements: [
+                    { type: 'way', id: 1, tags: { name: 'Unlabelled Way', highway: 'residential' }, geometry: [{ lat: 12.97, lon: 77.59 }, { lat: 12.98, lon: 77.59 }] },
+                    { type: 'way', id: 2, tags: { name: 'Signed Ave', highway: 'primary', maxspeed: '30 mph' }, geometry: [{ lat: 12.97, lon: 77.59 }, { lat: 12.98, lon: 77.59 }] }
+                ]
+            };
+        }
+    });
+    const saved = await store.downloadRegion({ id: 'reg-sl1', name: 'Test', lat: 12.975, lon: 77.59, radiusMeters: 1000 });
+    assert.equal(saved.data.roads[0].legal_speed_limit, null);
+    assert.equal(saved.data.roads[0].speed_limit, 50);
+    assert.equal(saved.data.roads[1].legal_speed_limit.displayValue, 30);
+    assert.equal(saved.data.roads[1].legal_speed_limit.displayUnit, 'mph');
+});
+
+test('Speed Limit PR 2: confidence-aware resolution, directional headings, unreliable suppression, and pedestrian exclusion', () => {
+    const rt = loadAppRuntime();
+    const { RoadNetwork, GeometricMapMatcher, XMapsSpeedLimit } = rt.ctx.window;
+
+    const net = new RoadNetwork();
+    const metaDir = XMapsSpeedLimit.parseRoadSpeedMetadata({ 'maxspeed:forward': '80', 'maxspeed:backward': '35 mph' });
+    net.addRoad([[0, 0], [0, 200]], 'dir_rd', 'Split Ave', 80, false, {
+        maxspeed_forward: metaDir.legalForward,
+        maxspeed_backward: metaDir.legalBackward,
+        legal_speed_limit: metaDir.legalLimit
+    });
+    net.addRoad([[300, 0], [300, 200]], 'unlabelled', 'County Track', 50, false, {
+        legal_speed_limit: null
+    });
+    net.buildSpatialHash();
+
+    const matcher = new GeometricMapMatcher(net, 30);
+    const northMatch = matcher.match([2, 100], 0);
+    assert.ok(northMatch.confidence > 0.8);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit(northMatch.matched_segment, northMatch.travel_dot).valueKmh, 80);
+
+    const southMatch = matcher.match([2, 100], Math.PI);
+    const southLimit = XMapsSpeedLimit.resolveSegmentLimit(southMatch.matched_segment, southMatch.travel_dot);
+    assert.equal(southLimit.displayValue, 35);
+    assert.equal(southLimit.displayUnit, 'mph');
+
+    const unlabelledMatch = matcher.match([301, 100], 0);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit(unlabelledMatch.matched_segment, unlabelledMatch.travel_dot), null);
+
+    const unreliable = XMapsSpeedLimit.resolveActiveTelemetry({
+        navMode: 'driving',
+        enginePayload: {
+            status: 'active',
+            walking: false,
+            speed: 20,
+            speed_confident: false,
+            limit_confident: false,
+            matched_legal_limit: { valid: true, valueKmh: 80, displayValue: 80, displayUnit: 'km/h' }
+        }
+    });
+    assert.equal(unreliable.limitStatus, 'unavailable');
+    assert.equal(unreliable.limitDisplayValue, '--');
+    assert.equal(unreliable.speedConfident, false);
+
+    const pedestrian = XMapsSpeedLimit.resolveActiveTelemetry({
+        navMode: 'walking',
+        enginePayload: { status: 'active', walking: true, speed: 1.4, limit_confident: true, matched_legal_limit: { valid: true, valueKmh: 50, displayValue: 50, displayUnit: 'km/h' } }
+    });
+    assert.equal(pedestrian.limitStatus, 'pedestrian');
+    assert.equal(pedestrian.limitValid, false);
+});
+
+test('Speed Limit PR 3: overspeed debounce, hysteresis release, audio cooldown, nav speech guard, and mute suppression', () => {
+    const rt = loadAppRuntime();
+    const { XMapsSpeedLimit } = rt.ctx.window;
+    const mon = new XMapsSpeedLimit.OverspeedMonitor({ debounceMs: 1500, hysteresisKmh: 2, cooldownMs: 20000, navSpeechGuardMs: 4500 });
+    const prefs = { enabled: true, audioAlert: true, toleranceKmh: 5 };
+    const mkTel = (speedKmh, limitKmh = 50, extra = {}) => ({
+        isVehicle: true,
+        speedConfident: true,
+        limitValid: true,
+        speedKmh,
+        limitKmh,
+        limitDisplayValue: String(limitKmh),
+        limitDisplayUnit: 'km/h',
+        roadName: 'MG Road',
+        ...extra
+    });
+
+    let r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 1000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 2000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    r = mon.evaluate({ telemetry: mkTel(58), prefs, nowMs: 2600, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, 'Speed limit 50 kilometers per hour');
+
+    r = mon.evaluate({ telemetry: mkTel(54), prefs, nowMs: 3200, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'cooldown');
+
+    r = mon.evaluate({ telemetry: mkTel(52), prefs, nowMs: 4000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+
+    mon.reset();
+    mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 10000, muted: true, distToManeuver: 400 });
+    r = mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 12000, muted: true, distToManeuver: 400 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'muted');
+
+    mon.reset();
+    mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 20000, muted: false, distToManeuver: 100 });
+    r = mon.evaluate({ telemetry: mkTel(60), prefs, nowMs: 22000, muted: false, distToManeuver: 100 });
+    assert.equal(r.visualWarning, true);
+    assert.equal(r.speakText, null);
+    assert.equal(r.suppressedReason, 'nav_priority');
+
+    r = mon.evaluate({ telemetry: mkTel(60, 50, { speedConfident: false }), prefs, nowMs: 23000, muted: false, distToManeuver: 400 });
+    assert.equal(r.visualWarning, false);
+    assert.equal(r.suppressedReason, 'ineligible');
+});
+
+test('Speed Limit PR 4: HUD speed limit sign, missing limit fallback, overspeed settings persistence', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midSigned = { lat: 12.9722, lon: 77.5946 };
+    const dest = { name: 'End', lat: 12.9745, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h1.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-sl4',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                {
+                    id: 's1', name: 'Signed Rd', highway: 'primary', speed_limit: 40, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('40'),
+                    points: [toLocal(origin.lat, origin.lon), toLocal(midSigned.lat, midSigned.lon)]
+                },
+                {
+                    id: 'u1', name: 'Unsigned Lane', highway: 'residential', speed_limit: 50, one_way: false,
+                    legal_speed_limit: null,
+                    points: [toLocal(midSigned.lat, midSigned.lon), toLocal(dest.lat, dest.lon)]
+                }
+            ],
+            pois: []
+        }
+    }));
+
+    h1.getEl('setting-overspeed-tolerance').value = '10';
+    await h1.getEl('setting-overspeed-tolerance')._trigger('change', { target: h1.getEl('setting-overspeed-tolerance') });
+    assert.equal(h1.ctx.window.xmapsSpeedHud.getPrefs().toleranceKmh, 10);
+
+    await h1.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h1.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h1.pushStep(12.9720, 77.5946, 16, 5, 2500);
+    assert.equal(h1.getEl('nav-speed-limit-val').textContent, '40');
+    assert.equal(h1.getEl('nav-speed-limit-unit').textContent, 'km/h');
+    assert.equal(h1.getEl('nav-speed-limit-badge').classList.contains('unavailable'), false);
+
+    await h1.pushStep(12.9726, 77.5946, 12, 5, 5000);
+    await h1.pushStep(12.9730, 77.5946, 12, 5, 3500);
+    assert.equal(h1.getEl('nav-speed-limit-val').textContent, '--');
+    assert.equal(h1.getEl('nav-speed-limit-badge').classList.contains('unavailable'), true);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h2.ctx.window.xmapsSpeedHud.getPrefs().toleranceKmh, 10);
+});
+
+test('Speed Limit PR 5: mph limit overspeed trigger, GNSS uncertainty suppression, and walking mode hiding', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'Depot', lat: 12.9740, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-sl5',
+        name: 'Zone West',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{
+                id: 'm1',
+                name: 'Western Ave',
+                highway: 'primary',
+                speed_limit: 48.28,
+                one_way: false,
+                legal_speed_limit: h.ctx.XMapsSpeedLimit.parseMaxspeed('30 mph'),
+                points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)]
+            }],
+            pois: []
+        }
+    }));
+
+    h.ctx.window.xmapsSpeedHud.setPrefs({ enabled: true, audioAlert: true, toleranceKmh: 5 });
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.pushStep(12.9720, 77.5946, 17, 5, 2500);
+    assert.equal(h.getEl('nav-speed-limit-val').textContent, '30');
+    assert.equal(h.getEl('nav-speed-limit-unit').textContent, 'mph');
+
+    await new Promise(r => setTimeout(r, 1600));
+    await h.pushStep(12.9722, 77.5946, 17, 5, 1600);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('overspeed'), true);
+    assert.ok(h.ttsCalls.some(t => /Speed limit 30 miles per hour/i.test(t)));
+
+    await h.pushStep(12.9723, 77.5946, 17, 95, 1000);
+    await h.pushStep(12.9724, 77.5946, 17, 95, 4500);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('overspeed'), false);
+
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await h.getEl('mode-walk-btn')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h.pushStep(12.9720, 77.5946, 1.4, 5, 1000);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('hidden'), true);
 });

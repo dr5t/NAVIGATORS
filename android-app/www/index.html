@@ -187,9 +187,15 @@
 
         <section id="active-nav-bar" class="active-nav-bar hidden" aria-label="Navigation summary">
             <div class="nav-summary-metrics">
-                <div class="nav-primary-eta">
-                    <strong id="nav-rem-time">-- min</strong>
-                    <span id="nav-eta-clock">ETA --:--</span>
+                <div class="nav-primary-row">
+                    <div class="nav-primary-eta">
+                        <strong id="nav-rem-time">-- min</strong>
+                        <span id="nav-eta-clock">ETA --:--</span>
+                    </div>
+                    <div id="nav-speed-limit-badge" class="speed-limit-sign unavailable" role="status" aria-live="polite" aria-label="Road speed limit">
+                        <span id="nav-speed-limit-val">--</span>
+                        <span id="nav-speed-limit-unit" class="speed-limit-unit">km/h</span>
+                    </div>
                 </div>
                 <div class="nav-secondary-metrics">
                     <span id="nav-rem-dist">-- km</span>
@@ -372,6 +378,23 @@
                         <label for="setting-step-length">Walking Step Length (m)</label>
                         <input id="setting-step-length" type="number" min="0.4" max="1.1" step="0.05" value="0.70" class="num-input">
                     </div>
+                    <div class="setting-row">
+                        <span>Speed Limit Visual Alerts</span>
+                        <input id="setting-overspeed-visual" type="checkbox" checked>
+                    </div>
+                    <div class="setting-row">
+                        <span>Overspeed Audio Chimes</span>
+                        <input id="setting-overspeed-audio" type="checkbox" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-overspeed-tolerance">Overspeed Alert Tolerance</label>
+                        <select id="setting-overspeed-tolerance" class="select-input">
+                            <option value="0">+0 km/h (Exact)</option>
+                            <option value="5">+5 km/h</option>
+                            <option value="10">+10 km/h</option>
+                            <option value="15">+15 km/h</option>
+                        </select>
+                    </div>
                 </div>
 
                 <div class="card-block">
@@ -423,6 +446,7 @@
     <script src="./engine/router.js"></script>
     <script src="./engine/route_progress.js"></script>
     <script src="./engine/route_prefs.js"></script>
+    <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
     <script src="./device_profiler.js"></script>
     <script src="./local_map.js"></script>

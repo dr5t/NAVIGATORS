@@ -204,25 +204,42 @@ class XMapsMapStore {
 
         const roads = (result.elements || [])
             .filter(el => el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2)
-            .map(way => ({
-                id: String(way.id),
-                name: way.tags?.name || way.tags?.highway || 'Road',
-                highway: way.tags?.highway || '',
-                access: way.tags?.access || '',
-                foot: way.tags?.foot || '',
-                motor_vehicle: way.tags?.motor_vehicle || '',
-                vehicle: way.tags?.vehicle || '',
-                junction: way.tags?.junction || '',
-                toll: way.tags?.toll || '',
-                route: way.tags?.route || '',
-                ferry: way.tags?.route === 'ferry' || way.tags?.highway === 'ferry',
-                speed_limit: parseFloat(way.tags?.maxspeed) || 50.0,
-                one_way: way.tags?.oneway === '-1' ? -1 : (way.tags?.oneway === 'yes' || way.tags?.junction === 'roundabout'),
-                points: way.geometry.map(pt => [
-                    (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
-                    (pt.lat - lat) * scale
-                ])
-            }));
+            .map(way => {
+                const tags = way.tags || {};
+                const slApi = typeof globalThis !== 'undefined' ? (globalThis.XMapsSpeedLimit || globalThis.window?.XMapsSpeedLimit) : null;
+                const speedMeta = slApi
+                    ? slApi.parseRoadSpeedMetadata(tags)
+                    : { legalLimit: null, legalForward: null, legalBackward: null, hasConditionalOnly: false, rawMaxspeed: tags.maxspeed || '' };
+                const routingKmh = speedMeta.legalLimit?.valueKmh
+                    || speedMeta.legalForward?.valueKmh
+                    || speedMeta.legalBackward?.valueKmh
+                    || (Number.isFinite(parseFloat(tags.maxspeed)) ? parseFloat(tags.maxspeed) : 50.0);
+                return {
+                    id: String(way.id),
+                    name: tags.name || tags.highway || 'Road',
+                    highway: tags.highway || '',
+                    access: tags.access || '',
+                    foot: tags.foot || '',
+                    motor_vehicle: tags.motor_vehicle || '',
+                    vehicle: tags.vehicle || '',
+                    junction: tags.junction || '',
+                    toll: tags.toll || '',
+                    route: tags.route || '',
+                    ferry: tags.route === 'ferry' || tags.highway === 'ferry',
+                    maxspeed_raw: speedMeta.rawMaxspeed,
+                    legal_speed_limit: speedMeta.legalLimit,
+                    maxspeed_forward: speedMeta.legalForward,
+                    maxspeed_backward: speedMeta.legalBackward,
+                    maxspeed_conditional_only: speedMeta.hasConditionalOnly,
+                    maxspeed_conditional_present: Boolean(speedMeta.hasConditional),
+                    speed_limit: routingKmh,
+                    one_way: tags.oneway === '-1' ? -1 : (tags.oneway === 'yes' || tags.junction === 'roundabout'),
+                    points: way.geometry.map(pt => [
+                        (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
+                        (pt.lat - lat) * scale
+                    ])
+                };
+            });
 
         if (!roads.length) {
             throw new Error('No roads found in the selected area. Pan to a town or highway corridor.');

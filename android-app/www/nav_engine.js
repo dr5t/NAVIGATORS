@@ -263,7 +263,7 @@ class XMapsNavEngine {
         this.roadNetwork.segments = [];
         if (localMap && localMap.data && Array.isArray(localMap.data.roads)) {
             for (const road of localMap.data.roads) {
-                this.roadNetwork.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way);
+                this.roadNetwork.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way, road);
             }
             this.roadNetwork.buildSpatialHash();
             this.setOriginAnchor(localMap.data.origin.lat, localMap.data.origin.lon);
@@ -685,12 +685,16 @@ class XMapsNavEngine {
             let matched = false;
             let matchConfidence = 0;
             let lateralOffset = null;
+            let matchedSegment = null;
+            let travelDot = 0;
             if (this.roadNetwork.segments.length > 0) {
                 const match = this.mapMatcher.match(pos, heading);
                 matchConfidence = match.confidence;
                 if (match.confidence > 0.8) {
                     matched = true;
-                    lateralOffset = typeof match.distance === 'number' ? match.distance : null;
+                    matchedSegment = match.matched_segment || null;
+                    travelDot = Number.isFinite(match.travel_dot) ? match.travel_dot : 0;
+                    lateralOffset = typeof match.distance_to_road === 'number' ? match.distance_to_road : null;
                     if (this.ekf.mode === 'dr') {
                         this.ekf.x[0][0] = 0.9 * this.ekf.x[0][0] + 0.1 * match.snapped_position[0];
                         this.ekf.x[1][0] = 0.9 * this.ekf.x[1][0] + 0.1 * match.snapped_position[1];
@@ -703,6 +707,14 @@ class XMapsNavEngine {
             const [estLat, estLon] = this.toLatLon(pos);
             const speedMps = Math.hypot(vel[0], vel[1]);
             const posErr = Math.sqrt(Math.max(0, this.ekf.P[0][0] + this.ekf.P[1][1]));
+            const slApi = typeof XMapsSpeedLimit !== 'undefined' ? XMapsSpeedLimit : null;
+            const matchedLegalLimit = (matched && matchedSegment && slApi)
+                ? slApi.resolveSegmentLimit(matchedSegment, travelDot)
+                : null;
+            const gnssSpeedReady = Boolean(gnssAccepted && Number.isFinite(gnss?.speed) && gnss.speed >= 0 && gnss.accuracy <= 25);
+            const fusedDrSpeedReady = Boolean(this.ekf.mode === 'dr' && hasImu && (Boolean(aiVelocity) || this.zuptActive) && posErr <= 25);
+            const speedConfident = Boolean(!this.walking && (gnssSpeedReady || fusedDrSpeedReady));
+            const limitConfident = Boolean(matched && matchConfidence >= 0.8 && posErr <= 25 && matchedLegalLimit?.valid && gnssState !== 'REACQUIRING');
 
             this._emit('update', {
                 status: 'active',
@@ -725,6 +737,10 @@ class XMapsNavEngine {
                 map_matched: matched,
                 map_match_confidence: matchConfidence,
                 lateral_offset: lateralOffset,
+                matched_road_name: matchedSegment ? matchedSegment.name : '',
+                matched_legal_limit: matchedLegalLimit,
+                speed_confident: speedConfident,
+                limit_confident: limitConfident,
                 has_imu: hasImu,
                 gnss_accuracy: gnssAccepted ? gnss.accuracy : null,
                 dr_distance: gnssAccepted ? 0 : (this.drDistanceTraveled || 0),
@@ -737,6 +753,26 @@ class XMapsNavEngine {
             if (!this.localMap && !this.initialized) this.setOriginAnchor(gnss.lat, gnss.lon);
             this.initialized = true;
             this.gnssAvailable = true;
+            let matchedSegment = null;
+            let matched = false;
+            let matchConfidence = 0;
+            let travelDot = 0;
+            if (this.roadNetwork.segments.length > 0 && this.localMap) {
+                const pos = this.localMap.toENU(gnss.lat, gnss.lon);
+                const match = this.mapMatcher.match(pos, gnss.headingKnown ? gnss.heading : null);
+                matchConfidence = match.confidence;
+                if (match.confidence > 0.8) {
+                    matched = true;
+                    matchedSegment = match.matched_segment || null;
+                    travelDot = Number.isFinite(match.travel_dot) ? match.travel_dot : 0;
+                }
+            }
+            const slApi = typeof XMapsSpeedLimit !== 'undefined' ? XMapsSpeedLimit : null;
+            const matchedLegalLimit = (matched && matchedSegment && slApi)
+                ? slApi.resolveSegmentLimit(matchedSegment, travelDot)
+                : null;
+            const speedConfident = Boolean(Number.isFinite(gnss.speed) && gnss.speed >= 0 && gnss.accuracy <= 25);
+            const limitConfident = Boolean(matched && matchConfidence >= 0.8 && gnss.accuracy <= 25 && matchedLegalLimit?.valid && gnssState !== 'REACQUIRING');
             this._emit('update', {
                 status: 'active',
                 walking: false,
@@ -750,6 +786,12 @@ class XMapsNavEngine {
                 position_error: gnss.accuracy,
                 zupt_active: false,
                 nhc_active: false,
+                map_matched: matched,
+                map_match_confidence: matchConfidence,
+                matched_road_name: matchedSegment ? matchedSegment.name : '',
+                matched_legal_limit: matchedLegalLimit,
+                speed_confident: speedConfident,
+                limit_confident: limitConfident,
                 ai_status: 'NO_IMU',
                 ai_active: false,
                 has_imu: false,
