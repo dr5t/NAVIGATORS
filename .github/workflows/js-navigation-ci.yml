@@ -1,0 +1,42 @@
+name: JS Navigation CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  js-navigation-tests:
+    name: JavaScript Navigation Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: android-app/package-lock.json
+
+      - name: Install Android web dependencies and sync model
+        working-directory: android-app
+        run: npm ci --no-audit --no-fund
+
+      - name: Run JavaScript navigation regression tests
+        run: >
+          node --test
+          tests/android_nav_app.test.cjs
+          tests/offline_navigation.test.cjs
+          tests/vehicle_motion_detection.test.cjs
