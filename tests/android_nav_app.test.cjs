@@ -2503,3 +2503,80 @@ test('Speed Limit PR 5: mph limit overspeed trigger, GNSS uncertainty suppressio
     await h.pushStep(12.9720, 77.5946, 1.4, 5, 1000);
     assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('hidden'), true);
 });
+
+test('PR1 offline storage quota persistence, comprehensive accounting, and legacy schema migration', async () => {
+    const sharedStorage = new Map([
+        ['xmaps_prefs', JSON.stringify({ themeMode: 'dark', overspeedToleranceKmh: 7 })]
+    ]);
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store = new h.ctx.XMapsMapStore();
+
+    assert.equal(store.getTotalQuotaBytes(), 250 * 1024 * 1024);
+    const updatedQuota = await store.setTotalQuotaBytes(500 * 1024 * 1024);
+    assert.equal(updatedQuota, 500 * 1024 * 1024);
+    assert.equal(store.getTotalQuotaBytes(), 500 * 1024 * 1024);
+    const clampedLow = await store.setTotalQuotaBytes(1024);
+    assert.equal(clampedLow, 32 * 1024 * 1024);
+    const prefsAfter = JSON.parse(sharedStorage.get('xmaps_prefs'));
+    assert.equal(prefsAfter.themeMode, 'dark');
+    assert.equal(prefsAfter.overspeedToleranceKmh, 7);
+    await store.setTotalQuotaBytes(100 * 1024 * 1024);
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'legacy_v1_valid',
+        name: 'Old Town',
+        origin: { lat: 12.97, lon: 77.59 },
+        radiusMeters: 1500,
+        data: {
+            origin: { lat: 12.97, lon: 77.59 },
+            roads: [
+                { id: 'r1', name: 'MG Road', speed_limit: 50, points: [[0, 0], [120, 0]] },
+                { id: 'r2', name: 'Tag Road', maxspeed_raw: '60', speed_limit: 60, route: 'ferry', toll: 'yes', points: [[0, 0], [0, 90]] }
+            ]
+        }
+    }));
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'legacy_v1_corrupt',
+        name: 'Broken Area',
+        origin: { lat: 12.98, lon: 77.60 },
+        radiusMeters: 1000,
+        data: { origin: { lat: 12.98, lon: 77.60 }, roads: [] }
+    }));
+
+    await store.putCorridor('corridor_main', { roads: [{ id: 'c1', points: [[0, 0], [10, 10]] }] });
+    await store.saveActiveRoute({ dest: { lat: 12.975, lon: 77.595 }, coords: [[12.97, 77.59], [12.975, 77.595]] });
+
+    const allRegions = await store.listRegions();
+    assert.equal(allRegions.length, 2);
+    const validOnly = await store.listRegions({ validOnly: true });
+    assert.equal(validOnly.length, 1);
+    assert.equal(validOnly[0].id, 'legacy_v1_valid');
+    assert.equal(validOnly[0].schemaVersion, 2);
+    assert.equal(validOnly[0].status, 'ready');
+    assert.equal(validOnly[0].bbox.length, 4);
+    assert.equal(validOnly[0].data.roads[0].legal_speed_limit, null);
+    assert.equal(validOnly[0].data.roads[1].legal_speed_limit.valueKmh, 60);
+    assert.equal(validOnly[0].data.roads[1].ferry, true);
+    assert.equal(validOnly[0].data.roads[1].toll, 'yes');
+
+    const corruptRec = allRegions.find(r => r.id === 'legacy_v1_corrupt');
+    assert.equal(corruptRec.status, 'corrupted');
+    assert.equal(corruptRec.integrityError, 'empty_roads');
+
+    const usage = await store.getCacheUsage();
+    assert.equal(usage.regionCount, 2);
+    assert.equal(usage.readyRegionCount, 1);
+    assert.equal(usage.corridorCount, 1);
+    assert.equal(usage.routeCount, 1);
+    assert.ok(usage.regionBytes > 0 && usage.corridorBytes > 0 && usage.routeBytes > 0);
+    assert.equal(usage.totalBytes, usage.tileBytes + usage.regionBytes + usage.corridorBytes + usage.routeBytes);
+    assert.equal(usage.totalQuotaBytes, 100 * 1024 * 1024);
+    assert.equal(usage.remainingQuotaBytes, usage.totalQuotaBytes - usage.totalBytes);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store2 = new h2.ctx.XMapsMapStore();
+    assert.equal(store2.getTotalQuotaBytes(), 100 * 1024 * 1024);
+    const persistedRegions = await store2.listRegions();
+    assert.equal(persistedRegions.find(r => r.id === 'legacy_v1_valid').schemaVersion, 2);
+});

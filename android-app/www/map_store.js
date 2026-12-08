@@ -1,11 +1,79 @@
+const REGION_SCHEMA_VERSION = 2;
+const DEFAULT_OFFLINE_QUOTA_BYTES = 250 * 1024 * 1024;
+const MIN_OFFLINE_QUOTA_BYTES = 32 * 1024 * 1024;
+const MAX_OFFLINE_QUOTA_BYTES = 2048 * 1024 * 1024;
+const XMAPS_PREFS_KEY = 'xmaps_prefs';
+
 class XMapsMapStore {
-    constructor(tileLimitBytes = 50 * 1024 * 1024) {
+    constructor(tileLimitBytes = 50 * 1024 * 1024, totalQuotaBytes = null) {
         this.dbName = 'xmaps_storage_v1';
         this.dbVersion = 1;
+        this.baseTileLimitBytes = tileLimitBytes;
         this.tileLimitBytes = tileLimitBytes;
         this.corridorLimitBytes = 8 * 1024 * 1024;
+        this.defaultTotalQuotaBytes = Number.isFinite(totalQuotaBytes)
+            ? Math.max(MIN_OFFLINE_QUOTA_BYTES, Math.min(MAX_OFFLINE_QUOTA_BYTES, Math.round(totalQuotaBytes)))
+            : DEFAULT_OFFLINE_QUOTA_BYTES;
         this.db = null;
         this.memoryTileIndex = new Map();
+    }
+
+    _readPrefs() {
+        try {
+            if (typeof localStorage === 'undefined') return {};
+            const raw = localStorage.getItem(XMAPS_PREFS_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    _writePrefs(patch) {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            const next = { ...this._readPrefs(), ...patch };
+            localStorage.setItem(XMAPS_PREFS_KEY, JSON.stringify(next));
+        } catch (e) {
+        }
+    }
+
+    _clampQuotaBytes(bytes) {
+        const n = Number(bytes);
+        if (!Number.isFinite(n) || n <= 0) return this.defaultTotalQuotaBytes;
+        return Math.max(MIN_OFFLINE_QUOTA_BYTES, Math.min(MAX_OFFLINE_QUOTA_BYTES, Math.round(n)));
+    }
+
+    getTotalQuotaBytes() {
+        const prefs = this._readPrefs();
+        if (Number.isFinite(Number(prefs.offlineQuotaBytes)) && Number(prefs.offlineQuotaBytes) > 0) {
+            return this._clampQuotaBytes(prefs.offlineQuotaBytes);
+        }
+        return this.defaultTotalQuotaBytes;
+    }
+
+    async setTotalQuotaBytes(bytes) {
+        const clamped = this._clampQuotaBytes(bytes);
+        this.defaultTotalQuotaBytes = clamped;
+        this.tileLimitBytes = Math.min(this.baseTileLimitBytes, Math.max(4 * 1024 * 1024, Math.floor(clamped * 0.4)));
+        this._writePrefs({ offlineQuotaBytes: clamped });
+        const usage = await this.getCacheUsage();
+        if (usage.totalBytes > clamped && usage.tileBytes > 0) {
+            await this._evictOldestTiles(Math.min(usage.tileBytes, usage.totalBytes - clamped)).catch(() => {});
+        }
+        return clamped;
+    }
+
+    _measureJsonBytes(obj) {
+        try {
+            const str = JSON.stringify(obj);
+            if (typeof Blob !== 'undefined') return new Blob([str]).size;
+            if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+            return str.length;
+        } catch (e) {
+            return 0;
+        }
     }
 
     async open() {
@@ -107,29 +175,101 @@ class XMapsMapStore {
     }
 
     async getCacheUsage() {
+        const totalQuotaBytes = this.getTotalQuotaBytes();
+        const empty = {
+            tileBytes: 0,
+            tileCount: 0,
+            regionBytes: 0,
+            regionCount: 0,
+            readyRegionCount: 0,
+            corridorBytes: 0,
+            corridorCount: 0,
+            routeBytes: 0,
+            routeCount: 0,
+            totalBytes: 0,
+            totalQuotaBytes,
+            remainingQuotaBytes: totalQuotaBytes,
+            quotaRatio: 0
+        };
         const db = await this.open();
-        if (!db) return { tileBytes: 0, tileCount: 0, regionBytes: 0, regionCount: 0 };
+        if (!db) return empty;
+        const storeNames = ['tiles', 'regions', 'corridors', 'routes'].filter(
+            name => !db.objectStoreNames?.contains || db.objectStoreNames.contains(name)
+        );
+        if (!storeNames.length) return empty;
         return new Promise((resolve) => {
-            const tx = db.transaction(['tiles', 'regions'], 'readonly');
-            let tileBytes = 0, tileCount = 0, regionBytes = 0, regionCount = 0;
-            tx.objectStore('tiles').openCursor().onsuccess = (e) => {
-                const cursor = e.target.result;
-                if (cursor) {
-                    tileBytes += cursor.value.bytes || 0;
-                    tileCount += 1;
-                    cursor.continue();
-                }
+            const tx = db.transaction(storeNames, 'readonly');
+            let tileBytes = 0, tileCount = 0;
+            let regionBytes = 0, regionCount = 0, readyRegionCount = 0;
+            let corridorBytes = 0, corridorCount = 0;
+            let routeBytes = 0, routeCount = 0;
+            const self = this;
+
+            if (storeNames.includes('tiles')) {
+                tx.objectStore('tiles').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        tileBytes += cursor.value.bytes || 0;
+                        tileCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
+            if (storeNames.includes('regions')) {
+                tx.objectStore('regions').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        const val = cursor.value || {};
+                        regionBytes += val.sizeBytes || 0;
+                        regionCount += 1;
+                        if (!val.status || val.status === 'ready') readyRegionCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
+            if (storeNames.includes('corridors')) {
+                tx.objectStore('corridors').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        const val = cursor.value || {};
+                        corridorBytes += Number.isFinite(val.bytes) ? val.bytes : self._measureJsonBytes(val);
+                        corridorCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
+            if (storeNames.includes('routes')) {
+                tx.objectStore('routes').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        const val = cursor.value || {};
+                        routeBytes += Number.isFinite(val.bytes) ? val.bytes : self._measureJsonBytes(val);
+                        routeCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
+            const finish = () => {
+                const totalBytes = tileBytes + regionBytes + corridorBytes + routeBytes;
+                const remainingQuotaBytes = Math.max(0, totalQuotaBytes - totalBytes);
+                resolve({
+                    tileBytes,
+                    tileCount,
+                    regionBytes,
+                    regionCount,
+                    readyRegionCount,
+                    corridorBytes,
+                    corridorCount,
+                    routeBytes,
+                    routeCount,
+                    totalBytes,
+                    totalQuotaBytes,
+                    remainingQuotaBytes,
+                    quotaRatio: totalQuotaBytes > 0 ? totalBytes / totalQuotaBytes : 0
+                });
             };
-            tx.objectStore('regions').openCursor().onsuccess = (e) => {
-                const cursor = e.target.result;
-                if (cursor) {
-                    regionBytes += cursor.value.sizeBytes || 0;
-                    regionCount += 1;
-                    cursor.continue();
-                }
-            };
-            tx.oncomplete = () => resolve({ tileBytes, tileCount, regionBytes, regionCount });
-            tx.onerror = () => resolve({ tileBytes, tileCount, regionBytes, regionCount });
+            tx.oncomplete = finish;
+            tx.onerror = () => resolve(empty);
         });
     }
 
@@ -137,10 +277,175 @@ class XMapsMapStore {
         await this._tx('tiles', 'readwrite', s => s.clear());
     }
 
-    async listRegions() {
+    _fallbackBbox(origin, radiusMeters) {
+        const lat = Number(origin?.lat);
+        const lon = Number(origin?.lon);
+        const r = Number.isFinite(Number(radiusMeters)) && Number(radiusMeters) > 0 ? Number(radiusMeters) : 2000;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        const deltaLat = r / 111111.0;
+        const deltaLon = r / (111111.0 * Math.max(0.2, Math.cos(lat * Math.PI / 180.0)));
+        return [lat - deltaLat, lon - deltaLon, lat + deltaLat, lon + deltaLon];
+    }
+
+    validateRegionRecord(record) {
+        if (!record || typeof record !== 'object') return { valid: false, reason: 'missing_record' };
+        if (record.status && record.status !== 'ready') {
+            return { valid: false, reason: `status_${record.status}` };
+        }
+        const lat = Number(record.origin?.lat);
+        const lon = Number(record.origin?.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
+            return { valid: false, reason: 'invalid_origin' };
+        }
+        const r = Number(record.radiusMeters);
+        if (!Number.isFinite(r) || r <= 0) return { valid: false, reason: 'invalid_radius' };
+        const bbox = Array.isArray(record.bbox) ? record.bbox : record.data?.bounds;
+        if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite) || bbox[0] >= bbox[2] || bbox[1] >= bbox[3]) {
+            return { valid: false, reason: 'invalid_bbox' };
+        }
+        const roads = record.data?.roads;
+        if (!Array.isArray(roads) || roads.length === 0) {
+            return { valid: false, reason: 'empty_roads' };
+        }
+        for (let i = 0; i < roads.length; i++) {
+            const road = roads[i];
+            if (!road || !Array.isArray(road.points) || road.points.length < 2) {
+                return { valid: false, reason: 'corrupt_road_geometry' };
+            }
+            for (let j = 0; j < road.points.length; j++) {
+                const pt = road.points[j];
+                if (!Array.isArray(pt) || pt.length < 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+                    return { valid: false, reason: 'corrupt_road_points' };
+                }
+            }
+        }
+        return { valid: true, reason: null };
+    }
+
+    migrateRegionRecord(rawRecord) {
+        if (!rawRecord || typeof rawRecord !== 'object') return null;
+        const alreadyV2 = Number(rawRecord.schemaVersion) >= REGION_SCHEMA_VERSION
+            && typeof rawRecord.status === 'string'
+            && Array.isArray(rawRecord.bbox)
+            && rawRecord.bbox.length === 4;
+
+        if (alreadyV2) {
+            if (rawRecord.status === 'ready') {
+                const check = this.validateRegionRecord(rawRecord);
+                if (!check.valid) {
+                    return {
+                        record: { ...rawRecord, status: 'corrupted', integrityError: check.reason },
+                        migrated: true
+                    };
+                }
+            }
+            return { record: rawRecord, migrated: false };
+        }
+
+        const slApi = typeof globalThis !== 'undefined' ? (globalThis.XMapsSpeedLimit || globalThis.window?.XMapsSpeedLimit) : null;
+        const origin = {
+            lat: Number(rawRecord.origin?.lat ?? rawRecord.data?.origin?.lat),
+            lon: Number(rawRecord.origin?.lon ?? rawRecord.data?.origin?.lon)
+        };
+        const radiusMeters = Number.isFinite(Number(rawRecord.radiusMeters)) && Number(rawRecord.radiusMeters) > 0
+            ? Number(rawRecord.radiusMeters)
+            : 2000;
+        const bbox = Array.isArray(rawRecord.bbox) && rawRecord.bbox.length === 4
+            ? rawRecord.bbox.map(Number)
+            : (Array.isArray(rawRecord.data?.bounds) && rawRecord.data.bounds.length === 4
+                ? rawRecord.data.bounds.map(Number)
+                : this._fallbackBbox(origin, radiusMeters));
+
+        const rawData = rawRecord.data && typeof rawRecord.data === 'object' ? rawRecord.data : null;
+        const rawRoads = Array.isArray(rawData?.roads) ? rawData.roads : [];
+        const migratedRoads = rawRoads.map((road, idx) => {
+            if (!road || typeof road !== 'object') return road;
+            const rawMaxspeed = typeof road.maxspeed_raw === 'string'
+                ? road.maxspeed_raw
+                : (typeof road.maxspeed === 'string' ? road.maxspeed : '');
+            const parsedMeta = !road.legal_speed_limit && rawMaxspeed && slApi?.parseRoadSpeedMetadata
+                ? slApi.parseRoadSpeedMetadata({ maxspeed: rawMaxspeed })
+                : null;
+            return {
+                id: String(road.id ?? `legacy_${idx}`),
+                name: road.name || road.highway || 'Road',
+                highway: road.highway || '',
+                access: road.access || '',
+                foot: road.foot || '',
+                motor_vehicle: road.motor_vehicle || '',
+                vehicle: road.vehicle || '',
+                junction: road.junction || '',
+                toll: road.toll || '',
+                route: road.route || '',
+                ferry: Boolean(road.ferry || road.route === 'ferry' || road.highway === 'ferry'),
+                maxspeed_raw: rawMaxspeed,
+                legal_speed_limit: road.legal_speed_limit || parsedMeta?.legalLimit || null,
+                maxspeed_forward: road.maxspeed_forward || parsedMeta?.legalForward || null,
+                maxspeed_backward: road.maxspeed_backward || parsedMeta?.legalBackward || null,
+                maxspeed_conditional_only: Boolean(road.maxspeed_conditional_only ?? parsedMeta?.hasConditionalOnly),
+                maxspeed_conditional_present: Boolean(road.maxspeed_conditional_present ?? parsedMeta?.hasConditional),
+                speed_limit: Number.isFinite(Number(road.speed_limit)) && Number(road.speed_limit) > 0 ? Number(road.speed_limit) : 50,
+                one_way: road.one_way === -1 ? -1 : Boolean(road.one_way),
+                points: Array.isArray(road.points) ? road.points : []
+            };
+        });
+        const migratedPois = Array.isArray(rawData?.pois) ? rawData.pois : [];
+        const downloadedAt = rawRecord.downloadedAt || rawData?.downloaded_at || new Date(0).toISOString();
+        const data = rawData ? {
+            ...rawData,
+            origin,
+            bounds: bbox,
+            downloaded_at: rawData.downloaded_at || downloadedAt,
+            roads: migratedRoads,
+            pois: migratedPois
+        } : null;
+
+        let nextStatus = rawRecord.status || 'ready';
+        let integrityError = rawRecord.integrityError || null;
+        const candidate = {
+            ...rawRecord,
+            schemaVersion: REGION_SCHEMA_VERSION,
+            origin,
+            radiusMeters,
+            bbox,
+            downloadedAt,
+            status: nextStatus,
+            integrityError,
+            roadCount: migratedRoads.length,
+            poiCount: migratedPois.length,
+            sizeBytes: Number.isFinite(Number(rawRecord.sizeBytes)) && Number(rawRecord.sizeBytes) > 0
+                ? Number(rawRecord.sizeBytes)
+                : (data ? this._measureJsonBytes(data) : 0),
+            data
+        };
+        if (candidate.status === 'ready') {
+            const check = this.validateRegionRecord(candidate);
+            if (!check.valid) {
+                candidate.status = 'corrupted';
+                candidate.integrityError = check.reason;
+            }
+        }
+        return { record: candidate, migrated: true };
+    }
+
+    async listRegions(options = {}) {
         try {
             const all = await this._tx('regions', 'readonly', s => s.getAll());
-            return (all || []).sort((a, b) => new Date(b.downloadedAt) - new Date(a.downloadedAt));
+            const migratedToPersist = [];
+            const normalized = [];
+            for (const item of all || []) {
+                const res = this.migrateRegionRecord(item);
+                if (!res) continue;
+                if (res.migrated) migratedToPersist.push(res.record);
+                if (options.validOnly && res.record.status !== 'ready') continue;
+                normalized.push(res.record);
+            }
+            if (migratedToPersist.length) {
+                for (const rec of migratedToPersist) {
+                    await this._tx('regions', 'readwrite', s => s.put(rec)).catch(() => {});
+                }
+            }
+            return normalized.sort((a, b) => (Date.parse(b.downloadedAt) || 0) - (Date.parse(a.downloadedAt) || 0));
         } catch (e) {
             return [];
         }
@@ -303,12 +608,21 @@ class XMapsMapStore {
     }
 
     async getRegion(id) {
-        return this._tx('regions', 'readonly', s => s.get(id));
+        const raw = await this._tx('regions', 'readonly', s => s.get(id));
+        if (!raw) return null;
+        const res = this.migrateRegionRecord(raw);
+        if (!res) return null;
+        if (res.migrated) {
+            await this._tx('regions', 'readwrite', s => s.put(res.record)).catch(() => {});
+        }
+        return res.record;
     }
 
     async saveActiveRoute(routeBundle) {
         if (!routeBundle) return;
-        await this._tx('routes', 'readwrite', s => s.put({ key: 'active_route', ...routeBundle, savedAt: Date.now() }));
+        const record = { key: 'active_route', ...routeBundle, savedAt: Date.now() };
+        record.bytes = this._measureJsonBytes(record);
+        await this._tx('routes', 'readwrite', s => s.put(record));
     }
 
     async getActiveRoute() {
@@ -320,7 +634,9 @@ class XMapsMapStore {
     }
 
     async saveNavigation(key, bundle) {
-        await this._tx('routes', 'readwrite', s => s.put({ key, nav: bundle, savedAt: Date.now() }));
+        const payload = { key, nav: bundle, savedAt: Date.now() };
+        payload.bytes = this._measureJsonBytes(payload);
+        await this._tx('routes', 'readwrite', s => s.put(payload));
     }
 
     async getNavigation(key) {
@@ -337,18 +653,23 @@ class XMapsMapStore {
     }
 
     async putCorridor(key, data) {
-        const bytes = new Blob([JSON.stringify(data)]).size;
+        const bytes = this._measureJsonBytes(data);
+        const usage = await this.getCacheUsage();
         const existing = await this._tx('corridors', 'readonly', s => s.getAll());
+        const existingItem = (existing || []).find(r => r.key === key);
+        const existingKeyBytes = existingItem?.bytes || 0;
         const others = (existing || []).filter(r => r.key !== key);
         let used = others.reduce((sum, r) => sum + (r.bytes || 0), 0);
         others.sort((a, b) => (a.savedAt || 0) - (b.savedAt || 0));
+        const maxBudgetByQuota = Math.max(0, usage.totalQuotaBytes - (usage.totalBytes - usage.corridorBytes));
+        const effectiveCorridorCap = Math.min(this.corridorLimitBytes, Math.max(bytes > 0 ? existingKeyBytes : 0, maxBudgetByQuota));
         const evicted = [];
-        while (others.length && used + bytes > this.corridorLimitBytes) {
+        while (others.length && used + bytes > effectiveCorridorCap) {
             const oldest = others.shift();
             used -= oldest.bytes || 0;
             evicted.push(oldest.key);
         }
-        if (used + bytes > this.corridorLimitBytes) return false;
+        if (used + bytes > effectiveCorridorCap) return false;
         for (const k of evicted) await this._tx('corridors', 'readwrite', s => s.delete(k));
         await this._tx('corridors', 'readwrite', s => s.put({ key, bytes, data, savedAt: Date.now() }));
         return true;
