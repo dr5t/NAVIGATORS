@@ -75,6 +75,17 @@
     const overspeedMonitor = window.XMapsSpeedLimit ? new window.XMapsSpeedLimit.OverspeedMonitor() : null;
     let lastSpeedHudKey = '';
     let lastCoverageKey = '';
+    let lastVectorKey = '';
+    let vectorRenderer = null;
+    let lastGnssPillKey = '';
+    let lastAiPillKey = '';
+    let lastBannerKey = '';
+    let lastDiagKey = '';
+    let lastPuckLat = NaN;
+    let lastPuckLon = NaN;
+    let lastNavStepKey = '';
+    let lastNavMetricsKey = '';
+    let lastNavProgressPct = -1;
 
     const $ = (id) => document.getElementById(id);
 
@@ -440,27 +451,46 @@
 
     function drawOfflineVectorOverlay() {
         if (!map) return;
-        if (vectorGroup) {
-            map.removeLayer(vectorGroup);
-            vectorGroup = null;
-        }
         const lm = state.activeLocalMap;
-        if (!lm || !lm.data || !Array.isArray(lm.data.roads)) return;
-        if (state.layerMode !== 'vector' && state.online) return;
-
-        const renderer = L.canvas({ padding: 0.5 });
+        const shouldShow = Boolean(lm && lm.data && Array.isArray(lm.data.roads) && lm.data.roads.length && (state.layerMode === 'vector' || !state.online));
+        if (!shouldShow) {
+            lastVectorKey = '';
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            return;
+        }
         const vectorColor = state.resolvedTheme === 'dark' ? '#4B5563' : '#5F6368';
-        const layers = lm.data.roads.map(road => {
-            return L.polyline(road.points.map(p => lm.toLatLon(p)), {
-                renderer,
-                color: vectorColor,
-                weight: 2.5,
-                opacity: 0.85
-            });
-        });
-        vectorGroup = L.featureGroup(layers).addTo(map);
-        if (state.layerMode === 'vector') vectorGroup.bringToFront();
-        else vectorGroup.bringToBack();
+        const key = `${state.activeRegionId || ''}:${lm.data.roads.length}:${vectorColor}:${state.layerMode}`;
+        if (key !== lastVectorKey || !vectorGroup) {
+            lastVectorKey = key;
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            if (!vectorRenderer) vectorRenderer = L.canvas({ padding: 0.5 });
+            const segments = [];
+            for (let i = 0; i < lm.data.roads.length; i++) {
+                const pts = lm.data.roads[i]?.points;
+                if (Array.isArray(pts) && pts.length >= 2) {
+                    segments.push(pts.map(p => lm.toLatLon(p)));
+                }
+            }
+            if (segments.length) {
+                const poly = L.polyline(segments, {
+                    renderer: vectorRenderer,
+                    color: vectorColor,
+                    weight: 2.5,
+                    opacity: 0.85
+                });
+                vectorGroup = L.featureGroup([poly]).addTo(map);
+            }
+        }
+        if (vectorGroup) {
+            if (state.layerMode === 'vector') vectorGroup.bringToFront();
+            else vectorGroup.bringToBack();
+        }
     }
 
     async function drawOfflineCoverageOverlay(regionsOverride = null) {
@@ -591,17 +621,24 @@
 
     function updateUserPuck(lat, lon, headingRad, gnssState, positionError) {
         if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-        const deg = Number.isFinite(headingRad) ? (headingRad * 180 / Math.PI) : 0;
+        const deg = Number.isFinite(headingRad) ? Math.round((headingRad * 180 / Math.PI) * 0.5) * 2 : 0;
         const isDr = gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED' || gnssState === 'REACQUIRING';
-        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError))) : 0;
-        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg.toFixed(1)}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
+        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError)) / 4) * 4 : 0;
+        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
 
         if (!userMarker) {
+            lastPuckLat = lat;
+            lastPuckLon = lon;
             const icon = L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] });
             userMarker = L.marker([lat, lon], { icon, zIndexOffset: 900 }).addTo(map);
+            userMarker._xmapsHtml = html;
             map.setView([lat, lon], Math.max(map.getZoom(), 16));
         } else {
-            userMarker.setLatLng([lat, lon]);
+            if (Math.abs(lat - lastPuckLat) >= 3e-6 || Math.abs(lon - lastPuckLon) >= 3e-6) {
+                lastPuckLat = lat;
+                lastPuckLon = lon;
+                userMarker.setLatLng([lat, lon]);
+            }
             if (userMarker._xmapsHtml !== html) {
                 userMarker._xmapsHtml = html;
                 userMarker.setIcon(L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] }));
@@ -610,49 +647,65 @@
     }
 
     function renderStatusBanner(gnssState, payload) {
-        const banner = $('status-banner');
-        const title = $('status-banner-title');
-        const detail = $('status-banner-detail');
-
+        let mode = 'hidden';
+        let titleText = '';
+        let detailText = '';
         if (payload && !payload.has_imu && (gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED')) {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'GNSS Unavailable — Dead Reckoning Limited';
-            detail.textContent = 'Device IMU sensors unavailable';
-            return;
-        }
-
-        if (gnssState === 'DEAD_RECKONING') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Dead Reckoning Active';
-            detail.textContent = payload?.ai_active
+            mode = 'no_imu';
+            titleText = 'GNSS Unavailable — Dead Reckoning Limited';
+            detailText = 'Device IMU sensors unavailable';
+        } else if (gnssState === 'DEAD_RECKONING') {
+            mode = payload?.ai_active ? 'dr_ai' : 'dr_ekf';
+            titleText = 'Dead Reckoning Active';
+            detailText = payload?.ai_active
                 ? 'GNSS unavailable · AI + EKF velocity fusion'
                 : 'GNSS unavailable · Inertial EKF prediction';
-            state.lastBannerState = gnssState;
-            return;
+        } else if (gnssState === 'REACQUIRING') {
+            mode = 'reacq';
+            titleText = 'Reacquiring GNSS';
+            detailText = 'Validating satellite consistency before lock';
+        } else if (gnssState === 'GNSS_DEGRADED') {
+            mode = 'degraded';
+            titleText = 'Weak GNSS Signal';
+            detailText = 'Blending GPS with inertial prediction';
         }
 
-        if (gnssState === 'REACQUIRING') {
-            banner.classList.remove('hidden');
-            banner.classList.add('reacquiring');
-            title.textContent = 'Reacquiring GNSS';
-            detail.textContent = 'Validating satellite consistency before lock';
+        const key = `${mode}|${titleText}|${detailText}`;
+        if (key !== lastBannerKey) {
+            lastBannerKey = key;
+            const banner = $('status-banner');
+            if (mode === 'hidden') {
+                banner.classList.add('hidden');
+            } else {
+                banner.classList.remove('hidden');
+                banner.classList.toggle('reacquiring', mode === 'reacq');
+                $('status-banner-title').textContent = titleText;
+                $('status-banner-detail').textContent = detailText;
+            }
+        }
+        if (mode !== 'no_imu') {
+            if (gnssState === 'NORMAL' && state.lastBannerState === 'REACQUIRING') {
+                showToast('GNSS signal restored');
+            }
             state.lastBannerState = gnssState;
-            return;
         }
+    }
 
-        if (gnssState === 'GNSS_DEGRADED') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Weak GNSS Signal';
-            detail.textContent = 'Blending GPS with inertial prediction';
-            state.lastBannerState = gnssState;
-            return;
-        }
-
-        banner.classList.add('hidden');
-        if (state.lastBannerState === 'REACQUIRING' && gnssState === 'NORMAL') {
-            showToast('GNSS signal restored');
-        }
-        state.lastBannerState = gnssState;
+    function syncDiagnostics(payload) {
+        if (!payload) return;
+        const gState = payload.gnss_state || 'STANDBY';
+        const navMode = payload.nav_mode || payload.status || 'standby';
+        const aiStr = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
+        const imuStr = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
+        const zuptStr = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const key = `${gState}|${navMode}|${aiStr}|${imuStr}|${zuptStr}`;
+        if (key === lastDiagKey) return;
+        lastDiagKey = key;
+        $('diag-gnss-state').textContent = gState;
+        $('diag-nav-mode').textContent = navMode;
+        $('diag-ai-status').textContent = aiStr;
+        $('diag-imu-status').textContent = imuStr;
+        $('diag-zupt-map').textContent = zuptStr;
     }
 
     let lastAutoThemeCheckAt = 0;
@@ -668,46 +721,50 @@
         }
         const gState = payload.gnss_state || 'STANDBY';
 
-        const pill = $('pill-gnss');
-        const pillText = $('pill-gnss-text');
-        pill.className = 'micro-pill';
+        let pillCls = 'state-standby';
+        let pillLabel = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
         if (gState === 'NORMAL') {
-            pill.classList.add('state-normal');
-            pillText.textContent = 'GPS Lock';
+            pillCls = 'state-normal';
+            pillLabel = 'GPS Lock';
         } else if (gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED') {
-            pill.classList.add('state-dr');
-            pillText.textContent = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
+            pillCls = 'state-dr';
+            pillLabel = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
         } else if (gState === 'REACQUIRING') {
-            pill.classList.add('state-reacq');
-            pillText.textContent = 'Reacquiring';
-        } else {
-            pill.classList.add('state-standby');
-            pillText.textContent = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
+            pillCls = 'state-reacq';
+            pillLabel = 'Reacquiring';
+        }
+        const gnssKey = `${pillCls}|${pillLabel}`;
+        if (gnssKey !== lastGnssPillKey) {
+            lastGnssPillKey = gnssKey;
+            const pill = $('pill-gnss');
+            pill.className = `micro-pill ${pillCls}`;
+            $('pill-gnss-text').textContent = pillLabel;
         }
 
-        const aiPill = $('pill-ai');
-        const aiText = $('pill-ai-text');
+        let aiReady = false;
+        let aiLabel = engine && engine.session ? 'AI Ready' : 'AI Fallback';
         if (payload.ai_active) {
-            aiPill.classList.add('ai-ready');
-            aiText.textContent = 'AI Active';
-        } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING') {
-            aiPill.classList.add('ai-ready');
-            aiText.textContent = payload.ai_status === 'BUFFERING'
+            aiReady = true;
+            aiLabel = 'AI Active';
+        } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING' || payload.ai_status === 'STANDBY_GNSS') {
+            aiReady = true;
+            aiLabel = payload.ai_status === 'BUFFERING'
                 ? `AI ${payload.buffered_samples || 0}/${payload.window_size || 200}`
                 : 'AI Ready';
         } else if (payload.ai_status === 'NO_IMU') {
-            aiPill.classList.remove('ai-ready');
-            aiText.textContent = 'No IMU';
-        } else {
-            aiPill.classList.remove('ai-ready');
-            aiText.textContent = engine && engine.session ? 'AI Ready' : 'AI Fallback';
+            aiLabel = 'No IMU';
+        }
+        const aiKey = `${aiReady ? 1 : 0}|${aiLabel}`;
+        if (aiKey !== lastAiPillKey) {
+            lastAiPillKey = aiKey;
+            $('pill-ai').classList.toggle('ai-ready', aiReady);
+            $('pill-ai-text').textContent = aiLabel;
         }
 
-        $('diag-gnss-state').textContent = gState;
-        $('diag-nav-mode').textContent = payload.nav_mode || payload.status || 'standby';
-        $('diag-ai-status').textContent = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
-        $('diag-imu-status').textContent = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
-        $('diag-zupt-map').textContent = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const settingsEl = $('settings-modal');
+        if (settingsEl && !settingsEl.classList.contains('hidden')) {
+            syncDiagnostics(payload);
+        }
 
         renderStatusBanner(gState, payload);
 
@@ -1527,30 +1584,44 @@
         const steps = route.steps || [];
         const step = steps[stepIdx];
         const nextStep = steps[stepIdx + 1];
-        $('nav-step-distance').textContent = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
-        $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
-        $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
-
-        if (nextStep) {
-            $('nav-next-step-strip').classList.remove('hidden');
-            $('nav-next-step-text').textContent = nextStep.instruction;
-        } else {
-            $('nav-next-step-strip').classList.add('hidden');
+        const stepDistStr = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
+        const stepKey = `${stepIdx}:${step?.instruction || ''}:${nextStep?.instruction || ''}`;
+        if (stepKey !== lastNavStepKey) {
+            lastNavStepKey = stepKey;
+            $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
+            $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
+            if (nextStep) {
+                $('nav-next-step-strip').classList.remove('hidden');
+                $('nav-next-step-text').textContent = nextStep.instruction;
+            } else {
+                $('nav-next-step-strip').classList.add('hidden');
+            }
         }
 
-        $('nav-rem-time').textContent = formatDuration(remDur);
+        const remTimeStr = formatDuration(remDur);
         const etaDate = new Date(Date.now() + Math.max(0, remDur) * 1000);
-        const hh = String(etaDate.getHours()).padStart(2, '0');
-        const mm = String(etaDate.getMinutes()).padStart(2, '0');
-        $('nav-eta-clock').textContent = `ETA ${hh}:${mm}`;
-        $('nav-rem-dist').textContent = `${formatDistance(remDist)} left`;
+        const etaStr = `ETA ${String(etaDate.getHours()).padStart(2, '0')}:${String(etaDate.getMinutes()).padStart(2, '0')}`;
+        const remDistStr = `${formatDistance(remDist)} left`;
         const speedText = state.lastEstimate?.gnss_available && state.lastEstimate?.gnss_accuracy > 35 ? '~' : '';
         const kmh = Math.round((speedMps || 0) * 3.6);
-        $('nav-live-speed').textContent = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
-
+        const liveSpeedStr = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        $('nav-mode-badge').textContent = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
-        $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
+        const modeBadgeStr = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
+        const metricsKey = `${stepDistStr}|${remTimeStr}|${etaStr}|${remDistStr}|${liveSpeedStr}|${modeBadgeStr}`;
+        if (metricsKey !== lastNavMetricsKey) {
+            lastNavMetricsKey = metricsKey;
+            $('nav-step-distance').textContent = stepDistStr;
+            $('nav-rem-time').textContent = remTimeStr;
+            $('nav-eta-clock').textContent = etaStr;
+            $('nav-rem-dist').textContent = remDistStr;
+            $('nav-live-speed').textContent = liveSpeedStr;
+            $('nav-mode-badge').textContent = modeBadgeStr;
+        }
+        const pct = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+        if (pct !== lastNavProgressPct) {
+            lastNavProgressPct = pct;
+            $('nav-progress-fill').style.width = `${pct}%`;
+        }
         updateStopNavUi();
         updateSpeedLimitHud(speedMps, distToManeuver);
     }
@@ -2942,7 +3013,10 @@
             });
         }
 
-        $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
+        $('btn-open-settings').addEventListener('click', () => {
+            syncDiagnostics(state.lastEstimate);
+            $('settings-modal').classList.remove('hidden');
+        });
         $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 
         if ($('pref-fastest')) $('pref-fastest').addEventListener('click', () => updateRoutePrefs({ preference: 'fastest' }));
