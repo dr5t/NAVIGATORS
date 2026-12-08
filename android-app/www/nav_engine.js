@@ -318,9 +318,16 @@ class XMapsNavEngine {
 
         this.modelLoading = true;
         try {
-            const contractResp = await fetch('./model.contract.json');
+            const [contractResp, modelResp] = await Promise.all([
+                fetch('./model.contract.json'),
+                fetch('./model.onnx')
+            ]);
             if (!contractResp.ok) throw new Error('Model contract missing');
-            const contract = await contractResp.json();
+            if (!modelResp.ok) throw new Error('Failed to load model.onnx');
+            const [contract, modelArrayBuf] = await Promise.all([
+                contractResp.json(),
+                modelResp.arrayBuffer()
+            ]);
             if (contract.mean?.length !== 6 || contract.std?.length !== 6 ||
                 !contract.mean.every(Number.isFinite) || !contract.std.every(v => Number.isFinite(v) && v > 0)) {
                 throw new Error('Invalid model normalization contract');
@@ -331,9 +338,7 @@ class XMapsNavEngine {
             this._normInvStd = contract.std.slice(0, 6).map(v => 1.0 / v);
             this._onnxInputBuffer = new Float32Array(this.windowSize * 6);
 
-            const modelResp = await fetch('./model.onnx');
-            if (!modelResp.ok) throw new Error('Failed to load model.onnx');
-            const modelBytes = new Uint8Array(await modelResp.arrayBuffer());
+            const modelBytes = new Uint8Array(modelArrayBuf);
 
             let external = null;
             if (contract.external_data) {

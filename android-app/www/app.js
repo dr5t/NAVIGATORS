@@ -3139,16 +3139,21 @@
             plugin.addListener('networkChange', (ev) => updateNetworkBadge(ev.online));
         }
 
-        await checkPermissionsAndCapabilities();
-        await engine.initModel();
-        if (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled) await selectVoice();
+        const voiceTask = (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled)
+            ? selectVoice()
+            : Promise.resolve();
+        const [, , , regions, previous] = await Promise.all([
+            checkPermissionsAndCapabilities(),
+            engine.initModel(),
+            voiceTask,
+            mapStore.listRegions({ validOnly: true }),
+            mapStore.getNavigation('last_navigation')
+        ]);
 
-        const regions = await mapStore.listRegions({ validOnly: true });
         if (regions.length && regions[0].data) {
             activateLocalRegion(regions[0], false);
         }
 
-        const previous = await mapStore.getNavigation('last_navigation');
         const restored = await restoreNavigation(previous);
         if (!restored) {
             await releaseNavigation(previous);
