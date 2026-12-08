@@ -1125,3 +1125,45 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     assert.equal(getEl('dest-title').textContent, 'New Villa');
     assert.equal(getEl('btn-dest-home').textContent, 'Home ✓');
 });
+
+test('favourites and recent destinations toggle, deduplicate, bound growth, delete, and clear cleanly', () => {
+    const rt = loadAppRuntime();
+    const store = new rt.ctx.window.XMapsMapStore(100);
+
+    const cafe = { name: 'Corner Cafe', address: 'Church St', lat: 12.9742, lon: 77.6012 };
+    assert.equal(store.toggleFavouritePlace(cafe), true);
+    assert.equal(store.isPlaceFavourite(cafe.lat, cafe.lon), true);
+    assert.equal(store.getFavouritePlaces().length, 1);
+
+    const home = store.setHome({ name: 'My Home', lat: 12.9716, lon: 77.5946 });
+    assert.equal(store.toggleFavouritePlace(home), true);
+    assert.equal(store.getHome().isFavourite, true);
+    assert.equal(store.getHome().category, 'home');
+    assert.equal(store.toggleFavouritePlace(home), false);
+    assert.equal(store.getHome().category, 'home');
+    assert.equal(store.getFavouritePlaces().length, 1);
+
+    for (let i = 0; i < 25; i++) {
+        store.recordRecentDestination({ name: `Stop ${i}`, lat: 12.9 + i * 0.001, lon: 77.5 + i * 0.001 });
+    }
+    assert.equal(store.getRecentDestinations().length, 20);
+    assert.equal(store.getRecentDestinations()[0].name, 'Stop 24');
+
+    store.recordRecentDestination({ name: 'Stop 20 Updated', lat: 12.92, lon: 77.52 });
+    const recents = store.getRecentDestinations();
+    assert.equal(recents.length, 20);
+    assert.equal(recents[0].name, 'Stop 20 Updated');
+
+    assert.equal(store.deleteRecentDestination(recents[0].key), true);
+    assert.equal(store.getRecentDestinations().length, 19);
+    store.clearRecentDestinations();
+    assert.equal(store.getRecentDestinations().length, 0);
+
+    store.addRecentSearch({ name: 'Park', lat: 12.975, lon: 77.595 });
+    assert.equal(store.deleteRecentSearch('12.97500,77.59500'), true);
+    store.addRecentSearch({ name: 'Mall', lat: 12.976, lon: 77.596 });
+    store.addRecentSearch({ name: 'Mall', lat: 13.976, lon: 78.596 });
+    assert.equal(store.getRecentSearches().length, 2);
+    store.clearRecentSearches();
+    assert.equal(store.getRecentSearches().length, 0);
+});

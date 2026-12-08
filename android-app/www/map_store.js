@@ -598,22 +598,137 @@ class XMapsMapStore {
 
     getRecentSearches() {
         try {
-            return JSON.parse(localStorage.getItem('xmaps_recent_searches') || '[]');
+            if (typeof localStorage === 'undefined') return [];
+            const raw = JSON.parse(localStorage.getItem('xmaps_recent_searches') || '[]');
+            if (!Array.isArray(raw)) return [];
+            const seen = new Set();
+            const clean = [];
+            for (const entry of raw) {
+                const item = this._normalizePlace(entry);
+                if (!item || seen.has(item.key)) continue;
+                seen.add(item.key);
+                clean.push({
+                    ...item,
+                    timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : item.updatedAt
+                });
+                if (clean.length >= 15) break;
+            }
+            return clean;
         } catch {
             return [];
         }
     }
 
     addRecentSearch(item) {
-        const list = this.getRecentSearches().filter(r => r.name !== item.name);
-        list.unshift({
-            name: item.name,
-            address: item.address || '',
-            lat: item.lat,
-            lon: item.lon,
+        const normalized = this._normalizePlace(item);
+        if (!normalized || typeof localStorage === 'undefined') return null;
+        const entry = {
+            ...normalized,
             timestamp: Date.now()
-        });
+        };
+        const list = this.getRecentSearches().filter(r => r.key !== entry.key);
+        list.unshift(entry);
         localStorage.setItem('xmaps_recent_searches', JSON.stringify(list.slice(0, 15)));
+        return entry;
+    }
+
+    deleteRecentSearch(idOrKey) {
+        if (typeof localStorage === 'undefined') return false;
+        const needle = typeof idOrKey === 'string' ? idOrKey.trim() : '';
+        const list = this.getRecentSearches();
+        const next = list.filter(r => r.id !== needle && r.key !== needle && r.name !== needle);
+        if (next.length === list.length) return false;
+        localStorage.setItem('xmaps_recent_searches', JSON.stringify(next));
+        return true;
+    }
+
+    clearRecentSearches() {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.removeItem('xmaps_recent_searches');
+    }
+
+    getFavouritePlaces() {
+        return this.getSavedPlaces().filter(p => p.isFavourite || p.category === 'favourite');
+    }
+
+    isPlaceFavourite(latOrId, lon) {
+        const found = this.findSavedPlace(latOrId, lon);
+        return Boolean(found && (found.isFavourite || found.category === 'favourite'));
+    }
+
+    toggleFavouritePlace(place) {
+        const normalized = this._normalizePlace(place);
+        if (!normalized) return false;
+        const list = this.getSavedPlaces();
+        const idx = list.findIndex(p => p.key === normalized.key || p.id === normalized.id);
+        if (idx < 0) {
+            this.savePlace(normalized, { category: 'favourite', isFavourite: true });
+            return true;
+        }
+        const existing = list[idx];
+        const nextFav = !(existing.isFavourite || existing.category === 'favourite');
+        const anchorRole = existing.id === 'home' || existing.id === 'work' ? existing.id : null;
+        const nextCategory = anchorRole || (nextFav ? 'favourite' : 'saved');
+        list[idx] = {
+            ...existing,
+            category: nextCategory,
+            isFavourite: nextFav,
+            updatedAt: Date.now()
+        };
+        this._writeSavedPlaces(list);
+        if (anchorRole) this._writeAnchorRaw(anchorRole, list[idx]);
+        return nextFav;
+    }
+
+    getRecentDestinations() {
+        try {
+            if (typeof localStorage === 'undefined') return [];
+            const raw = JSON.parse(localStorage.getItem('xmaps_recent_destinations') || '[]');
+            if (!Array.isArray(raw)) return [];
+            const seen = new Set();
+            const clean = [];
+            for (const entry of raw) {
+                const item = this._normalizePlace(entry);
+                if (!item || seen.has(item.key)) continue;
+                seen.add(item.key);
+                clean.push({
+                    ...item,
+                    timestamp: Number.isFinite(entry.timestamp) ? entry.timestamp : item.updatedAt
+                });
+                if (clean.length >= 20) break;
+            }
+            return clean;
+        } catch {
+            return [];
+        }
+    }
+
+    recordRecentDestination(place) {
+        const normalized = this._normalizePlace(place);
+        if (!normalized || typeof localStorage === 'undefined') return null;
+        const entry = {
+            ...normalized,
+            timestamp: Date.now()
+        };
+        const list = this.getRecentDestinations().filter(r => r.key !== entry.key);
+        list.unshift(entry);
+        localStorage.setItem('xmaps_recent_destinations', JSON.stringify(list.slice(0, 20)));
+        return entry;
+    }
+
+    deleteRecentDestination(idOrKey) {
+        if (typeof localStorage === 'undefined') return false;
+        const needle = typeof idOrKey === 'string' ? idOrKey.trim() : '';
+        const list = this.getRecentDestinations();
+        const next = list.filter(r => r.id !== needle && r.key !== needle);
+        if (next.length === list.length) return false;
+        localStorage.setItem('xmaps_recent_destinations', JSON.stringify(next));
+        return true;
+    }
+
+    clearRecentDestinations() {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.removeItem('xmaps_recent_destinations');
     }
 }
 
