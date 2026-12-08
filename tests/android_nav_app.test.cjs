@@ -1204,6 +1204,9 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
 
     const ttsCalls = [];
     const mapHandlers = {};
+    const listeners = {};
+    const intervalFns = [];
+    let nowMs = 10000;
     let currentLocation = null;
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
@@ -1232,10 +1235,19 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         indexedDB: sharedIdb,
         Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
         fetch: fetchImpl || (async () => { throw new Error('offline'); }),
-        performance: { now: () => 2000 },
-        setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+        performance: { now: () => nowMs },
+        setTimeout, clearTimeout, setInterval: (fn) => { intervalFns.push(fn); return intervalFns.length; }, clearInterval: () => {},
         Capacitor: {
             Plugins: {
+                XMapsNative: {
+                    async checkLocationPermission() { return { status: 'precise', fineGranted: true, coarseGranted: true }; },
+                    async requestLocationPermission() { return this.checkLocationPermission(); },
+                    async getCapabilities() { return { hasAccelerometer: true, hasGyroscope: true, hasRotationVector: true, online, permission: { status: 'precise' }, storage: { freeBytes: 1e9 } }; },
+                    async getStorageStats() { return { freeBytes: 1e9 }; },
+                    async startSensors() { return { started: true }; },
+                    async stopSensors() { return { started: false }; },
+                    addListener(name, cb) { listeners[name] = cb; return { remove: () => {} }; }
+                },
                 XMapsTts: { async speak({ text }) { ttsCalls.push(text); }, async stop() {}, async getVoices() { return { voices: [] }; }, async setVoice() {} }
             }
         },
@@ -1261,7 +1273,22 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
     }
-    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, sharedStorage, sharedIdb };
+    async function pushStep(lat, lon, speed = 10, acc = 5, dtMs = 200) {
+        nowMs += dtMs;
+        if (listeners.imuSample) {
+            listeners.imuSample({
+                ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02,
+                hasAccel: true, hasGyro: true, headingRad: 0, timestamp: nowMs
+            });
+        }
+        if (listeners.gnssFix && acc !== null) {
+            listeners.gnssFix({
+                lat, lon, accuracy: acc, speed, speedKnown: true, bearing: 0, bearingKnown: true, timestamp: nowMs
+            });
+        }
+        for (const fn of [...intervalFns]) await fn();
+    }
+    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep, sharedStorage, sharedIdb };
 }
 
 test('saved places UI supports filtering, inline favourite/rename/delete, anchor removal, and clearing history', async () => {
@@ -1530,4 +1557,67 @@ test('multi-stop routing calculates per-leg segments, combined totals, offline A
     assert.equal(offRes.source, 'offline_astar');
     assert.equal(offRes.legs.length, 3);
     assert.ok(offRes.distance_m > 2000);
+});
+
+test('multi-stop navigation prevents false stop arrival on unreliable positioning, auto-advances on GPS lock, and skips stop offline', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const ui = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    const { ctx, getEl, ttsCalls, pushStep } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const stop1 = { name: 'Bakery', lat: 12.9740, lon: 77.5946 };
+    const stop2 = { name: 'Library', lat: 12.9770, lon: 77.5946 };
+    const finalDest = { name: 'Station', lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_multi',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.96, 77.58, 13.0, 77.61],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 3,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.96, 77.58, 13.0, 77.61],
+            roads: [
+                { id: 'r1', name: 'First Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stop1.lat, stop1.lon)] },
+                { id: 'r2', name: 'Second Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(stop2.lat, stop2.lon)] },
+                { id: 'r3', name: 'Third Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop2.lat, stop2.lon), toLocal(finalDest.lat, finalDest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await pushStep(origin.lat, origin.lon, 5, 5, 200);
+    ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    ctx.window.xmapsStops.add(stop1);
+    ctx.window.xmapsStops.add(stop2);
+    await getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.equal(getEl('btn-nav-skip-stop').classList.contains('hidden'), false);
+    assert.match(getEl('nav-stop-chip').textContent, /Stop 1\/2: Bakery/);
+
+    await pushStep(stop1.lat, stop1.lon, 5, 95, 500);
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'pending');
+
+    await pushStep(stop1.lat, stop1.lon, 5, 5, 500);
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'completed');
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().activeStopIdx, 1);
+    assert.ok(ttsCalls.some(t => t.includes('Arrived at Bakery') && t.includes('Library')));
+    assert.match(getEl('nav-stop-chip').textContent, /Stop 2\/2: Library/);
+
+    await getEl('btn-nav-skip-stop')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[1].status, 'skipped');
+    assert.equal(getEl('btn-nav-skip-stop').classList.contains('hidden'), true);
+    assert.ok(ttsCalls.some(t => t.includes('Skipped Library') && t.includes('Station')));
 });

@@ -959,16 +959,87 @@
         state.activeRoute = null;
         state.nav = null;
         state.navFollowCamera = true;
+        if (!options.keepStops) {
+            state.stops = [];
+            state.activeStopIdx = 0;
+            mapStore.clearStopsDraft();
+        }
         setRerouting(false);
         if (!options.preserveSpeech) silenceSpeech();
         await mapStore.releaseCorridors();
         await mapStore.clearNavigation('last_navigation');
         await mapStore.clearActiveRoute();
+        clearRouteLines();
+        updateStopNavUi();
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
             await engine.start('vehicle', state.stepLength);
         }
     }
+
+    function updateStopNavUi() {
+        const pending = getRemainingStops();
+        const skipBtn = $('btn-nav-skip-stop');
+        if (skipBtn) skipBtn.classList.toggle('hidden', pending.length === 0 || state.uiMode !== 'nav');
+        const chip = $('nav-stop-chip');
+        if (chip) {
+            if (pending.length > 0 && state.uiMode === 'nav') {
+                const doneCount = state.stops.length - pending.length;
+                chip.textContent = ` · Stop ${doneCount + 1}/${state.stops.length}: ${pending[0].name}`;
+                chip.classList.remove('hidden');
+            } else {
+                chip.textContent = '';
+                chip.classList.add('hidden');
+            }
+        }
+    }
+
+    function currentPendingStop() {
+        while (state.activeStopIdx < state.stops.length && state.stops[state.activeStopIdx]?.status !== 'pending') {
+            state.activeStopIdx += 1;
+        }
+        return state.activeStopIdx < state.stops.length ? state.stops[state.activeStopIdx] : null;
+    }
+
+    function stopArrivalEligible(sample, stop) {
+        if (!sample || !sample.gnssTrusted || !stop) return false;
+        return haversineMeters(sample.lat, sample.lon, stop.lat, stop.lon) <= 35;
+    }
+
+    function advancePastCurrentStop(modeLabel = 'completed') {
+        const current = currentPendingStop();
+        if (!current) return null;
+        current.status = modeLabel;
+        state.activeStopIdx += 1;
+        currentPendingStop();
+        persistStopsDraftState();
+        updateStopNavUi();
+        return current;
+    }
+
+    async function skipCurrentStop() {
+        const nav = state.nav;
+        if (!nav || nav.arrived || state.uiMode !== 'nav') return false;
+        const skipped = advancePastCurrentStop('skipped');
+        if (!skipped) return false;
+        const nextTarget = currentPendingStop() || state.selectedDest;
+        const origin = state.lastFix
+            ? { lat: state.lastFix.lat, lon: state.lastFix.lon, name: 'Current location' }
+            : getCurrentOrigin();
+        showToast(`Skipped ${skipped.name}`);
+        if (nextTarget) speakText(`Skipped ${skipped.name}. Heading to ${nextTarget.name}`);
+        if (origin && state.selectedDest) {
+            await requestReroute(origin, { reason: 'skip_stop', silent: true });
+        } else {
+            await persistNavigation();
+        }
+        return true;
+    }
+
+    window.xmapsNavControls = {
+        skipCurrentStop,
+        getStopsState: () => ({ stops: [...state.stops], activeStopIdx: state.activeStopIdx })
+    };
 
     async function releaseNavigation(saved) {
         if (saved) {
@@ -1035,6 +1106,7 @@
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
         $('nav-mode-badge').textContent = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
         $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
+        updateStopNavUi();
     }
 
     function maneuverIcon(step) {
@@ -1089,6 +1161,7 @@
 
     function arrivalEligible(sample, summary, index, along) {
         if (!sample || !sample.gnssTrusted || !index || !summary) return false;
+        if (getRemainingStops().length > 0) return false;
         const dest = state.selectedDest;
         if (!dest) return false;
         const total = index.total || 0;
@@ -1111,6 +1184,18 @@
         if (sample.canAdvance || !nav.appearance) {
             nav.appearance = advanced.appearance;
             if (sample.gnssTrusted) nav.needsResync = false;
+        }
+
+        const activeStop = currentPendingStop();
+        if (activeStop && stopArrivalEligible(sample, activeStop)) {
+            const reached = advancePastCurrentStop('completed');
+            const nextTarget = currentPendingStop() || state.selectedDest;
+            drawRoutePolylines();
+            if (nextTarget) {
+                speakText(`Arrived at ${reached.name}. Continuing to ${nextTarget.name}`);
+                showToast(`Reached ${reached.name} · Next: ${nextTarget.name}`);
+            }
+            persistNavigation();
         }
 
         const summary = RouteProgress.summary(nav.index, nav.appearance, state.navMode);
@@ -1214,7 +1299,7 @@
         return Boolean(a && b && Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6);
     }
 
-    async function requestReroute(origin) {
+    async function requestReroute(origin, options = {}) {
         const nav = state.nav;
         const dest = state.selectedDest;
         if (!nav || !dest || nav.arrived || state.uiMode !== 'nav') return;
@@ -1222,16 +1307,21 @@
         const version = nav.routeVersion;
         const reqId = (nav.rerouteSeq = (nav.rerouteSeq || 0) + 1);
         const mode = state.navMode === 'walking' ? 'walking' : 'driving';
+        const remainingStops = getRemainingStops();
+        const waypoints = [origin, ...remainingStops, dest];
         nav.rerouting = true;
         nav.rerouteTried = true;
         setRerouting(true);
         let result = null;
         try {
-            result = await router.route(
-                origin.lat, origin.lon, dest.lat, dest.lon,
-                state.activeLocalMap,
-                { mode, isOnline: state.online, forceOffline: false }
-            );
+            const localMap = await ensureLocalMapForPoints(waypoints);
+            result = waypoints.length > 2
+                ? await router.routeMultiStop(waypoints, localMap, { mode, isOnline: state.online, forceOffline: false })
+                : await router.route(
+                    origin.lat, origin.lon, dest.lat, dest.lon,
+                    localMap,
+                    { mode, isOnline: state.online, forceOffline: false }
+                );
         } catch (e) {
             result = null;
         }
@@ -1257,7 +1347,8 @@
         session.offCount = 0;
         session.routeVersion = version + 1;
         drawRoutePolylines();
-        speakText('Rerouting complete. Continue on the new route');
+        updateStopNavUi();
+        if (!options.silent) speakText('Rerouting complete. Continue on the new route');
         persistNavigation();
         prepareRouteCorridor();
     }
@@ -2084,6 +2175,7 @@
 
         $('btn-start-navigation').addEventListener('click', startTurnByTurnNavigation);
         $('btn-exit-navigation').addEventListener('click', exitTurnByTurnNavigation);
+        $('btn-nav-skip-stop').addEventListener('click', () => skipCurrentStop());
         $('btn-nav-recenter').addEventListener('click', () => {
             state.navFollowCamera = true;
             $('btn-nav-recenter').classList.add('hidden');
