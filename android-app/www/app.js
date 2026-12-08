@@ -417,9 +417,31 @@
             if (engine) engine.setLocalMap(lm);
             drawOfflineVectorOverlay();
             if (centerMap && map) lm.centerView(map);
+            return lm;
         } catch (e) {
             showToast('Failed to load offline region');
+            return null;
         }
+    }
+
+    async function ensureLocalMapForPoints(points) {
+        const pts = (points || []).filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon));
+        if (!pts.length) return state.activeLocalMap;
+        if (state.activeLocalMap && pts.every(p => state.activeLocalMap.contains(p.lat, p.lon))) {
+            return state.activeLocalMap;
+        }
+        const regions = await mapStore.listRegions();
+        for (const reg of regions) {
+            if (!reg?.data?.roads?.length) continue;
+            try {
+                const lm = new LocalMap(reg.data);
+                if (pts.every(p => lm.contains(p.lat, p.lon))) {
+                    return activateLocalRegion(reg, false);
+                }
+            } catch {
+            }
+        }
+        return state.activeLocalMap;
     }
 
     async function checkPermissionsAndCapabilities() {
@@ -479,8 +501,15 @@
         $('dest-coords').textContent = coordStr;
         $('dest-expanded-coords').textContent = coordStr;
 
-        const covered = state.activeLocalMap && state.activeLocalMap.contains(lat, lon);
-        $('dest-offline-coverage').textContent = covered ? 'Covered by offline map' : 'Not downloaded';
+        const coveredNow = Boolean(state.activeLocalMap && state.activeLocalMap.contains(lat, lon));
+        $('dest-offline-coverage').textContent = coveredNow ? 'Covered by offline map' : 'Not downloaded';
+        if (!coveredNow) {
+            ensureLocalMapForPoints([{ lat, lon }]).then(lm => {
+                if (state.selectedDest && state.selectedDest.lat === lat && state.selectedDest.lon === lon && lm && lm.contains(lat, lon)) {
+                    $('dest-offline-coverage').textContent = 'Covered by offline map';
+                }
+            }).catch(() => {});
+        }
 
         updateSavedPlaceButton();
         if (state.assignAnchorRole === 'home' || state.assignAnchorRole === 'work') {
@@ -690,13 +719,16 @@
         clearRouteLines();
 
         try {
+            const localMap = await ensureLocalMapForPoints([origin, dest]);
             const result = await router.route(
                 origin.lat, origin.lon, dest.lat, dest.lon,
-                state.activeLocalMap,
+                localMap,
                 { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
             );
             if (!result || !result.success) {
-                throw new Error(result?.error || 'No route found for current coverage');
+                throw new Error(!state.online
+                    ? 'Offline: download a map region covering this origin and destination to route offline.'
+                    : (result?.error || 'No route found for current coverage'));
             }
             state.routes = Array.isArray(result.routes) && result.routes.length ? result.routes : [result];
             state.selectedRouteIdx = 0;

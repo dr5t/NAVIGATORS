@@ -1310,3 +1310,65 @@ test('saved places UI supports filtering, inline favourite/rename/delete, anchor
     await getEl('btn-clear-recent')._trigger('click');
     assert.equal(savedStore.getRecentDestinations().length, 0);
 });
+
+test('saved places stay local without network and auto-load covering offline regions for routing', async () => {
+    const externalUrls = [];
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+
+    const ui = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: false,
+        fetchImpl: async (url) => {
+            if (!String(url).startsWith('./')) externalUrls.push(String(url));
+            throw new Error('Network disabled');
+        }
+    });
+    const { ctx, getEl } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    const scale = 6371000 * Math.PI / 180;
+    const originLat = 12.9716;
+    const originLon = 77.5946;
+    const midLat = 12.9736;
+    const destLat = 12.9756;
+    const destLon = 77.5946;
+    const toLocal = (la, lo) => [(lo - originLon) * scale * Math.cos(originLat * Math.PI / 180), (la - originLat) * scale];
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_cov',
+        name: 'Bengaluru Core',
+        origin: { lat: originLat, lon: originLon },
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.62],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 1024,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin: { lat: originLat, lon: originLon },
+            bounds: [12.95, 77.57, 13.0, 77.62],
+            roads: [
+                { id: 'r1', name: 'MG Road South', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(originLat, originLon), toLocal(midLat, destLon)] },
+                { id: 'r2', name: 'MG Road North', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(midLat, destLon), toLocal(destLat, destLon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    store.setHome({ name: 'Home Base', address: 'MG Road', lat: destLat, lon: destLon });
+    assert.deepEqual(externalUrls, []);
+
+    await getEl('btn-shortcut-home')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.deepEqual(externalUrls, []);
+    assert.equal(getEl('dest-offline-coverage').textContent, 'Covered by offline map');
+    assert.match(getEl('route-status-text').textContent, /Offline A\* road route ready/i);
+    assert.equal(getEl('btn-start-navigation').disabled, false);
+
+    ctx.window.setDestination(13.5, 78.5, 'Far Uncovered', 'Outside region');
+    await getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.match(getEl('route-status-text').textContent, /download a map region/i);
+    assert.equal(getEl('btn-start-navigation').disabled, true);
+    assert.deepEqual(externalUrls, []);
+});
