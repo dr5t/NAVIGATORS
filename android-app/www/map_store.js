@@ -381,7 +381,9 @@ class XMapsMapStore {
 
     _writeSavedPlaces(list) {
         if (typeof localStorage === 'undefined') return;
-        localStorage.setItem('xmaps_saved_places', JSON.stringify(list.slice(0, 50)));
+        const anchors = list.filter(p => p.id === 'home' || p.id === 'work');
+        const others = list.filter(p => p.id !== 'home' && p.id !== 'work');
+        localStorage.setItem('xmaps_saved_places', JSON.stringify([...anchors, ...others.slice(0, Math.max(0, 50 - anchors.length))]));
     }
 
     getSavedPlaces() {
@@ -394,7 +396,9 @@ class XMapsMapStore {
             const clean = [];
             for (const entry of raw) {
                 const item = this._normalizePlace(entry);
-                if (!item || seen.has(item.key) || seenIds.has(item.id)) continue;
+                if (!item || seenIds.has(item.id)) continue;
+                const anchor = item.id === 'home' || item.id === 'work';
+                if (!anchor && seen.has(item.key)) continue;
                 seen.add(item.key);
                 seenIds.add(item.id);
                 clean.push(item);
@@ -429,7 +433,8 @@ class XMapsMapStore {
         const now = Date.now();
         if (idx >= 0) {
             const existing = list[idx];
-            const preservedCategory = category || (existing.category === 'home' || existing.category === 'work' ? existing.category : normalized.category);
+            const anchorRole = existing.id === 'home' || existing.id === 'work' ? existing.id : null;
+            const preservedCategory = anchorRole || category || normalized.category;
             const updated = {
                 ...existing,
                 ...normalized,
@@ -442,6 +447,7 @@ class XMapsMapStore {
             list.splice(idx, 1);
             list.unshift(updated);
             this._writeSavedPlaces(list);
+            if (anchorRole) this._writeAnchorRaw(anchorRole, updated);
             return { place: updated, created: false };
         }
         normalized.savedAt = now;
@@ -461,12 +467,13 @@ class XMapsMapStore {
         const nextName = trimmed;
         const allowed = new Set(['home', 'work', 'favourite', 'saved']);
         const prev = list[idx];
-        const nextCategory = typeof category === 'string' && allowed.has(category) ? category : prev.category;
+        const anchorRole = prev.id === 'home' || prev.id === 'work' ? prev.id : null;
+        const nextCategory = anchorRole || (typeof category === 'string' && allowed.has(category) ? category : prev.category);
         list[idx] = {
             ...prev,
             name: nextName,
             category: nextCategory,
-            isFavourite: nextCategory === 'favourite' ? true : prev.isFavourite,
+            isFavourite: category === 'favourite' || nextCategory === 'favourite' ? true : prev.isFavourite,
             updatedAt: Date.now()
         };
         this._writeSavedPlaces(list);
@@ -497,8 +504,7 @@ class XMapsMapStore {
         const list = this.getSavedPlaces();
         const idx = list.findIndex(p => p.key === normalized.key || p.id === normalized.id);
         if (idx >= 0) {
-            list.splice(idx, 1);
-            this._writeSavedPlaces(list);
+            this.deleteSavedPlace(normalized.key);
             return false;
         }
         this.savePlace(normalized);
@@ -563,7 +569,8 @@ class XMapsMapStore {
         if (typeof localStorage !== 'undefined') {
             localStorage.setItem(keyName, JSON.stringify(anchor));
         }
-        const existingList = this.getSavedPlaces().filter(p => p.id !== role && p.category !== role && p.key !== anchor.key);
+        const otherRole = role === 'home' ? 'work' : 'home';
+        const existingList = this.getSavedPlaces().filter(p => p.id !== role && p.category !== role && (p.key !== anchor.key || p.id === otherRole));
         existingList.unshift(anchor);
         this._writeSavedPlaces(existingList);
         return anchor;

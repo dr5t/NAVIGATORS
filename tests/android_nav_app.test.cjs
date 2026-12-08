@@ -1044,6 +1044,14 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     assert.equal(store.getWork(), null);
     assert.equal(store.getSavedPlaces().some(p => p.category === 'work'), false);
 
+    store.setWork({ name: 'Same Address', lat: home2.lat, lon: home2.lon });
+    assert.equal(store.getSavedPlaces().filter(p => p.key === home2.key).length, 2);
+    assert.equal(store.removeWork(), true);
+    assert.equal(store.getHome().name, 'New Villa');
+    store.setWork({ name: 'Other Address', lat: 13, lon: 77 });
+    assert.equal(store.toggleSavedPlace({ lat: 13, lon: 77 }), false);
+    assert.equal(store.getWork(), null);
+
     const mapEls = new Map();
     const mk = id => {
         const el = {

@@ -526,7 +526,9 @@
 
     function assignCurrentDestinationAs(role) {
         if (!state.selectedDest) return null;
-        const saved = mapStore.setAnchorPlace(role, state.selectedDest);
+        let saved;
+        try { saved = mapStore.setAnchorPlace(role, state.selectedDest); }
+        catch (error) { showToast(error.message || 'Could not save location'); return null; }
         updateSavedPlaceButton();
         updateAnchorShortcuts();
         showToast(`${role === 'home' ? 'Home' : 'Work'} saved`);
@@ -1531,6 +1533,7 @@
 
     function bindEvents() {
         $('btn-open-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
             state.pickTarget = 'destination';
             $('btn-use-my-location').classList.add('hidden');
             updateAnchorShortcuts();
@@ -1542,7 +1545,10 @@
         $('btn-shortcut-home').addEventListener('click', () => navigateToAnchor('home'));
         $('btn-shortcut-work').addEventListener('click', () => navigateToAnchor('work'));
 
-        $('btn-close-search').addEventListener('click', () => $('search-modal').classList.add('hidden'));
+        $('btn-close-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
+            $('search-modal').classList.add('hidden');
+        });
         $('btn-clear-search').addEventListener('click', () => {
             $('search-input').value = '';
             $('btn-clear-search').classList.add('hidden');
@@ -1608,6 +1614,7 @@
             if (!state.selectedDest) return;
             const saved = mapStore.toggleSavedPlace(state.selectedDest);
             updateSavedPlaceButton();
+            updateAnchorShortcuts();
             showToast(saved ? 'Saved to places' : 'Removed from saved places');
         });
         $('btn-dest-home').addEventListener('click', () => assignCurrentDestinationAs('home'));
