@@ -30,21 +30,38 @@
   <link rel="preload" as="image" href="./assets/photos/mountain-road.webp">
   <link rel="stylesheet" href="./styles.css">
 </head>
-<body>
+<body class="has-preloader is-locked">
+  <div id="preloader" class="preloader" aria-hidden="true">
+    <div class="preloader-stairs">
+      <div class="preloader-stair"></div>
+      <div class="preloader-stair"></div>
+      <div class="preloader-stair"></div>
+      <div class="preloader-stair"></div>
+      <div class="preloader-stair"></div>
+    </div>
+    <div class="preloader-brand">
+      <img src="./assets/logo.webp" alt="" width="56" height="56">
+      <div class="preloader-title">X MAPS</div>
+      <div class="preloader-sub">Go anywhere. Anytime.</div>
+    </div>
+  </div>
+
+  <div id="cursorTrailLayer" class="cursor-trail-layer" aria-hidden="true"></div>
+
   <header class="site-nav-bar">
     <div class="site-nav-inner">
       <a href="#top" class="brand-link" aria-label="X MAPS Home">
         <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-icon" width="34" height="34">
         <span class="brand-name">X MAPS</span>
       </a>
-      <a href="#download" class="nav-cta-btn">
+      <button type="button" id="navDownloadBtn" class="nav-cta-btn" data-open-prereg data-platform="both">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 4v12"/>
           <path d="m7 11 5 5 5-5"/>
           <path d="M5 20h14"/>
         </svg>
         <span>Download App</span>
-      </a>
+      </button>
     </div>
   </header>
 
@@ -52,12 +69,16 @@
     <section class="hero">
       <div class="hero-copy-box">
         <h1 class="hero-heading">
-          Go anywhere.<br>
-          <span class="circled-word">
-            Anytime.
-            <svg class="circled-svg" viewBox="0 0 290 96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-              <path d="M26 52 C14 26, 74 8, 152 10 C236 12, 282 28, 276 52 C270 76, 206 86, 134 84 C54 82, 10 66, 18 42 C24 22, 92 14, 174 16 C234 18, 266 28, 272 44" stroke="#4242F5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+          <span class="hero-line-mask"><span class="hero-line-inner hero-line-inner--1">Go anywhere.</span></span>
+          <span class="hero-line-mask hero-line-mask--circle">
+            <span class="hero-line-inner hero-line-inner--2">
+              <span class="circled-word">
+                Anytime.
+                <svg class="circled-svg" viewBox="0 0 290 96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                  <path class="circled-path" d="M22 52 C10 26, 72 8, 152 10 C238 12, 282 28, 276 52 C270 76, 204 86, 132 84 C50 82, 8 66, 16 42 C24 22, 92 14, 174 16 C236 18, 268 28, 274 44" stroke="#4242F5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </span>
           </span>
         </h1>
         <p class="hero-tagline">You choose the destination. We'll take care of the rest.</p>
@@ -70,7 +91,7 @@
               <path d="M68 10 H492 C522 10, 534 34, 516 58 L392 222 H494 C526 222, 538 248, 518 274 L318 486 C298 508, 262 508, 242 486 L42 274 C22 248, 34 222, 66 222 H168 L44 58 C26 34, 38 10, 68 10 Z"/>
             </clipPath>
           </defs>
-          <image href="./assets/photos/mountain-road.webp" x="0" y="0" width="560" height="510" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroChevronMask)"/>
+          <image class="mask-photo-el" href="./assets/photos/mountain-road.webp" x="0" y="0" width="560" height="510" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroChevronMask)"/>
         </svg>
       </div>
     </section>
@@ -78,7 +99,7 @@
     <section id="features" class="section-gap" data-fade>
       <div class="container">
         <div class="centered-head">
-          <h2 class="display-h2">Every journey deserves a better map.</h2>
+          <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Every journey deserves a better map.</span></span></h2>
           <p class="sub-copy">Explore further, navigate confidently and stay connected to your journey.</p>
         </div>
 
@@ -152,7 +173,7 @@
           </g>
         </svg>
         <div class="transition-copy">
-          <h2 class="display-h2">Don't let a lost signal end your journey.</h2>
+          <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Don't let a lost signal end your journey.</span></span></h2>
           <p class="sub-copy">Beyond the signal — X MAPS helps you stay on your journey when satellite positioning becomes unreliable.</p>
         </div>
       </div>
@@ -168,24 +189,24 @@
                   <path d="M206 24 C218 4, 242 4, 254 24 L446 346 C458 366, 444 390, 420 390 H40 C16 390, 2 366, 14 346 Z"/>
                 </clipPath>
               </defs>
-              <image href="./assets/photos/tunnel-road.webp" x="0" y="0" width="460" height="390" preserveAspectRatio="xMidYMid slice" clip-path="url(#triangleUpMask)"/>
+              <image class="mask-photo-el" href="./assets/photos/tunnel-road.webp" x="0" y="0" width="460" height="390" preserveAspectRatio="xMidYMid slice" clip-path="url(#triangleUpMask)"/>
             </svg>
             <div class="triangle-badge">Smartphone sensors keep tracking motion inside tunnels</div>
           </div>
           <div class="cream-copy-wrap">
-            <h2 class="display-h2">Keep moving when GPS disappears.</h2>
+            <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Keep moving when GPS disappears.</span></span></h2>
             <p class="sub-copy">X MAPS is designed to estimate your movement using smartphone sensors when satellite positioning becomes unreliable.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section-gap" data-fade>
+    <section class="section-gap">
       <div class="container">
         <div class="mint-story-box">
-          <div class="mint-feature-row">
+          <div class="mint-feature-row" data-fade>
             <div class="mint-copy-col">
-              <h2 class="display-h2">Everything you need for the road ahead.</h2>
+              <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Everything you need for the road ahead.</span></span></h2>
               <p class="sub-copy">From sudden tunnels to dense downtown streets, X MAPS pairs motion intelligence with real map geometry so your route stays clear.</p>
             </div>
             <div class="mint-media-col">
@@ -198,14 +219,14 @@
                 <g opacity="0.22" transform="translate(18, 12)">
                   <path d="M40 24 H132 C142 24, 150 30, 154 40 L204 176 L204 42 C204 30, 214 24, 226 24 H304 C314 24, 322 30, 326 40 L376 176 L376 42 C376 30, 386 24, 398 24 H426 C440 24, 450 38, 444 52 L352 316 C346 330, 336 336, 322 336 H292 C280 336, 272 330, 268 320 L220 186 L220 318 C220 330, 210 336, 198 336 H120 C110 336, 102 330, 98 320 L20 52 C14 38, 24 24, 40 24 Z" fill="#16140E"/>
                 </g>
-                <image href="./assets/photos/mountain-road.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#wChevronMask)"/>
+                <image class="mask-photo-el" href="./assets/photos/mountain-road.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#wChevronMask)"/>
               </svg>
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse">
+          <div class="mint-feature-row mint-feature-row--reverse" data-fade>
             <div class="mint-copy-col">
-              <h2 class="display-h2">The Map.</h2>
+              <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">The Map.</span></span></h2>
               <p class="sub-copy">Built on OpenStreetMap road geometry so estimated movement stays aligned with real highways, intersections, and winding hill corridors.</p>
             </div>
             <div class="mint-media-col">
@@ -215,15 +236,15 @@
                     <path d="M96 34 C128 34, 152 54, 162 72 C176 44, 206 30, 234 36 C256 40, 272 56, 282 72 C294 46, 324 30, 354 36 C398 44, 424 94, 404 148 L364 252 C350 288, 314 306, 282 296 C268 292, 256 282, 248 272 C234 298, 204 312, 174 304 C156 298, 142 284, 134 270 C118 298, 86 312, 56 300 C18 284, 6 238, 22 194 L56 96 C66 58, 78 34, 96 34 Z"/>
                   </clipPath>
                 </defs>
-                <image href="./assets/photos/osm-map.webp" x="0" y="0" width="460" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#scallopMapMask)"/>
+                <image class="mask-photo-el" href="./assets/photos/osm-map.webp" x="0" y="0" width="460" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#scallopMapMask)"/>
               </svg>
               <p class="map-caption-credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" class="text-link">OpenStreetMap</a> contributors</p>
             </div>
           </div>
 
-          <div class="mint-feature-row">
+          <div class="mint-feature-row" data-fade>
             <div class="mint-copy-col">
-              <h2 class="display-h2">Intelligence that travels with you.</h2>
+              <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Intelligence that travels with you.</span></span></h2>
               <p class="sub-copy">Smartphone accelerometers and gyroscopes work alongside on-device estimation and GNSS reliability checks without depending on continuous cloud processing.</p>
             </div>
             <div class="mint-media-col">
@@ -256,9 +277,9 @@
             </div>
           </div>
 
-          <div class="mint-feature-row mint-feature-row--reverse">
+          <div class="mint-feature-row mint-feature-row--reverse" data-fade>
             <div class="mint-copy-col">
-              <h2 class="display-h2">Go beyond the familiar.</h2>
+              <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Go beyond the familiar.</span></span></h2>
               <p class="sub-copy">Whether crossing stacked urban highway flyovers or winding through remote mountain valleys, your navigation keeps pace with the road.</p>
             </div>
             <div class="mint-media-col">
@@ -268,7 +289,7 @@
                     <path d="M148 36 L190 96 L230 36 L270 96 L312 36 L432 166 C444 178, 444 196, 432 208 L312 324 L270 264 L230 324 L190 264 L148 324 L28 208 C16 196, 16 178, 28 166 Z"/>
                   </clipPath>
                 </defs>
-                <image href="./assets/photos/urban-interchange.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#diamondNotchMask)"/>
+                <image class="mask-photo-el" href="./assets/photos/urban-interchange.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#diamondNotchMask)"/>
               </svg>
             </div>
           </div>
@@ -290,7 +311,7 @@
           </g>
         </svg>
         <div class="transition-copy">
-          <h2 class="display-h2">Adventure doesn't need a connection.</h2>
+          <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Adventure doesn't need a connection.</span></span></h2>
           <p class="sub-copy">X MAPS is designed to support core navigation even when mobile connectivity becomes unavailable.</p>
         </div>
       </div>
@@ -361,29 +382,29 @@
         <div class="download-cta-box">
           <div class="download-cta-inner">
             <img src="./assets/logo.webp" alt="X MAPS icon" class="download-logo-mark" width="56" height="56" loading="lazy">
-            <h2 class="display-h2">Your next journey starts here.</h2>
-            <p class="sub-copy">Go anywhere. Anytime. Discover a different approach to smartphone navigation.</p>
+            <span class="coming-soon-label">Coming Soon</span>
+            <h2 class="display-h2"><span class="text-mask-wrap"><span class="text-mask-inner">Your next journey starts here.</span></span></h2>
+            <p class="sub-copy">We're working on it. Be among the first to experience X MAPS when it launches.</p>
             <div class="download-btn-row">
-              <a href="#download" id="downloadAndroidBtn" class="btn-action btn-action--primary">
+              <button type="button" id="downloadAndroidBtn" class="btn-action btn-action--primary" data-open-prereg data-platform="android">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M17.5 14.4c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m-11 0c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m11.4-5.4 1.9-3.3c.1-.2 0-.5-.2-.6-.2-.1-.5 0-.6.2l-1.9 3.4C15.6 8 13.9 7.6 12 7.6s-3.6.4-5.1 1.1L5 5.3c-.1-.2-.4-.3-.6-.2-.2.1-.3.4-.2.6L6.1 9C3.4 10.5 1.6 13.1 1.4 16.2h21.2c-.2-3.1-2-5.7-4.7-7.2Z"/>
                 </svg>
                 <span>Download for Android</span>
-              </a>
-              <a href="#download" id="downloadIosBtn" class="btn-action btn-action--secondary">
+              </button>
+              <button type="button" id="downloadIosBtn" class="btn-action btn-action--secondary" data-open-prereg data-platform="ios">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.5-.9-2.5-3.6M14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z"/>
                 </svg>
                 <span>Download for iOS</span>
-              </a>
+              </button>
             </div>
-            <div id="downloadStatusNote" class="availability-note" role="status"></div>
           </div>
         </div>
       </div>
     </section>
 
-    <footer id="about" class="editorial-footer-section">
+    <footer id="about" class="editorial-footer-section" data-fade>
       <div class="container">
         <div id="technology" class="editorial-columns">
           <div class="editorial-col">
@@ -414,6 +435,59 @@
       </div>
     </footer>
   </main>
+
+  <div id="preregModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="preregModalTitle" aria-hidden="true">
+    <div class="modal-sheet">
+      <button type="button" id="preregCloseBtn" class="modal-close-btn" aria-label="Close pre-registration modal">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+
+      <div id="preregFormView" class="modal-form-view">
+        <div class="modal-brand-row">
+          <img src="./assets/logo.webp" alt="X MAPS logo" width="44" height="44">
+          <span class="coming-soon-label" style="margin-bottom: 0;">Coming Soon</span>
+        </div>
+        <h2 id="preregModalTitle" class="modal-heading">Good things take a little time.</h2>
+        <p class="modal-desc">We're working on it! Be among the first to know when X MAPS is ready for your next adventure.</p>
+
+        <div class="platform-selector" role="radiogroup" aria-label="Preferred platform">
+          <button type="button" class="platform-option" role="radio" aria-checked="false" data-platform-choice="android">Android</button>
+          <button type="button" class="platform-option" role="radio" aria-checked="false" data-platform-choice="ios">iOS</button>
+          <button type="button" class="platform-option is-selected" role="radio" aria-checked="true" data-platform-choice="both">Both</button>
+        </div>
+
+        <form id="preregForm" class="modal-form" novalidate>
+          <div class="modal-input-wrap">
+            <input type="email" id="preregEmailInput" class="modal-input" placeholder="Enter your email address" autocomplete="email" required aria-label="Email address">
+            <input type="text" id="preregWebsiteTrap" name="website" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true">
+          </div>
+          <div id="preregFeedback" class="modal-feedback" role="alert"></div>
+          <button type="submit" id="preregSubmitBtn" class="btn-action btn-action--primary modal-submit-btn">Count me in</button>
+          <p class="modal-privacy-note">
+            No spam. Just launch updates and exciting news.
+            <a href="./privacy.html" class="text-link">Privacy Policy</a>
+          </p>
+        </form>
+      </div>
+
+      <div id="preregSuccessView" class="modal-success-view">
+        <div class="success-check-wrap" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#4242F5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path class="success-check-path" d="M5 13l4 4L19 7"/>
+          </svg>
+        </div>
+        <h2 class="modal-heading">You're on the list!</h2>
+        <p class="modal-desc">Thanks for joining the X MAPS journey. We'll let you know when it's time to explore.</p>
+        <p id="preregDeliveryNote" class="success-delivery-note"></p>
+        <div style="margin-top: 22px;">
+          <button type="button" id="preregDoneBtn" class="btn-action btn-action--primary modal-submit-btn">Back to exploring</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="./app.js" defer></script>
 </body>

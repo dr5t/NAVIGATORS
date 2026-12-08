@@ -43,6 +43,7 @@ from api.routing import router as routing_router
 from api.search import router as search_router
 from api.sos import router as sos_router
 from api.privacy import router as privacy_router
+from api.preregistration import router as preregistration_router
 app.include_router(recordings_router)
 app.include_router(training_router)
 app.include_router(auth_router)
@@ -60,6 +61,7 @@ app.include_router(routing_router)
 app.include_router(search_router)
 app.include_router(sos_router)
 app.include_router(privacy_router)
+app.include_router(preregistration_router)
 
 
 app.add_middleware(
@@ -576,6 +578,10 @@ def import_dataset(req: DatasetImportRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to connect to dataset URL: {str(e)}")
+
+website_dir = os.path.join(os.path.dirname(__file__), "..", "..", "website")
+if os.path.isdir(website_dir):
+    app.mount("/xmaps", StaticFiles(directory=website_dir, html=True), name="xmaps_website")
 
 static_dir = os.path.join(os.path.dirname(__file__), "..", "..", "simulator")
 app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")

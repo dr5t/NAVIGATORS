@@ -638,5 +638,24 @@ INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES
     ('team_admin', 'role:assign');
 
 
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES
+    ('super_admin', 'place:read');
+
 INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
 SELECT 'super_admin', id FROM permissions;
+
+CREATE TABLE IF NOT EXISTS app_preregistrations (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    platform TEXT NOT NULL CHECK (platform IN ('android', 'ios', 'both')),
+    consent_accepted INTEGER NOT NULL DEFAULT 1,
+    consent_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'registered' CHECK (status IN ('registered', 'unsubscribed')),
+    preference_token_hash TEXT NOT NULL,
+    ip_hash TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_prereg_email ON app_preregistrations(email);
+
