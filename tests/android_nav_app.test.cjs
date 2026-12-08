@@ -1209,12 +1209,16 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const docRoot = mk('html');
     const mediaListeners = [];
 
-    const ttsCalls = [];
+    const polylineStyles = [];
+    let mapInitCount = 0;
+    const systemUiCalls = [];
     const mapHandlers = {};
     const listeners = {};
     const intervalFns = [];
     let nowMs = 10000;
+    const ttsCalls = [];
     let currentLocation = null;
+    let currentSystemDark = systemPrefersDark;
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
         RegExp, URLSearchParams, URL, AbortController, encodeURIComponent,
@@ -1245,10 +1249,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
         fetch: fetchImpl || (async () => { throw new Error('offline'); }),
         matchMedia: () => ({
-            matches: systemPrefersDark,
+            matches: currentSystemDark,
             addEventListener: (_ev, fn) => mediaListeners.push(fn),
             addListener: (fn) => mediaListeners.push(fn)
         }),
+        XMapsSystemUi: { setDarkTheme(dark) { systemUiCalls.push(Boolean(dark)); } },
         performance: { now: () => nowMs },
         setTimeout, clearTimeout, setInterval: (fn) => { intervalFns.push(fn); return intervalFns.length; }, clearInterval: () => {},
         Capacitor: {
@@ -1266,9 +1271,15 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             }
         },
         L: {
-            map: () => ({ setView() {}, panTo() {}, fitBounds() {}, on(e, fn) { (mapHandlers[e] = mapHandlers[e] || []).push(fn); }, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } }),
+            map: () => {
+                mapInitCount++;
+                return { setView() {}, panTo() {}, fitBounds() {}, on(e, fn) { (mapHandlers[e] = mapHandlers[e] || []).push(fn); }, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } };
+            },
             TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
-            polyline: () => ({ addTo() { return this; }, bringToFront() {} }),
+            polyline: (_c, opts) => {
+                const line = { color: opts?.color, addTo() { return this; }, bringToFront() {}, setStyle(s) { if (s?.color) { this.color = s.color; polylineStyles.push(s.color); } } };
+                return line;
+            },
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
             marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {}, on() {} }),
             featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
@@ -1302,7 +1313,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         }
         for (const fn of [...intervalFns]) await fn();
     }
-    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep, sharedStorage, sharedIdb };
+    return {
+        ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep,
+        sharedStorage, sharedIdb, systemUiCalls, polylineStyles, getMapInitCount: () => mapInitCount,
+        triggerSystemDark: (d) => { currentSystemDark = Boolean(d); mediaListeners.forEach(fn => fn({ matches: currentSystemDark })); }
+    };
 }
 
 test('saved places UI supports filtering, inline favourite/rename/delete, anchor removal, and clearing history', async () => {
