@@ -9,6 +9,7 @@
     let destMarker = null;
     let categoryGroup = null;
     let routeLines = [];
+    let stopMarkers = [];
 
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -785,6 +786,10 @@
             if (map && map.hasLayer(line)) map.removeLayer(line);
         }
         routeLines = [];
+        for (const m of stopMarkers) {
+            if (map && map.hasLayer(m)) map.removeLayer(m);
+        }
+        stopMarkers = [];
     }
 
     async function computeRoutes() {
@@ -792,18 +797,33 @@
         const dest = state.selectedDest;
         if (!origin || !dest) return;
 
-        $('route-status-text').textContent = state.online ? 'Finding routes...' : 'Computing offline A* route...';
+        let pendingStops = getRemainingStops();
+        if (state.optimizeStops && pendingStops.length >= 2) {
+            const optimized = NavigatorsRouter.optimizeStopOrder(origin, pendingStops, dest);
+            const prefix = state.stops.slice(0, state.activeStopIdx);
+            state.stops = [...prefix, ...optimized];
+            pendingStops = optimized;
+            persistStopsDraftState();
+            renderRouteStopsList();
+        }
+
+        const waypoints = [origin, ...pendingStops, dest];
+        $('route-status-text').textContent = state.online
+            ? (pendingStops.length ? `Finding ${pendingStops.length + 1}-leg route...` : 'Finding routes...')
+            : 'Computing offline A* route...';
         $('route-alternatives-list').innerHTML = '';
         $('btn-start-navigation').disabled = true;
         clearRouteLines();
 
         try {
-            const localMap = await ensureLocalMapForPoints([origin, dest]);
-            const result = await router.route(
-                origin.lat, origin.lon, dest.lat, dest.lon,
-                localMap,
-                { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
-            );
+            const localMap = await ensureLocalMapForPoints(waypoints);
+            const result = waypoints.length > 2
+                ? await router.routeMultiStop(waypoints, localMap, { mode: state.navMode, isOnline: state.online, forceOffline: !state.online })
+                : await router.route(
+                    origin.lat, origin.lon, dest.lat, dest.lon,
+                    localMap,
+                    { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
+                );
             if (!result || !result.success) {
                 throw new Error(!state.online
                     ? 'Offline: download a map region covering this origin and destination to route offline.'
@@ -820,9 +840,9 @@
             drawRoutePolylines();
             fitRouteBounds(state.routes[0].coordinates);
             $('btn-start-navigation').disabled = false;
-            $('route-status-text').textContent = state.routes[0].source === 'osrm_online'
-                ? 'Online road route ready'
-                : 'Offline A* road route ready';
+            const legCount = state.routes[0].legs?.length || 1;
+            const prefixText = state.routes[0].source === 'osrm_online' ? 'Online road route ready' : 'Offline A* road route ready';
+            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)` : prefixText;
 
             await mapStore.saveActiveRoute({
                 origin,
@@ -851,10 +871,13 @@
             const label = r.source === 'osrm_online'
                 ? (idx === 0 ? 'Fastest route' : `Alternative ${idx}`)
                 : 'Offline road route (A*)';
+            const legSummary = Array.isArray(r.legs) && r.legs.length > 1
+                ? ` · ${r.legs.length} legs (${r.legs.map((l, i) => `${i + 1}: ${formatDistance(l.distance_m)} / ${formatDuration(l.duration_s)}`).join(' → ')})`
+                : '';
             card.innerHTML = `
                 <div>
                     <div class="route-alt-title">${formatDuration(r.duration_s)}</div>
-                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers</div>
+                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
                 </div>
                 <div class="dest-meta-chip">${formatDistance(r.distance_m)}</div>
             `;
@@ -891,6 +914,12 @@
             if (selected) line.bringToFront();
             routeLines.push(line);
         });
+        if (map) {
+            getRemainingStops().forEach((stop) => {
+                const m = L.marker([stop.lat, stop.lon]).addTo(map);
+                stopMarkers.push(m);
+            });
+        }
     }
 
     function fitRouteBounds(coords) {

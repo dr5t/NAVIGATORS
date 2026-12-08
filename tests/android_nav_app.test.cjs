@@ -1071,7 +1071,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
 
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
-        RegExp, URLSearchParams, URL, encodeURIComponent,
+        RegExp, URLSearchParams, URL, AbortController, encodeURIComponent,
         self: {},
         document: {
             baseURI: 'https://localhost/',
@@ -1207,7 +1207,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     let currentLocation = null;
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
-        RegExp, URLSearchParams, URL, encodeURIComponent,
+        RegExp, URLSearchParams, URL, AbortController, encodeURIComponent,
         document: {
             baseURI: 'https://localhost/',
             readyState: 'complete',
@@ -1454,4 +1454,80 @@ test('multi-stop UI adds stops from saved places, search, map selection, reorder
     await getEl('route-stops-list').children[0].querySelector('.btn-stop-del')._trigger('click');
     assert.equal(getEl('route-stops-list').children.length, 1);
     assert.equal(getEl('btn-optimize-stops').classList.contains('hidden'), true);
+});
+
+test('multi-stop routing calculates per-leg segments, combined totals, offline A* fallback, and preserves final destination when optimizing', async () => {
+    const rt = loadAppRuntime();
+    const { NavigatorsRouter, LocalMap } = rt.ctx.window;
+    const origin = { name: 'Start', lat: 12.9716, lon: 77.5946 };
+    const farStop = { name: 'Far North', lat: 12.9890, lon: 77.5946 };
+    const nearStop = { name: 'Near Mid', lat: 12.9740, lon: 77.5946 };
+    const finalDest = { name: 'Terminal', lat: 12.9950, lon: 77.5946 };
+
+    const optimized = NavigatorsRouter.optimizeStopOrder(origin, [farStop, nearStop], finalDest);
+    assert.equal(optimized[0].name, 'Near Mid');
+    assert.equal(optimized[1].name, 'Far North');
+
+    let lastOnlineUrl = '';
+    const rtr = new NavigatorsRouter();
+    rtr.routeOnlineMultiStop = async (wps, mode) => {
+        lastOnlineUrl = wps.map(w => w.name).join('->');
+        return NavigatorsRouter.prototype.routeOnlineMultiStop.call({
+            baseUrl: 'https://router.project-osrm.org/route/v1',
+            _parseOsrmStep: rtr._parseOsrmStep.bind(rtr)
+        }, wps, mode);
+    };
+    const onlineStubRouter = new NavigatorsRouter();
+    const ui = createInteractiveDomHarness({
+        online: true,
+        fetchImpl: async (url) => {
+            if (!String(url).includes('router.project-osrm.org')) throw new Error('unexpected');
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        code: 'Ok',
+                        routes: [{
+                            distance: 2600,
+                            duration: 210,
+                            geometry: { coordinates: [[77.5946, 12.9716], [77.5946, 12.9740], [77.5946, 12.9890], [77.5946, 12.9950]] },
+                            legs: [
+                                { distance: 400, duration: 40, steps: [{ distance: 400, duration: 40, name: 'Leg1 Rd', maneuver: { type: 'depart', location: [77.5946, 12.9716] } }, { distance: 0, duration: 0, name: 'Leg1', maneuver: { type: 'arrive', location: [77.5946, 12.9740] } }] },
+                                { distance: 1500, duration: 110, steps: [{ distance: 1500, duration: 110, name: 'Leg2 Rd', maneuver: { type: 'continue', location: [77.5946, 12.9740] } }, { distance: 0, duration: 0, name: 'Leg2', maneuver: { type: 'arrive', location: [77.5946, 12.9890] } }] },
+                                { distance: 700, duration: 60, steps: [{ distance: 700, duration: 60, name: 'Leg3 Rd', maneuver: { type: 'turn', modifier: 'right', location: [77.5946, 12.9890] } }, { distance: 0, duration: 0, name: 'Terminal', maneuver: { type: 'arrive', location: [77.5946, 12.9950] } }] }
+                            ]
+                        }]
+                    };
+                }
+            };
+        }
+    });
+    ui.ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    ui.ctx.window.xmapsStops.add(farStop);
+    ui.ctx.window.xmapsStops.add(nearStop);
+    await ui.getEl('btn-dest-directions')._trigger('click');
+    await ui.getEl('btn-optimize-stops')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.equal(ui.ctx.window.xmapsStops.getAll()[0].name, 'Near Mid');
+    assert.match(ui.getEl('route-status-text').textContent, /3 legs/i);
+    assert.equal(ui.getEl('btn-start-navigation').disabled, false);
+
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    const lm = new LocalMap({
+        origin: { lat: origin.lat, lon: origin.lon },
+        bounds: [12.95, 77.57, 13.01, 77.62],
+        roads: [
+            { id: 'r1', name: 'Sec 1', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9716, 77.5946), toLocal(12.9740, 77.5946)] },
+            { id: 'r2', name: 'Sec 2', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9740, 77.5946), toLocal(12.9890, 77.5946)] },
+            { id: 'r3', name: 'Sec 3', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9890, 77.5946), toLocal(12.9950, 77.5946)] }
+        ],
+        pois: []
+    });
+    const offRes = await onlineStubRouter.routeMultiStop([origin, nearStop, farStop, finalDest], lm, { mode: 'driving', forceOffline: true, isOnline: false });
+    assert.equal(offRes.success, true);
+    assert.equal(offRes.source, 'offline_astar');
+    assert.equal(offRes.legs.length, 3);
+    assert.ok(offRes.distance_m > 2000);
 });
