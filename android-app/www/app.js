@@ -73,16 +73,13 @@
         if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
             return state.lastFix;
         }
-        if (map && typeof map.getCenter === 'function') {
-            const c = map.getCenter();
-            if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
-                return { lat: c.lat, lon: c.lng };
-            }
-        }
         return { lat: null, lon: null };
     }
 
+    let lastSyncedThemeMode = '';
     function syncThemeControls() {
+        if (lastSyncedThemeMode === state.themeMode) return;
+        lastSyncedThemeMode = state.themeMode;
         const sel = $('setting-theme');
         if (sel) sel.value = state.themeMode;
         if (typeof document.querySelectorAll === 'function') {

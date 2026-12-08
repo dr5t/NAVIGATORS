@@ -1795,3 +1795,77 @@ test('Theme PR 3: settings selector, layer quick buttons, and persistence across
     await new Promise(r => setTimeout(r, 20));
     assert.equal(h3.ctx.window.xmapsTheme.getState().mode, 'auto');
 });
+
+test('Theme PR 5: offline zero-network switch, zero map reinit during active nav, live system fallback, and polar edge cases', async () => {
+    const rt = loadAppRuntime();
+    const { XMapsTheme } = rt.ctx.window;
+    assert.equal(XMapsTheme.resolveTheme({ mode: 'auto', now: new Date('2026-06-21T23:00:00Z'), lat: 78.22, lon: 15.65 }).resolved, 'light');
+    assert.equal(XMapsTheme.resolveTheme({ mode: 'auto', now: new Date('2026-12-21T12:00:00Z'), lat: 78.22, lon: 15.65 }).resolved, 'dark');
+
+    let fetchCount = 0;
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'Library', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: false,
+        systemPrefersDark: false,
+        fetchImpl: async () => {
+            fetchCount++;
+            throw new Error('network should not be called');
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-theme',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.96, 77.58, 13.0, 77.61],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.96, 77.58, 13.0, 77.61],
+            roads: [{ id: 'r1', name: 'Main Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }],
+            pois: []
+        }
+    }));
+
+    assert.equal(h.ctx.window.xmapsTheme.getState().reason, 'system');
+    assert.equal(h.ctx.window.xmapsTheme.getState().resolved, 'light');
+    h.triggerSystemDark(true);
+    assert.equal(h.ctx.window.xmapsTheme.getState().resolved, 'dark');
+    assert.equal(h.systemUiCalls[h.systemUiCalls.length - 1], true);
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'Center');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+    const maneuverBefore = h.getEl('nav-maneuver-text').textContent;
+    assert.equal(h.getMapInitCount(), 1);
+    const fetchesBeforeTheme = fetchCount;
+
+    await h.getEl('theme-opt-dark')._trigger('click');
+    assert.equal(h.ctx.document.documentElement.dataset.theme, 'dark');
+    assert.ok(h.polylineStyles.includes('#8AB4F8'));
+    await h.getEl('theme-opt-light')._trigger('click');
+    assert.equal(h.ctx.document.documentElement.dataset.theme, 'light');
+    assert.ok(h.polylineStyles.includes('#1A73E8'));
+    assert.equal(h.getMapInitCount(), 1);
+    assert.equal(fetchCount, fetchesBeforeTheme);
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+    assert.equal(h.getEl('nav-maneuver-text').textContent, maneuverBefore);
+});
