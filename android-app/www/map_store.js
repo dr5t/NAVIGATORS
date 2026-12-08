@@ -213,6 +213,9 @@ class XMapsMapStore {
                 motor_vehicle: way.tags?.motor_vehicle || '',
                 vehicle: way.tags?.vehicle || '',
                 junction: way.tags?.junction || '',
+                toll: way.tags?.toll || '',
+                route: way.tags?.route || '',
+                ferry: way.tags?.route === 'ferry' || way.tags?.highway === 'ferry',
                 speed_limit: parseFloat(way.tags?.maxspeed) || 50.0,
                 one_way: way.tags?.oneway === '-1' ? -1 : (way.tags?.oneway === 'yes' || way.tags?.junction === 'roundabout'),
                 points: way.geometry.map(pt => [

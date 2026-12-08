@@ -1974,3 +1974,83 @@ test('Route Prefs PR 2: online alternatives, shortest sorting, supported OSRM ex
     assert.ok(fallbackRes.warnings.some(w => /cannot be guaranteed/i.test(w)));
     assert.ok(urls.some(u => u.includes('exclude=toll,motorway')));
 });
+
+test('Route Prefs PR 3: offline A* fastest vs shortest, strict avoidance, alternatives, and missing toll warning', async () => {
+    const rt = loadAppRuntime();
+    const { NavigatorsRouter, LocalMap } = rt.ctx.window;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const midFast = { lat: 12.9760, lon: 77.6060 };
+    const midShort = { lat: 12.9755, lon: 77.5960 };
+    const dest = { lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const lm = new LocalMap({
+        origin,
+        bounds: [12.95, 77.57, 13.0, 77.63],
+        roads: [
+            { id: 'h1', name: 'Ring Expressway', highway: 'motorway', speed_limit: 100, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midFast.lat, midFast.lon), toLocal(dest.lat, dest.lon)] },
+            { id: 'l1', name: 'Town Street', highway: 'residential', speed_limit: 20, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(midShort.lat, midShort.lon), toLocal(dest.lat, dest.lon)] }
+        ],
+        pois: []
+    });
+
+    const router = new NavigatorsRouter();
+    const fastRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest' }
+    });
+    assert.equal(fastRes.success, true);
+    assert.match(fastRes.viaSummary, /Ring Expressway/);
+    assert.equal(fastRes.routes.length, 2);
+    assert.match(fastRes.routes[1].viaSummary, /Town Street/);
+
+    const shortRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'shortest' }
+    });
+    assert.equal(shortRes.success, true);
+    assert.match(shortRes.viaSummary, /Town Street/);
+    assert.ok(shortRes.distance_m < fastRes.distance_m);
+
+    const noHwyRes = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, lm, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest', avoidHighways: true, avoidTolls: true, avoidMode: 'strict' }
+    });
+    assert.equal(noHwyRes.success, true);
+    assert.match(noHwyRes.viaSummary, /Town Street/);
+    assert.equal(noHwyRes.routes.length, 1);
+    assert.ok(noHwyRes.warnings.some(w => /Toll metadata unavailable/i.test(w)));
+
+    const ferryOnly = new LocalMap({
+        origin,
+        bounds: [12.95, 77.57, 13.0, 77.63],
+        roads: [
+            { id: 'f1', name: 'River Ferry', highway: 'primary', ferry: true, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }
+        ],
+        pois: []
+    });
+    const strictBlocked = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, ferryOnly, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { avoidFerries: true, avoidMode: 'strict' }
+    });
+    assert.equal(strictBlocked.success, false);
+    assert.match(strictBlocked.error, /avoid/i);
+
+    const penaltyFallback = await router.route(origin.lat, origin.lon, dest.lat, dest.lon, ferryOnly, {
+        forceOffline: true,
+        isOnline: false,
+        mode: 'driving',
+        routePrefs: { avoidFerries: true, avoidMode: 'penalty' }
+    });
+    assert.equal(penaltyFallback.success, true);
+    assert.ok(penaltyFallback.warnings.some(w => /penalized fallback/i.test(w)));
+});
