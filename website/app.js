@@ -85,32 +85,39 @@
 
   const trailLayer = document.getElementById('cursorTrailLayer');
   const trailImages = [
-    './assets/photos/mountain-road-sm.webp',
-    './assets/photos/tunnel-road-sm.webp',
-    './assets/photos/mountain-town-sm.webp',
-    './assets/photos/urban-interchange-sm.webp'
+    { src: './assets/photos/trail/trail-01.webp', shape: 'is-portrait' },
+    { src: './assets/photos/trail/trail-02.webp', shape: 'is-landscape' },
+    { src: './assets/photos/trail/trail-03.webp', shape: 'is-landscape' },
+    { src: './assets/photos/trail/trail-04.webp', shape: 'is-square' },
+    { src: './assets/photos/trail/trail-05.webp', shape: 'is-portrait' },
+    { src: './assets/photos/trail/trail-06.webp', shape: 'is-landscape' },
+    { src: './assets/photos/trail/trail-07.webp', shape: 'is-portrait' },
+    { src: './assets/photos/trail/trail-08.webp', shape: 'is-portrait' },
+    { src: './assets/photos/trail/trail-09.webp', shape: 'is-landscape' },
+    { src: './assets/photos/trail/trail-10.webp', shape: 'is-square' }
   ];
 
   let modalOpen = false;
 
   if (trailLayer && !reducedMotion && !isTouchDevice) {
-    const POOL_SIZE = 10;
-    const MAX_VISIBLE = 6;
+    const POOL_SIZE = 20;
+    const MAX_VISIBLE = 7;
     const pool = [];
     let poolIndex = 0;
     let zCounter = 1;
     let lastX = null;
     let lastY = null;
+    let prevDirX = 0;
+    let prevDirY = 0;
     let idleTimer = null;
-    let rafPending = false;
-    let pendingEvent = null;
 
     for (let i = 0; i < POOL_SIZE; i += 1) {
+      const item = trailImages[i % trailImages.length];
       const img = document.createElement('img');
-      img.className = 'cursor-trail-img';
+      img.className = `cursor-trail-img ${item.shape}`;
       img.alt = '';
       img.decoding = 'async';
-      img.src = trailImages[i % trailImages.length];
+      img.src = item.src;
       trailLayer.appendChild(img);
       pool.push({ el: img, active: false, timer: null });
     }
@@ -123,12 +130,14 @@
         }
         if (item.active) {
           item.active = false;
-          item.el.classList.remove('is-active');
+          item.el.classList.remove('is-active', 'is-primed');
           item.el.classList.add('is-exiting');
         }
       });
       lastX = null;
       lastY = null;
+      prevDirX = 0;
+      prevDirY = 0;
     }
 
     function retireSlot(slot) {
@@ -138,7 +147,7 @@
         window.clearTimeout(slot.timer);
         slot.timer = null;
       }
-      slot.el.classList.remove('is-active');
+      slot.el.classList.remove('is-active', 'is-primed');
       slot.el.classList.add('is-exiting');
     }
 
@@ -147,32 +156,7 @@
       return Boolean(target.closest('a, button, input, select, textarea, label, [role="button"], .modal-sheet, .site-nav-bar'));
     }
 
-    function handleMoveFrame() {
-      rafPending = false;
-      if (!pendingEvent) return;
-      const e = pendingEvent;
-      pendingEvent = null;
-
-      if (!preloaderFinished || modalOpen || document.hidden || isInteractiveTarget(e.target)) {
-        return;
-      }
-
-      const x = e.clientX;
-      const y = e.clientY;
-      const threshold = Math.max(55, Math.min(78, window.innerWidth / 19));
-
-      if (lastX === null || lastY === null) {
-        lastX = x;
-        lastY = y;
-        return;
-      }
-
-      const dist = Math.hypot(x - lastX, y - lastY);
-      if (dist < threshold) return;
-
-      lastX = x;
-      lastY = y;
-
+    function spawnCard(x, y, dx, dy) {
       const oldestIdx = (poolIndex - MAX_VISIBLE + POOL_SIZE) % POOL_SIZE;
       retireSlot(pool[oldestIdx]);
 
@@ -180,35 +164,72 @@
       poolIndex = (poolIndex + 1) % POOL_SIZE;
       if (slot.timer) window.clearTimeout(slot.timer);
 
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = dx / len;
+      const ny = dy / len;
+      const rotDeg = Math.max(-9, Math.min(9, nx * 7.5 - ny * 2.5));
+
       zCounter = zCounter >= 30 ? 1 : zCounter + 1;
       slot.active = true;
       slot.el.style.zIndex = String(zCounter);
       slot.el.style.setProperty('--tx', `${Math.round(x)}px`);
       slot.el.style.setProperty('--ty', `${Math.round(y)}px`);
-      slot.el.classList.remove('is-exiting');
+      slot.el.style.setProperty('--rot-start', `${(rotDeg * 0.4).toFixed(2)}deg`);
+      slot.el.style.setProperty('--rot', `${rotDeg.toFixed(2)}deg`);
+      slot.el.style.setProperty('--rot-end', `${(rotDeg * 1.25).toFixed(2)}deg`);
+      slot.el.style.setProperty('--exit-x', `${Math.round(nx * 10)}px`);
+      slot.el.style.setProperty('--exit-y', `${Math.round(ny * 10)}px`);
+
+      slot.el.classList.remove('is-exiting', 'is-active');
+      slot.el.classList.add('is-primed');
       void slot.el.offsetWidth;
+      slot.el.classList.remove('is-primed');
       slot.el.classList.add('is-active');
 
       slot.timer = window.setTimeout(() => {
         retireSlot(slot);
-      }, 950);
-
-      if (idleTimer) window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(clearTrail, 1100);
+      }, 900);
     }
 
-    window.addEventListener(
-      'mousemove',
-      (event) => {
-        pendingEvent = event;
-        if (!rafPending) {
-          rafPending = true;
-          window.requestAnimationFrame(handleMoveFrame);
-        }
-      },
-      { passive: true }
-    );
+    function handleMouseMove(e) {
+      if (!preloaderFinished || modalOpen || document.hidden || isInteractiveTarget(e.target)) {
+        return;
+      }
 
+      const x = e.clientX;
+      const y = e.clientY;
+
+      if (lastX === null || lastY === null) {
+        lastX = x;
+        lastY = y;
+        return;
+      }
+
+      const dx = x - lastX;
+      const dy = y - lastY;
+      const dist = Math.hypot(dx, dy);
+      const baseThreshold = Math.max(42, Math.min(58, window.innerWidth / 25));
+      const hasPrevDir = prevDirX !== 0 || prevDirY !== 0;
+      const dot = hasPrevDir && dist > 0 ? (dx * prevDirX + dy * prevDirY) / dist : 1;
+      const threshold = dot < 0.25 ? baseThreshold * 0.58 : baseThreshold;
+
+      if (dist < threshold) return;
+
+      if (dist > baseThreshold * 2.2) {
+        spawnCard(lastX + dx * 0.5, lastY + dy * 0.5, dx, dy);
+      }
+      spawnCard(x, y, dx, dy);
+
+      prevDirX = dx / dist;
+      prevDirY = dy / dist;
+      lastX = x;
+      lastY = y;
+
+      if (idleTimer) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(clearTrail, 1050);
+    }
+
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
     document.addEventListener('mouseleave', clearTrail);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) clearTrail();
