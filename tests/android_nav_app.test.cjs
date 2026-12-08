@@ -215,7 +215,8 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         Boolean,
         Error,
         JSON,
-        Date
+        Date,
+        Set
     };
     windowObj.localStorage = sandbox.localStorage;
     windowObj.indexedDB = sandbox.indexedDB;
@@ -231,6 +232,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/pedestrian.js',
         'engine/router.js',
         'engine/route_progress.js',
+        'engine/theme_manager.js',
         'device_profiler.js',
         'local_map.js',
         'map_store.js',
@@ -899,7 +901,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1114,7 +1116,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1268,7 +1270,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1707,4 +1709,30 @@ test('Multi-stop PR 5: duplicate waypoint resilience, offline reroute stop prese
     assert.equal(restored.stops[1].name, 'Museum');
     assert.equal(h2.getEl('btn-nav-skip-stop').classList.contains('hidden'), false);
     assert.match(h2.getEl('nav-stop-chip').textContent, /Stop 2\/2: Museum/);
+});
+
+test('Theme PR 2: solar sunrise/sunset elevation and system appearance fallback', () => {
+    const rt = loadAppRuntime();
+    const { XMapsTheme } = rt.ctx.window;
+
+    assert.equal(XMapsTheme.normalizeMode('invalid'), 'auto');
+    assert.equal(XMapsTheme.normalizeMode('dark'), 'dark');
+    const norm = v => JSON.parse(JSON.stringify(v));
+    assert.deepEqual(norm(XMapsTheme.resolveTheme({ mode: 'light', lat: 12.97, lon: 77.59, now: new Date('2026-06-21T20:00:00Z') })), {
+        mode: 'light', resolved: 'light', reason: 'manual'
+    });
+    assert.deepEqual(norm(XMapsTheme.resolveTheme({ mode: 'dark', lat: 12.97, lon: 77.59, now: new Date('2026-06-21T07:00:00Z') })), {
+        mode: 'dark', resolved: 'dark', reason: 'manual'
+    });
+
+    const bengaluruNoon = new Date('2026-06-21T06:30:00Z');
+    const bengaluruMidnight = new Date('2026-06-21T18:30:00Z');
+    assert.equal(XMapsTheme.resolveTheme({ mode: 'auto', now: bengaluruNoon, lat: 12.9716, lon: 77.5946 }).resolved, 'light');
+    assert.equal(XMapsTheme.resolveTheme({ mode: 'auto', now: bengaluruNoon, lat: 12.9716, lon: 77.5946 }).reason, 'solar');
+    assert.equal(XMapsTheme.resolveTheme({ mode: 'auto', now: bengaluruMidnight, lat: 12.9716, lon: 77.5946 }).resolved, 'dark');
+
+    const sysFallbackDark = XMapsTheme.resolveTheme({ mode: 'auto', lat: null, lon: null, systemPrefersDark: true });
+    assert.deepEqual(norm(sysFallbackDark), { mode: 'auto', resolved: 'dark', reason: 'system' });
+    const sysFallbackLight = XMapsTheme.resolveTheme({ mode: 'auto', lat: null, lon: null, systemPrefersDark: false });
+    assert.deepEqual(norm(sysFallbackLight), { mode: 'auto', resolved: 'light', reason: 'system' });
 });
