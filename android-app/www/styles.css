@@ -1353,6 +1353,90 @@ body.has-sheet .bottom-fabs {
     transition: width 0.2s ease;
 }
 
+.progress-fill.indeterminate {
+    width: 40% !important;
+    animation: xmapsIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes xmapsIndeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+}
+
+.compact-select {
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+.offline-breakdown,
+.offline-center-label {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.offline-confirm-bar {
+    background: var(--red-soft);
+    border: 1px solid var(--red);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.offline-confirm-text {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.offline-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.btn-danger-sm {
+    border: 1px solid var(--red);
+    background: var(--red);
+    color: #fff;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.status-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+}
+
+.status-pill.status-ready {
+    background: var(--green-soft);
+    color: var(--green);
+}
+
+.status-pill.status-protected {
+    background: var(--blue-soft);
+    color: var(--blue-dark);
+}
+
+.status-pill.status-downloading {
+    background: var(--amber-soft);
+    color: var(--amber);
+}
+
+.status-pill.status-failed,
+.status-pill.status-cancelled,
+.status-pill.status-corrupted {
+    background: var(--red-soft);
+    color: var(--red);
+}
+
 .dl-progress-meta {
     display: flex;
     justify-content: space-between;

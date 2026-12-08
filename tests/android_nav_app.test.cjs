@@ -2742,3 +2742,108 @@ test('PR2 download lifecycle: measurable vs indeterminate progress, cancel, retr
     assert.equal(renamed.name, 'South Zone Updated');
     assert.equal((await store.getRegion('reg_cancel_test')).name, 'South Zone Updated');
 });
+
+test('PR3 offline manager UI: quota selector, map center pick, coverage toggle, rename, retry, and delete confirmation', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const sampleOverpass = JSON.stringify({
+        elements: [{
+            type: 'way',
+            id: 505,
+            tags: { name: 'UI Parkway', highway: 'primary', maxspeed: '40' },
+            geometry: [{ lat: 12.91, lon: 77.61 }, { lat: 12.92, lon: 77.61 }]
+        }]
+    });
+    const fetchImpl = async () => ({
+        ok: true,
+        headers: { get: () => String(Buffer.byteLength(sampleOverpass)) },
+        body: {
+            getReader: () => {
+                let done = false;
+                return {
+                    cancel() {},
+                    async read() {
+                        if (!done) {
+                            done = true;
+                            return { done: false, value: new TextEncoder().encode(sampleOverpass) };
+                        }
+                        return { done: true };
+                    }
+                };
+            }
+        }
+    });
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: true, fetchImpl });
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'failed_reg_1',
+        schemaVersion: 2,
+        name: 'Failed Sector',
+        origin: { lat: 12.95, lon: 77.58 },
+        radiusMeters: 1000,
+        bbox: [12.94, 77.57, 12.96, 77.59],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 0,
+        roadCount: 0,
+        poiCount: 0,
+        status: 'failed',
+        error: 'Timed out',
+        data: null
+    }));
+
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    h.getEl('offline-quota-select').value = String(500 * 1024 * 1024);
+    await h.getEl('offline-quota-select')._trigger('change', { target: h.getEl('offline-quota-select') });
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(h.getEl('offline-total-usage').textContent.includes('500.0 MB'));
+    assert.ok(h.getEl('offline-storage-breakdown').textContent.includes('Regions:'));
+
+    const cards = h.getEl('offline-regions-list').children;
+    assert.equal(cards.length, 1);
+    assert.ok(cards[0]._html.includes('Failed'));
+    assert.ok(cards[0]._html.includes('Retry'));
+
+    await cards[0].querySelector('[data-act="rename"]')._trigger('click');
+    assert.equal(h.getEl('offline-rename-bar').classList.contains('hidden'), false);
+    h.getEl('offline-rename-input').value = 'East Valley Retry';
+    await h.getEl('btn-offline-save-rename')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.getRegion('failed_reg_1')).name, 'East Valley Retry');
+
+    await h.getEl('btn-select-on-map')._trigger('click');
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), true);
+    for (const fn of (h.mapHandlers.click || [])) await fn({ latlng: { lat: 12.915, lng: 77.615 } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('offline-selected-center').textContent.includes('12.9150, 77.6150'));
+
+    h.getEl('offline-region-name').value = 'South Hub';
+    await h.getEl('btn-download-region')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    const cardsAfterDl = h.getEl('offline-regions-list').children;
+    assert.equal(cardsAfterDl.length, 2);
+    const southCard = cardsAfterDl.find(c => c.querySelector('.region-name').textContent === 'South Hub');
+    assert.ok(southCard);
+
+    await southCard.querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), false);
+    assert.equal((await store.listRegions()).length, 2);
+    await h.getEl('btn-offline-confirm-no')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), true);
+    assert.equal((await store.listRegions()).length, 2);
+
+    await southCard.querySelector('[data-act="delete"]')._trigger('click');
+    await h.getEl('btn-offline-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store.listRegions()).length, 1);
+
+    const covBtn = h.getEl('btn-toggle-coverage');
+    await covBtn._trigger('click');
+    assert.equal(covBtn.textContent, 'Coverage: Off');
+    await covBtn._trigger('click');
+    assert.equal(covBtn.textContent, 'Coverage: On');
+});

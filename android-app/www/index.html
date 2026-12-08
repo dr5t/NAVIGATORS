@@ -300,16 +300,39 @@
                         <strong id="offline-device-free">Checking...</strong>
                     </div>
                     <div class="storage-row">
-                        <span>Temporary Map Tile Cache (Max 50 MB)</span>
-                        <strong id="offline-tile-usage">0 MB</strong>
+                        <label for="offline-quota-select">Offline Storage Limit</label>
+                        <select id="offline-quota-select" class="select-input compact-select" aria-label="Offline storage limit">
+                            <option value="52428800">50 MB</option>
+                            <option value="104857600">100 MB</option>
+                            <option value="262144000" selected>250 MB</option>
+                            <option value="524288000">500 MB</option>
+                            <option value="1073741824">1 GB</option>
+                        </select>
+                    </div>
+                    <div class="storage-row">
+                        <span>Total Offline Usage</span>
+                        <strong id="offline-total-usage">0 B / 250 MB</strong>
+                    </div>
+                    <div class="progress-track"><div id="offline-total-bar" class="progress-fill" style="width:0%"></div></div>
+                    <div id="offline-storage-breakdown" class="offline-breakdown">Regions: 0 B · Corridors: 0 B · Tiles: 0 B</div>
+                    <div class="storage-row border-top">
+                        <span>Temporary Map Tile Cache</span>
+                        <strong id="offline-tile-usage">0 B</strong>
                     </div>
                     <div class="progress-track"><div id="offline-tile-bar" class="progress-fill" style="width:0%"></div></div>
                     <button id="btn-clear-tile-cache" class="btn-outline-sm" type="button">Clear Cached Tiles</button>
                 </div>
 
                 <div class="card-block">
-                    <h3>Download Region Around Map Center</h3>
+                    <div class="storage-row">
+                        <h3>Download Map Region</h3>
+                        <button id="btn-toggle-coverage" class="btn-outline-sm" type="button" aria-pressed="true">Coverage: On</button>
+                    </div>
                     <p id="offline-net-warning" class="inline-warning hidden">Internet connection is offline. Reconnect to download or update regions.</p>
+                    <div class="storage-row">
+                        <span id="offline-selected-center" class="offline-center-label">Center: Current map view</span>
+                        <button id="btn-select-on-map" class="btn-outline-sm" type="button">Select on Map</button>
+                    </div>
                     <label class="field-label" for="offline-region-name">Region Name</label>
                     <input id="offline-region-name" class="text-input" type="text" placeholder="Current area">
                     <div class="radius-row">
@@ -329,6 +352,20 @@
                         </div>
                     </div>
                     <button id="btn-download-region" class="btn-primary-pill full-width" type="button">Download Map Region</button>
+                </div>
+
+                <div id="offline-confirm-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="offline-confirm-text" class="offline-confirm-text">Confirm action?</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-offline-confirm-no" class="btn-outline-sm" type="button">Cancel</button>
+                        <button id="btn-offline-confirm-yes" class="btn-danger-sm" type="button">Delete</button>
+                    </div>
+                </div>
+
+                <div id="offline-rename-bar" class="saved-rename-bar hidden">
+                    <input id="offline-rename-input" class="text-input" type="text" maxlength="80" placeholder="Rename offline region" aria-label="New region name">
+                    <button id="btn-offline-save-rename" class="btn-primary-sm" type="button">Save</button>
+                    <button id="btn-offline-cancel-rename" class="btn-outline-sm" type="button">Cancel</button>
                 </div>
 
                 <div class="section-heading">Downloaded Regions</div>

@@ -5,6 +5,7 @@
     let map = null;
     let baseLayer = null;
     let vectorGroup = null;
+    let coverageGroup = null;
     let userMarker = null;
     let destMarker = null;
     let categoryGroup = null;
@@ -51,6 +52,11 @@
         lastSpokenStep: -1,
         selectedRadius: 2000,
         dlAbortController: null,
+        activeDownloadRegionId: null,
+        showCoverageOverlay: true,
+        offlinePickCenter: null,
+        offlineRenameId: null,
+        pendingOfflineConfirm: null,
         activeLocalMap: null,
         lastFix: null,
         lastEstimate: null,
@@ -455,6 +461,48 @@
         else vectorGroup.bringToBack();
     }
 
+    async function drawOfflineCoverageOverlay(regionsOverride = null) {
+        if (!map) return;
+        if (coverageGroup) {
+            map.removeLayer(coverageGroup);
+            coverageGroup = null;
+        }
+        if (!state.showCoverageOverlay) return;
+        const regions = Array.isArray(regionsOverride) ? regionsOverride : await mapStore.listRegions();
+        const boxes = [];
+        regions.forEach(reg => {
+            const b = reg?.bbox;
+            if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) return;
+            const isReady = !reg.status || reg.status === 'ready';
+            const color = isReady ? '#1A73E8' : '#EA4335';
+            const opts = {
+                color,
+                weight: 2,
+                opacity: isReady ? 0.7 : 0.65,
+                fillColor: color,
+                fillOpacity: isReady ? 0.08 : 0.04,
+                dashArray: isReady ? null : '5 5'
+            };
+            const shape = typeof L.rectangle === 'function'
+                ? L.rectangle([[b[0], b[1]], [b[2], b[3]]], opts)
+                : L.polyline([[b[0], b[1]], [b[0], b[3]], [b[2], b[3]], [b[2], b[1]], [b[0], b[1]]], opts);
+            if (shape && typeof shape.on === 'function') {
+                shape.on('click', () => {
+                    if (isReady && reg.data) {
+                        activateLocalRegion(reg, true);
+                        showToast(`Loaded ${reg.name}`);
+                    } else {
+                        showToast(`${reg.name}: ${reg.status || 'incomplete'}`);
+                    }
+                });
+            }
+            if (shape) boxes.push(shape);
+        });
+        if (boxes.length) {
+            coverageGroup = L.featureGroup(boxes).addTo(map);
+        }
+    }
+
     function initMap() {
         map = L.map('map', {
             zoomControl: false,
@@ -463,6 +511,7 @@
             zoom: 14
         });
         applyMapLayer('standard');
+        drawOfflineCoverageOverlay();
 
         map.on('click', (e) => {
             $('layers-sheet').classList.add('hidden');
@@ -475,6 +524,12 @@
                     openRouteSelection(false);
                 } else if (state.pickTarget === 'stop') {
                     applyPickedStop({ name: `Stop (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: 'Map selection', lat, lon: lng });
+                } else if (state.pickTarget === 'offline_center') {
+                    state.pickTarget = 'destination';
+                    state.offlinePickCenter = { lat, lon: lng };
+                    $('offline-modal').classList.remove('hidden');
+                    refreshOfflineModal();
+                    showToast(`Selected center ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
                 } else {
                     setDestination(lat, lng, `Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, 'Dropped pin');
                 }
@@ -2103,6 +2158,32 @@
         showToast(`${pins.length} ${cat} locations shown`);
     }
 
+    function requestOfflineConfirm({ text, confirmLabel = 'Delete', onConfirm }) {
+        state.pendingOfflineConfirm = { onConfirm };
+        const bar = $('offline-confirm-bar');
+        const msg = $('offline-confirm-text');
+        const yesBtn = $('btn-offline-confirm-yes');
+        if (msg) msg.textContent = text;
+        if (yesBtn) yesBtn.textContent = confirmLabel;
+        if (bar) bar.classList.remove('hidden');
+    }
+
+    function clearOfflineConfirm() {
+        state.pendingOfflineConfirm = null;
+        if ($('offline-confirm-bar')) $('offline-confirm-bar').classList.add('hidden');
+    }
+
+    function openOfflineRename(reg) {
+        state.offlineRenameId = reg.id;
+        const bar = $('offline-rename-bar');
+        const input = $('offline-rename-input');
+        if (input) input.value = reg.name || '';
+        if (bar) {
+            bar.classList.remove('hidden');
+            if (input && typeof input.focus === 'function') input.focus();
+        }
+    }
+
     async function refreshOfflineModal() {
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
         if (plugin) {
@@ -2117,14 +2198,41 @@
         }
 
         const usage = await mapStore.getCacheUsage();
-        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / 50 MB (${usage.tileCount} tiles)`;
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').value = String(usage.totalQuotaBytes);
+        }
+        if ($('offline-total-usage')) {
+            $('offline-total-usage').textContent = `${formatBytes(usage.totalBytes)} / ${formatBytes(usage.totalQuotaBytes)}`;
+        }
+        if ($('offline-total-bar')) {
+            const totalPct = usage.totalQuotaBytes > 0
+                ? Math.min(100, Math.round((usage.totalBytes / usage.totalQuotaBytes) * 100))
+                : 0;
+            $('offline-total-bar').style.width = `${totalPct}%`;
+        }
+        if ($('offline-storage-breakdown')) {
+            $('offline-storage-breakdown').textContent = `Regions: ${formatBytes(usage.regionBytes)} · Corridors: ${formatBytes(usage.corridorBytes)} · Tiles: ${formatBytes(usage.tileBytes)}`;
+        }
+        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / ${formatBytes(mapStore.tileLimitBytes)} (${usage.tileCount} tiles)`;
         const pct = Math.min(100, Math.round((usage.tileBytes / mapStore.tileLimitBytes) * 100));
         $('offline-tile-bar').style.width = `${pct}%`;
+
+        if ($('offline-selected-center')) {
+            $('offline-selected-center').textContent = state.offlinePickCenter
+                ? `Selected: ${state.offlinePickCenter.lat.toFixed(4)}, ${state.offlinePickCenter.lon.toFixed(4)}`
+                : 'Center: Current map view';
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').textContent = state.showCoverageOverlay ? 'Coverage: On' : 'Coverage: Off';
+            $('btn-toggle-coverage').setAttribute('aria-pressed', String(state.showCoverageOverlay));
+        }
 
         $('offline-est-size').textContent = `~${formatBytes(mapStore.estimateRegionSizeBytes(state.selectedRadius))}`;
         $('offline-net-warning').classList.toggle('hidden', state.online);
 
         const regions = await mapStore.listRegions();
+        drawOfflineCoverageOverlay(regions);
+
         const container = $('offline-regions-list');
         container.innerHTML = '';
         if (!regions.length) {
@@ -2134,37 +2242,91 @@
         regions.forEach(reg => {
             const card = document.createElement('div');
             card.className = 'region-card';
+            const status = reg.status || 'ready';
+            const isReady = status === 'ready';
             const dateStr = reg.downloadedAt ? new Date(reg.downloadedAt).toLocaleDateString() : '';
+            const statusLabel = status === 'ready'
+                ? 'Ready'
+                : status === 'downloading'
+                    ? 'Downloading'
+                    : status === 'cancelled'
+                        ? 'Cancelled'
+                        : status === 'corrupted'
+                            ? 'Corrupted'
+                            : 'Failed';
+            const errHtml = !isReady && reg.error ? `<div class="region-meta">${reg.error}</div>` : '';
+            let actionsHtml = '';
+            if (isReady) {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                `;
+            } else if (status === 'downloading') {
+                actionsHtml = `<button class="btn-danger-text" data-act="cancel" type="button">Cancel</button>`;
+            } else {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="retry" type="button">Retry</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                `;
+            }
+
             card.innerHTML = `
                 <div class="region-head">
                     <span class="region-name"></span>
+                    <span class="status-pill status-${status}">${statusLabel}</span>
                     <span class="result-badge">${formatBytes(reg.sizeBytes || 0)}</span>
                 </div>
-                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(0)} km · ${dateStr}</div>
-                <div class="region-actions">
-                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
-                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
-                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
-                </div>
+                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(1)} km · ${dateStr}</div>
+                ${errHtml}
+                <div class="region-actions">${actionsHtml}</div>
             `;
             card.querySelector('.region-name').textContent = reg.name;
-            card.querySelector('[data-act="load"]').addEventListener('click', () => {
-                activateLocalRegion(reg, true);
-                $('offline-modal').classList.add('hidden');
-                showToast(`Loaded ${reg.name}`);
-            });
-            card.querySelector('[data-act="update"]').addEventListener('click', () => {
-                if (!state.online) {
-                    showToast('Connect to the internet to update');
-                    return;
-                }
-                startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
-            });
-            card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
-                await mapStore.deleteRegion(reg.id);
-                refreshOfflineModal();
-                showToast('Offline region deleted');
-            });
+
+            if (isReady) {
+                card.querySelector('[data-act="load"]').addEventListener('click', () => {
+                    activateLocalRegion(reg, true);
+                    $('offline-modal').classList.add('hidden');
+                    showToast(`Loaded ${reg.name}`);
+                });
+                card.querySelector('[data-act="update"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to update');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            } else if (status === 'downloading') {
+                card.querySelector('[data-act="cancel"]').addEventListener('click', () => {
+                    mapStore.cancelDownload(reg.id);
+                    if (state.dlAbortController) state.dlAbortController.abort();
+                });
+            } else {
+                card.querySelector('[data-act="retry"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to retry');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            }
+
+            if (status !== 'downloading') {
+                card.querySelector('[data-act="rename"]').addEventListener('click', () => openOfflineRename(reg));
+                card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                    requestOfflineConfirm({
+                        text: `Delete offline region "${reg.name}" (${formatBytes(reg.sizeBytes || 0)})?`,
+                        confirmLabel: 'Delete',
+                        onConfirm: async () => {
+                            await mapStore.deleteRegion(reg.id);
+                            await refreshOfflineModal();
+                            showToast('Offline region deleted');
+                        }
+                    });
+                });
+            }
             container.appendChild(card);
         });
     }
@@ -2180,6 +2342,8 @@
         const bar = $('offline-dl-bar');
         const status = $('offline-dl-status');
         progWrap.classList.remove('hidden');
+        bar.classList.add('indeterminate');
+        bar.style.width = '40%';
         $('btn-download-region').disabled = true;
 
         try {
@@ -2189,22 +2353,33 @@
                 lat,
                 lon,
                 radiusMeters,
+                overwrite: Boolean(id),
                 signal: state.dlAbortController.signal,
-                onProgress: (pct, msg) => {
-                    bar.style.width = `${pct}%`;
+                onProgress: (pct, msg, meta) => {
+                    if (meta?.regionId) state.activeDownloadRegionId = meta.regionId;
+                    if (meta?.indeterminate || !Number.isFinite(pct)) {
+                        bar.classList.add('indeterminate');
+                        bar.style.width = '40%';
+                    } else {
+                        bar.classList.remove('indeterminate');
+                        bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+                    }
                     status.textContent = msg;
                 }
             });
             activateLocalRegion(record, false);
+            state.offlinePickCenter = null;
             showToast(`Saved ${record.name}`);
-            await refreshOfflineModal();
         } catch (err) {
             if (err.name === 'AbortError') showToast('Download cancelled');
             else showToast(err.message || 'Download failed');
         } finally {
             state.dlAbortController = null;
+            state.activeDownloadRegionId = null;
+            bar.classList.remove('indeterminate');
             progWrap.classList.add('hidden');
             $('btn-download-region').disabled = false;
+            await refreshOfflineModal();
         }
     }
 
@@ -2580,18 +2755,88 @@
         });
 
         $('btn-download-region').addEventListener('click', () => {
-            const c = map.getCenter();
+            const center = state.offlinePickCenter
+                ? { lat: state.offlinePickCenter.lat, lng: state.offlinePickCenter.lon }
+                : map.getCenter();
             const customName = $('offline-region-name').value.trim();
-            startRegionDownload(c.lat, c.lng, customName, state.selectedRadius);
+            startRegionDownload(center.lat, center.lng, customName, state.selectedRadius);
         });
         $('btn-cancel-download').addEventListener('click', () => {
+            if (state.activeDownloadRegionId) mapStore.cancelDownload(state.activeDownloadRegionId);
             if (state.dlAbortController) state.dlAbortController.abort();
         });
-        $('btn-clear-tile-cache').addEventListener('click', async () => {
-            await mapStore.clearTileCache();
-            await refreshOfflineModal();
-            showToast('Temporary tile cache cleared');
+        $('btn-clear-tile-cache').addEventListener('click', () => {
+            requestOfflineConfirm({
+                text: 'Clear all temporary cached map tiles?',
+                confirmLabel: 'Clear',
+                onConfirm: async () => {
+                    await mapStore.clearTileCache();
+                    await refreshOfflineModal();
+                    showToast('Temporary tile cache cleared');
+                }
+            });
         });
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').addEventListener('change', async (e) => {
+                const nextQuota = parseInt(e.target.value, 10);
+                if (Number.isFinite(nextQuota)) {
+                    await mapStore.setTotalQuotaBytes(nextQuota);
+                    await refreshOfflineModal();
+                    showToast(`Offline limit set to ${formatBytes(nextQuota)}`);
+                }
+            });
+        }
+        if ($('btn-select-on-map')) {
+            $('btn-select-on-map').addEventListener('click', () => {
+                state.selectingOnMap = true;
+                state.pickTarget = 'offline_center';
+                $('offline-modal').classList.add('hidden');
+                showToast('Tap map to choose offline region center');
+            });
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').addEventListener('click', async () => {
+                state.showCoverageOverlay = !state.showCoverageOverlay;
+                await refreshOfflineModal();
+            });
+        }
+        if ($('btn-offline-confirm-no')) {
+            $('btn-offline-confirm-no').addEventListener('click', clearOfflineConfirm);
+        }
+        if ($('btn-offline-confirm-yes')) {
+            $('btn-offline-confirm-yes').addEventListener('click', async () => {
+                const pending = state.pendingOfflineConfirm;
+                clearOfflineConfirm();
+                if (pending && typeof pending.onConfirm === 'function') {
+                    await pending.onConfirm();
+                }
+            });
+        }
+        if ($('btn-offline-save-rename')) {
+            $('btn-offline-save-rename').addEventListener('click', async () => {
+                if (!state.offlineRenameId) return;
+                const nextName = $('offline-rename-input').value.trim();
+                if (!nextName) {
+                    showToast('Enter a valid name');
+                    return;
+                }
+                try {
+                    const updated = await mapStore.renameRegion(state.offlineRenameId, nextName);
+                    state.offlineRenameId = null;
+                    $('offline-rename-bar').classList.add('hidden');
+                    await refreshOfflineModal();
+                    showToast(`Renamed to ${updated.name}`);
+                } catch (err) {
+                    showToast(err.message || 'Rename failed');
+                }
+            });
+        }
+        if ($('btn-offline-cancel-rename')) {
+            $('btn-offline-cancel-rename').addEventListener('click', () => {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+            });
+        }
 
         $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
         $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
