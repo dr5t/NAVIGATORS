@@ -17,6 +17,8 @@
         uiMode: 'explore',
         pickTarget: 'destination',
         assignAnchorRole: null,
+        savedFilter: 'all',
+        renameTargetId: null,
         selectingOnMap: false,
         navFollowCamera: true,
         voiceEnabled: true,
@@ -1302,53 +1304,111 @@
         }).slice(0, 20).forEach(r => appendSearchResultRow(list, r));
     }
 
-    function appendSearchResultRow(container, item) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'search-result-item';
-        btn.innerHTML = `
-            <div class="result-main">
+    function selectPlaceFromList(item) {
+        mapStore.addRecentSearch(item);
+        if (state.pickTarget !== 'origin' && !state.assignAnchorRole) mapStore.recordRecentDestination(item);
+        $('search-modal').classList.add('hidden');
+        $('saved-modal').classList.add('hidden');
+        if (state.pickTarget === 'origin') {
+            state.selectedOrigin = item;
+            openRouteSelection(true);
+        } else if (state.uiMode === 'route') {
+            state.selectedDest = item;
+            if (destMarker) map.removeLayer(destMarker);
+            destMarker = L.marker([item.lat, item.lon]).addTo(map);
+            openRouteSelection(true);
+        } else {
+            setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');
+        }
+    }
+
+    function appendSearchResultRow(container, item, options = {}) {
+        const row = document.createElement('div');
+        row.className = 'search-result-item';
+        const isSaved = mapStore.isPlaceSaved(item.lat, item.lon);
+        const allowDeleteRecent = Boolean(options.allowDeleteRecent);
+        row.innerHTML = `
+            <button type="button" class="saved-row-main result-main">
                 <div class="result-title"></div>
                 <div class="result-sub"></div>
+            </button>
+            <div class="saved-row-actions">
+                <span class="result-badge"></span>
+                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? '✓' : '+'}</button>
+                ${allowDeleteRecent ? '<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">✕</button>' : ''}
             </div>
-            <span class="result-badge"></span>
         `;
-        btn.querySelector('.result-title').textContent = item.name;
-        btn.querySelector('.result-sub').textContent = item.address || `${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}`;
-        btn.querySelector('.result-badge').textContent = item.badge || 'Place';
-        btn.addEventListener('click', () => {
-            mapStore.addRecentSearch(item);
-            if (state.pickTarget !== 'origin' && !state.assignAnchorRole) mapStore.recordRecentDestination(item);
-            $('search-modal').classList.add('hidden');
-            if (state.pickTarget === 'origin') {
-                state.selectedOrigin = item;
-                openRouteSelection(true);
-            } else if (state.uiMode === 'route') {
-                state.selectedDest = item;
-                if (destMarker) map.removeLayer(destMarker);
-                destMarker = L.marker([item.lat, item.lon]).addTo(map);
-                openRouteSelection(true);
-            } else {
-                setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');
-            }
+        row.querySelector('.result-title').textContent = item.name;
+        row.querySelector('.result-sub').textContent = item.address || `${item.lat.toFixed(4)}, ${item.lon.toFixed(4)}`;
+        row.querySelector('.result-badge').textContent = item.badge || 'Place';
+        row.querySelector('.saved-row-main').addEventListener('click', () => selectPlaceFromList(item));
+        const saveBtn = row.querySelector('.btn-inline-save');
+        saveBtn.addEventListener('click', () => {
+            const nowSaved = mapStore.toggleSavedPlace(item);
+            saveBtn.classList.toggle('active', nowSaved);
+            saveBtn.textContent = nowSaved ? '✓' : '+';
+            saveBtn.setAttribute('aria-label', nowSaved ? 'Remove from saved places' : 'Save place');
+            updateSavedPlaceButton();
+            updateAnchorShortcuts();
+            showToast(nowSaved ? 'Saved to places' : 'Removed from saved places');
         });
-        container.appendChild(btn);
+        if (allowDeleteRecent) {
+            row.querySelector('.btn-inline-del').addEventListener('click', () => {
+                const key = item.key || mapStore._coordKey(item.lat, item.lon);
+                mapStore.deleteRecentDestination(key);
+                mapStore.deleteRecentSearch(key);
+                renderDefaultSearchLists();
+                showToast('Removed from recent history');
+            });
+        }
+        container.appendChild(row);
+    }
+
+    function mergeRecentPlaces() {
+        const seen = new Set();
+        const merged = [];
+        for (const entry of [...mapStore.getRecentDestinations(), ...mapStore.getRecentSearches()]) {
+            const key = entry.key || mapStore._coordKey(entry.lat, entry.lon);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push({ ...entry, key, badge: 'Recent' });
+            if (merged.length >= 20) break;
+        }
+        return merged;
     }
 
     function renderDefaultSearchLists() {
         const list = $('search-results-list');
         list.innerHTML = '';
-        const recents = mapStore.getRecentSearches();
         const saved = mapStore.getSavedPlaces();
-        const combined = [
-            ...saved.slice(0, 5).map(p => ({ ...p, badge: 'Saved' })),
-            ...recents.map(r => ({ ...r, badge: 'Recent' }))
-        ];
-        if (!combined.length) {
+        const recents = mergeRecentPlaces();
+        if (!saved.length && !recents.length) {
             list.innerHTML = '<div class="empty-state">Search any address, road, coordinate, or downloaded place.</div>';
             return;
         }
-        combined.forEach(item => appendSearchResultRow(list, item));
+        if (saved.length) {
+            const h = document.createElement('div');
+            h.className = 'section-label-row';
+            h.innerHTML = '<span>Saved & Favourites</span>';
+            list.appendChild(h);
+            saved.slice(0, 6).forEach(p => {
+                const badge = p.category === 'home' ? 'Home' : p.category === 'work' ? 'Work' : (p.isFavourite ? 'Fav' : 'Saved');
+                appendSearchResultRow(list, { ...p, badge });
+            });
+        }
+        if (recents.length) {
+            const h = document.createElement('div');
+            h.className = 'section-label-row';
+            h.innerHTML = '<span>Recent Destinations</span><button type="button" class="btn-outline-sm btn-search-clear-recent">Clear</button>';
+            h.querySelector('.btn-search-clear-recent').addEventListener('click', () => {
+                mapStore.clearRecentDestinations();
+                mapStore.clearRecentSearches();
+                renderDefaultSearchLists();
+                showToast('Recent history cleared');
+            });
+            list.appendChild(h);
+            recents.slice(0, 8).forEach(r => appendSearchResultRow(list, r, { allowDeleteRecent: true }));
+        }
     }
 
     async function searchNearbyCategory(cat) {
@@ -1529,15 +1589,126 @@
         }
     }
 
-    function renderSavedModal() {
+    function openSavedRename(place) {
+        state.renameTargetId = place.id || place.key;
+        const bar = $('saved-rename-bar');
+        const input = $('saved-rename-input');
+        if (input) input.value = place.name || '';
+        if (bar) bar.classList.remove('hidden');
+        if (input) setTimeout(() => input.focus(), 30);
+    }
+
+    function renderSavedModal(filterOverride) {
+        if (typeof filterOverride === 'string') state.savedFilter = filterOverride;
+        const filter = state.savedFilter || 'all';
+        document.querySelectorAll('.saved-tab-btn').forEach(btn => {
+            const active = btn.dataset.savedFilter === filter;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+
+        const anchorsRow = $('saved-anchors-row');
+        if (anchorsRow) {
+            anchorsRow.innerHTML = '';
+            for (const role of ['home', 'work']) {
+                const label = role === 'home' ? 'Home' : 'Work';
+                const anchor = mapStore.getAnchorPlace(role);
+                const card = document.createElement('div');
+                card.className = 'saved-anchor-card';
+                card.innerHTML = `
+                    <div class="saved-anchor-title"></div>
+                    <div class="saved-anchor-sub"></div>
+                    <div class="anchor-actions">
+                        <button type="button" class="btn-primary-sm btn-anchor-go">${anchor ? 'Go' : 'Set'}</button>
+                        ${anchor ? '<button type="button" class="btn-outline-sm btn-anchor-edit">Edit</button><button type="button" class="btn-outline-sm btn-anchor-remove">Remove</button>' : ''}
+                    </div>
+                `;
+                card.querySelector('.saved-anchor-title').textContent = label;
+                card.querySelector('.saved-anchor-sub').textContent = anchor ? anchor.name : 'Not set';
+                card.querySelector('.btn-anchor-go').addEventListener('click', () => navigateToAnchor(role));
+                if (anchor) {
+                    card.querySelector('.btn-anchor-edit').addEventListener('click', () => {
+                        state.assignAnchorRole = role;
+                        state.pickTarget = 'destination';
+                        $('saved-modal').classList.add('hidden');
+                        updateAnchorShortcuts();
+                        $('search-modal').classList.remove('hidden');
+                        renderDefaultSearchLists();
+                        showToast(`Choose new ${label} location`);
+                    });
+                    card.querySelector('.btn-anchor-remove').addEventListener('click', () => {
+                        mapStore.removeAnchorPlace(role);
+                        updateAnchorShortcuts();
+                        updateSavedPlaceButton();
+                        renderSavedModal();
+                        showToast(`${label} removed`);
+                    });
+                }
+                anchorsRow.appendChild(card);
+            }
+        }
+
         const list = $('saved-places-list');
-        const places = mapStore.getSavedPlaces();
         list.innerHTML = '';
-        if (!places.length) {
-            list.innerHTML = '<div class="empty-state">Tap Save on any destination to bookmark it for offline access.</div>';
+        const clearRecentBtn = $('btn-clear-recent');
+
+        if (filter === 'recent') {
+            const recents = mergeRecentPlaces();
+            if (clearRecentBtn) clearRecentBtn.classList.toggle('hidden', recents.length === 0);
+            if (!recents.length) {
+                list.innerHTML = '<div class="empty-state">No recent destinations yet.</div>';
+                return;
+            }
+            recents.forEach(item => appendSearchResultRow(list, item, { allowDeleteRecent: true }));
             return;
         }
-        places.forEach(p => appendSearchResultRow(list, { ...p, badge: 'Saved' }));
+
+        if (clearRecentBtn) clearRecentBtn.classList.add('hidden');
+        const places = filter === 'favourites' ? mapStore.getFavouritePlaces() : mapStore.getSavedPlaces();
+        if (!places.length) {
+            list.innerHTML = filter === 'favourites'
+                ? '<div class="empty-state">Tap Favourite on any place to star it here.</div>'
+                : '<div class="empty-state">Tap Save on any destination to bookmark it for offline access.</div>';
+            return;
+        }
+
+        places.forEach(p => {
+            const row = document.createElement('div');
+            row.className = 'saved-row-item';
+            const isFav = Boolean(p.isFavourite || p.category === 'favourite');
+            const badge = p.category === 'home' ? 'Home' : p.category === 'work' ? 'Work' : (isFav ? 'Fav' : 'Saved');
+            row.innerHTML = `
+                <button type="button" class="saved-row-main">
+                    <div class="result-title"></div>
+                    <div class="result-sub"></div>
+                </button>
+                <div class="saved-row-actions">
+                    <span class="result-badge"></span>
+                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">★</button>
+                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">✎</button>
+                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">✕</button>
+                </div>
+            `;
+            row.querySelector('.result-title').textContent = p.name;
+            row.querySelector('.result-sub').textContent = p.address || `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`;
+            row.querySelector('.result-badge').textContent = badge;
+            row.querySelector('.saved-row-main').addEventListener('click', () => selectPlaceFromList(p));
+            row.querySelector('.btn-row-fav').addEventListener('click', () => {
+                const nowFav = mapStore.toggleFavouritePlace(p);
+                updateSavedPlaceButton();
+                renderSavedModal();
+                showToast(nowFav ? 'Added to favourites' : 'Removed from favourites');
+            });
+            row.querySelector('.btn-row-rename').addEventListener('click', () => openSavedRename(p));
+            row.querySelector('.btn-row-delete').addEventListener('click', () => {
+                mapStore.deleteSavedPlace(p.id || p.key);
+                updateSavedPlaceButton();
+                updateAnchorShortcuts();
+                renderSavedModal();
+                showToast('Place deleted');
+            });
+            list.appendChild(row);
+        });
     }
 
     function bindEvents() {
@@ -1579,6 +1750,7 @@
         });
 
         $('btn-use-my-location').addEventListener('click', () => {
+            state.assignAnchorRole = null;
             $('search-modal').classList.add('hidden');
             if (state.pickTarget === 'origin') {
                 state.selectedOrigin = null;
@@ -1718,7 +1890,41 @@
             refreshOfflineModal();
         });
         $('btn-close-offline').addEventListener('click', () => $('offline-modal').classList.add('hidden'));
-        $('btn-close-saved').addEventListener('click', () => $('saved-modal').classList.add('hidden'));
+        $('btn-close-saved').addEventListener('click', () => {
+            state.renameTargetId = null;
+            if ($('saved-rename-bar')) $('saved-rename-bar').classList.add('hidden');
+            $('saved-modal').classList.add('hidden');
+        });
+        document.querySelectorAll('.saved-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
+        });
+        $('btn-clear-recent').addEventListener('click', () => {
+            mapStore.clearRecentDestinations();
+            mapStore.clearRecentSearches();
+            renderSavedModal('recent');
+            showToast('Recent history cleared');
+        });
+        $('btn-save-rename').addEventListener('click', () => {
+            if (!state.renameTargetId) return;
+            const nextName = $('saved-rename-input').value.trim();
+            if (!nextName) {
+                showToast('Enter a valid name');
+                return;
+            }
+            const updated = mapStore.renameSavedPlace(state.renameTargetId, nextName);
+            state.renameTargetId = null;
+            $('saved-rename-bar').classList.add('hidden');
+            if (updated) {
+                updateAnchorShortcuts();
+                updateSavedPlaceButton();
+                renderSavedModal();
+                showToast(`Renamed to ${updated.name}`);
+            }
+        });
+        $('btn-cancel-rename').addEventListener('click', () => {
+            state.renameTargetId = null;
+            $('saved-rename-bar').classList.add('hidden');
+        });
 
         document.querySelectorAll('.radius-chip').forEach(chip => {
             chip.addEventListener('click', () => {

@@ -247,6 +247,18 @@
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
                 <h2>Saved Places</h2>
+                <button id="btn-clear-recent" class="btn-outline-sm hidden" type="button">Clear History</button>
+            </div>
+            <div id="saved-anchors-row" class="saved-anchors-row"></div>
+            <div id="saved-filter-tabs" class="saved-filter-tabs" role="tablist" aria-label="Saved place categories">
+                <button class="saved-tab-btn active" data-saved-filter="all" type="button" role="tab" aria-selected="true">All</button>
+                <button class="saved-tab-btn" data-saved-filter="favourites" type="button" role="tab" aria-selected="false">Favourites</button>
+                <button class="saved-tab-btn" data-saved-filter="recent" type="button" role="tab" aria-selected="false">Recent</button>
+            </div>
+            <div id="saved-rename-bar" class="saved-rename-bar hidden">
+                <input id="saved-rename-input" class="text-input" type="text" maxlength="80" placeholder="Rename saved place" aria-label="New place name">
+                <button id="btn-save-rename" class="btn-primary-sm" type="button">Save</button>
+                <button id="btn-cancel-rename" class="btn-outline-sm" type="button">Cancel</button>
             </div>
             <div id="saved-places-list" class="modal-scroll-list"></div>
         </div>

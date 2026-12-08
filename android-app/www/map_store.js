@@ -566,11 +566,16 @@ class XMapsMapStore {
             category: role,
             updatedAt: Date.now()
         };
+        const otherRole = role === 'home' ? 'work' : 'home';
+        const prevList = this.getSavedPlaces();
+        const prevAtKey = prevList.find(p => p.key === anchor.key && p.id !== otherRole);
+        if (prevAtKey && prevAtKey.isFavourite) {
+            anchor.isFavourite = true;
+        }
         if (typeof localStorage !== 'undefined') {
             localStorage.setItem(keyName, JSON.stringify(anchor));
         }
-        const otherRole = role === 'home' ? 'work' : 'home';
-        const existingList = this.getSavedPlaces().filter(p => p.id !== role && p.category !== role && (p.key !== anchor.key || p.id === otherRole));
+        const existingList = prevList.filter(p => p.id !== role && p.category !== role && (p.key !== anchor.key || p.id === otherRole));
         existingList.unshift(anchor);
         this._writeSavedPlaces(existingList);
         return anchor;

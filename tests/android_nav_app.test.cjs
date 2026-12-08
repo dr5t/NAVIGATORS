@@ -1167,3 +1167,146 @@ test('favourites and recent destinations toggle, deduplicate, bound growth, dele
     store.clearRecentSearches();
     assert.equal(store.getRecentSearches().length, 0);
 });
+
+function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = createMockIndexedDb(), online = false, fetchImpl } = {}) {
+    const mapEls = new Map();
+    const mk = (id) => {
+        const sub = new Map();
+        return {
+            id, textContent: '', value: '', checked: false, disabled: false, _html: '',
+            get innerHTML() { return this._html; },
+            set innerHTML(v) { this._html = String(v); if (this._html === '') this.children.length = 0; },
+            style: {}, dataset: {}, children: [],
+            classList: {
+                _s: new Set(),
+                add(c) { this._s.add(c); },
+                remove(c) { this._s.delete(c); },
+                toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
+                contains(c) { return this._s.has(c); }
+            },
+            _h: {},
+            addEventListener(e, fn) { (this._h[e] = this._h[e] || []).push(fn); },
+            _trigger(e, ev = {}) { return Promise.all((this._h[e] || []).map(fn => fn({ stopPropagation() {}, ...ev }))); },
+            appendChild(c) { this.children.push(c); },
+            querySelector(sel) { if (!sub.has(sel)) sub.set(sel, mk(`${id}:${sel}`)); return sub.get(sel); },
+            querySelectorAll() { return []; },
+            focus() {}, setAttribute() {}, removeAttribute() {}
+        };
+    };
+    const getEl = id => { if (!mapEls.has(id)) mapEls.set(id, mk(id)); return mapEls.get(id); };
+    const savedTabAll = mk('saved-tab-all'); savedTabAll.dataset.savedFilter = 'all';
+    const savedTabFav = mk('saved-tab-fav'); savedTabFav.dataset.savedFilter = 'favourites';
+    const savedTabRec = mk('saved-tab-rec'); savedTabRec.dataset.savedFilter = 'recent';
+    const bottomSaved = mk('bottom-saved'); bottomSaved.dataset.tab = 'saved';
+    const bottomExplore = mk('bottom-explore'); bottomExplore.dataset.tab = 'explore';
+    const modeDrive = getEl('mode-drive-btn'); modeDrive.dataset.mode = 'driving';
+    const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
+
+    const ttsCalls = [];
+    let currentLocation = null;
+    const vmContext = vm.createContext({
+        console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
+        RegExp, URLSearchParams, URL, encodeURIComponent,
+        document: {
+            baseURI: 'https://localhost/',
+            readyState: 'complete',
+            hidden: false,
+            body: mk('body'),
+            getElementById: getEl,
+            querySelectorAll: (sel) => {
+                if (sel === '.saved-tab-btn') return [savedTabAll, savedTabFav, savedTabRec];
+                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved];
+                if (sel === '.mode-tab') return [modeDrive, modeWalk];
+                return [];
+            },
+            createElement: (t) => mk(`${t}_${Math.random()}`),
+            addEventListener: () => {}
+        },
+        navigator: { onLine: online, geolocation: { watchPosition() { return 1; }, clearWatch() {} } },
+        localStorage: {
+            getItem: k => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+            setItem: (k, v) => sharedStorage.set(k, String(v)),
+            removeItem: k => sharedStorage.delete(k)
+        },
+        indexedDB: sharedIdb,
+        Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
+        fetch: fetchImpl || (async () => { throw new Error('offline'); }),
+        performance: { now: () => 2000 },
+        setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+        Capacitor: {
+            Plugins: {
+                XMapsTts: { async speak({ text }) { ttsCalls.push(text); }, async stop() {}, async getVoices() { return { voices: [] }; }, async setVoice() {} }
+            }
+        },
+        L: {
+            map: () => ({ setView() {}, panTo() {}, fitBounds() {}, on() {}, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } }),
+            TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
+            polyline: () => ({ addTo() { return this; }, bringToFront() {} }),
+            circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
+            marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {}, on() {} }),
+            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            divIcon: () => ({}), canvas: () => ({}), latLngBounds: c => c
+        },
+        ort: { env: { wasm: {} }, InferenceSession: { create: async () => ({ run: async () => ({}) }) }, Tensor: class {} },
+        window: {}, self: {}, addEventListener: () => {}
+    });
+    vmContext.window = vmContext;
+    vmContext.self = vmContext;
+    vmContext.globalThis = vmContext;
+    for (const rel of [
+        'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+        'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
+    ]) {
+        vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
+    }
+    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, sharedStorage, sharedIdb };
+}
+
+test('saved places UI supports filtering, inline favourite/rename/delete, anchor removal, and clearing history', async () => {
+    const ui = createInteractiveDomHarness();
+    const { ctx, getEl, savedTabFav, savedTabRec, bottomSaved } = ui;
+
+    ctx.window.setDestination(12.9716, 77.5946, 'Library', 'MG Road');
+    await getEl('btn-dest-fav')._trigger('click');
+    assert.equal(getEl('btn-dest-fav').textContent, 'Favourited ★');
+    await getEl('btn-dest-home')._trigger('click');
+
+    ctx.window.setDestination(12.9788, 77.6055, 'Office Tower', 'Whitefield');
+    await getEl('btn-dest-work')._trigger('click');
+
+    await bottomSaved._trigger('click');
+    assert.equal(getEl('saved-modal').classList.contains('hidden'), false);
+    assert.equal(getEl('saved-anchors-row').children.length, 2);
+    assert.equal(getEl('saved-places-list').children.length, 2);
+
+    await savedTabFav._trigger('click');
+    assert.equal(getEl('saved-places-list').children.length, 1);
+
+    const favRow = getEl('saved-places-list').children[0];
+    await favRow.querySelector('.btn-row-rename')._trigger('click');
+    assert.equal(getEl('saved-rename-bar').classList.contains('hidden'), false);
+    getEl('saved-rename-input').value = 'Home Library';
+    await getEl('btn-save-rename')._trigger('click');
+    assert.equal(getEl('saved-rename-bar').classList.contains('hidden'), true);
+    assert.equal(getEl('saved-places-list').children[0].querySelector('.result-title').textContent, 'Home Library');
+
+    const workCard = getEl('saved-anchors-row').children[1];
+    await workCard.querySelector('.btn-anchor-remove')._trigger('click');
+    assert.equal(getEl('saved-anchors-row').children[1].querySelector('.saved-anchor-sub').textContent, 'Not set');
+
+    await getEl('btn-open-search')._trigger('click');
+    assert.ok(getEl('search-results-list').children.length >= 1);
+
+    await savedTabRec._trigger('click');
+    assert.equal(getEl('btn-clear-recent').classList.contains('hidden'), true);
+
+    await bottomSaved._trigger('click');
+    const savedStore = new ctx.XMapsMapStore(100);
+    savedStore.recordRecentDestination({ name: 'Airport', lat: 13.1986, lon: 77.7066 });
+    await savedTabRec._trigger('click');
+    assert.equal(getEl('btn-clear-recent').classList.contains('hidden'), false);
+    assert.equal(getEl('saved-places-list').children.length, 1);
+    await getEl('btn-clear-recent')._trigger('click');
+    assert.equal(savedStore.getRecentDestinations().length, 0);
+});
