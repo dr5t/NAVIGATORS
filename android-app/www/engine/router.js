@@ -63,12 +63,14 @@ class NavigatorsRouter {
             return { success: false, error: 'Invalid start or destination coordinates.' };
         }
 
+        let onlineError = null;
         if (!forceOffline && isOnline) {
             try {
                 const onlineResult = await this.routeOnline(startLat, startLon, endLat, endLon, mode, prefs);
                 if (onlineResult.success) {
                     return onlineResult;
                 }
+                onlineError = onlineResult.error;
             } catch (err) {
             }
         }
@@ -79,9 +81,9 @@ class NavigatorsRouter {
 
         return {
             success: false,
-            error: isOnline
+            error: onlineError || (isOnline
                 ? 'Routing service unavailable and no offline map covers this area.'
-                : 'Offline mode active and no downloaded road map covers this area.'
+                : 'Offline mode active and no downloaded road map covers this area.')
         };
     }
 
@@ -162,10 +164,12 @@ class NavigatorsRouter {
         const forceOffline = Boolean(options.forceOffline);
         const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
 
+        let onlineError = null;
         if (!forceOffline && isOnline) {
             try {
                 const onlineResult = await this.routeOnlineMultiStop(list, mode, prefs);
                 if (onlineResult.success) return onlineResult;
+                onlineError = onlineResult.error;
             } catch (e) {
             }
         }
@@ -176,9 +180,9 @@ class NavigatorsRouter {
 
         return {
             success: false,
-            error: isOnline
+            error: onlineError || (isOnline
                 ? 'Routing service unavailable and no offline map covers all stops.'
-                : 'Offline mode active and no downloaded map covers all stops.'
+                : 'Offline mode active and no downloaded map covers all stops.')
         };
     }
 
@@ -273,6 +277,9 @@ class NavigatorsRouter {
             (data && (data.code === 'InvalidOptions' || data.code === 'InvalidValue'))
         );
         if (unsupportedExclude) {
+            if (prefs.avoidMode === 'strict') {
+                throw new Error('Online provider cannot enforce strict avoidance. Try a downloaded map or choose Prefer Avoid.');
+            }
             excludeApplied = false;
             warnings.push('Online routing provider does not enforce requested road avoidance here; preferences cannot be guaranteed.');
             resp = await fetch(baseQueryUrl, { signal });
@@ -283,7 +290,7 @@ class NavigatorsRouter {
 
     _applyOnlinePreferencePostProcess(routes, prefs, mode, fetchMeta) {
         const warnings = [...fetchMeta.warnings];
-        const distinct = NavigatorsRouter.deduplicateRoutes(routes);
+        const distinct = NavigatorsRouter.deduplicateRoutes(routes).filter(r => !(prefs.avoidMode === 'strict' && prefs.avoidFerries && r.usesFerry));
         if (!distinct.length) return { routes: [], warnings };
 
         if (prefs.avoidFerries && distinct.some(r => r.usesFerry)) {
@@ -837,7 +844,7 @@ class NavigatorsRouter {
             warnings.push('Toll metadata unavailable in downloaded map; toll avoidance cannot be guaranteed.');
         }
         if (firstPass.route.avoidedUsed) {
-            warnings.push('Strict avoidance disconnected; showing penalized fallback path.');
+            warnings.push('Preferred avoidance could not be fully satisfied; showing penalized fallback path.');
         }
 
         const routes = [firstPass.route];

@@ -1975,13 +1975,21 @@ test('Route Prefs PR 2: online alternatives, shortest sorting, supported OSRM ex
     const fallbackRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
         isOnline: true,
         mode: 'driving',
-        routePrefs: { preference: 'fastest', avoidTolls: true, avoidHighways: true }
+        routePrefs: { preference: 'fastest', avoidTolls: true, avoidHighways: true, avoidMode: 'penalty' }
     });
     assert.equal(fallbackRes.success, true);
     assert.equal(fallbackRes.routes[0].distance_m, 5000);
     assert.equal(fallbackRes.routes[0].excludeApplied, false);
     assert.ok(fallbackRes.warnings.some(w => /cannot be guaranteed/i.test(w)));
     assert.ok(urls.some(u => u.includes('exclude=toll,motorway')));
+    const beforeStrict = urls.length;
+    const strictRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true, mode: 'driving',
+        routePrefs: { avoidTolls: true, avoidHighways: true, avoidMode: 'strict' }
+    });
+    assert.equal(strictRes.success, false);
+    assert.match(strictRes.error, /strict avoidance/i);
+    assert.equal(urls.length, beforeStrict + 1);
 });
 
 test('Route Prefs PR 3: offline A* fastest vs shortest, strict avoidance, alternatives, and missing toll warning', async () => {
