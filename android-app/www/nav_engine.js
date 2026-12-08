@@ -85,27 +85,41 @@ class VehicleMotionDetector {
     }
 
     update(accel, gyro, speed, dt = 0.1) {
-        this.accelBuffer.push([...accel]);
-        this.gyroBuffer.push([...gyro]);
+        this.accelBuffer.push([accel[0], accel[1], accel[2]]);
+        this.gyroBuffer.push([gyro[0], gyro[1], gyro[2]]);
         if (this.accelBuffer.length > this.windowSize) {
             this.accelBuffer.shift();
             this.gyroBuffer.shift();
         }
-        if (this.accelBuffer.length < 5) {
+        const n = this.accelBuffer.length;
+        if (n < 5) {
             this.isStationary = false;
             this.motionState = 'UNKNOWN';
             this.motionReason = 'insufficient data';
             return false;
         }
 
-        const accelMags = this.accelBuffer.map(a => Math.hypot(a[0], a[1], a[2]));
-        const accelMean = accelMags.reduce((a, b) => a + b, 0) / accelMags.length;
-        const accelVar = accelMags.reduce((acc, val) => acc + Math.pow(val - accelMean, 2), 0) / accelMags.length;
-        const latestAccelMag = accelMags[accelMags.length - 1];
+        let accelSum = 0;
+        let maxGyro = 0;
+        let latestAccelMag = 0;
+        for (let i = 0; i < n; i++) {
+            const a = this.accelBuffer[i];
+            const am = Math.hypot(a[0], a[1], a[2]);
+            accelSum += am;
+            if (i === n - 1) latestAccelMag = am;
+            const g = this.gyroBuffer[i];
+            const gm = Math.hypot(g[0], g[1], g[2]);
+            if (gm > maxGyro) maxGyro = gm;
+        }
+        const accelMean = accelSum / n;
+        let varSum = 0;
+        for (let i = 0; i < n; i++) {
+            const a = this.accelBuffer[i];
+            const diff = Math.hypot(a[0], a[1], a[2]) - accelMean;
+            varSum += diff * diff;
+        }
+        const accelVar = varSum / n;
         const dynamicAccel = Math.abs(latestAccelMag - this.gravity);
-
-        const gyroMags = this.gyroBuffer.map(g => Math.hypot(g[0], g[1], g[2]));
-        const maxGyro = Math.max(...gyroMags);
 
         const hasGnssSpeed = (speed !== null && speed !== undefined && Number.isFinite(speed));
         if (hasGnssSpeed) {
@@ -229,6 +243,17 @@ class XMapsNavEngine {
         this.powerProfile = 'explore';
         this.backgroundPaused = false;
         this._loopTick = 0;
+        this._aiWarmTick = 0;
+        this._cachedAiVelocity = null;
+        this._onnxInputBuffer = null;
+        this._onnxFeeds = {};
+        this._normMean = [0, 0, 0, 0, 0, 0];
+        this._normInvStd = [1, 1, 1, 1, 1, 1];
+        this._imuPair = [0, 0, 0, 0, 0, 0];
+        this._roadNetworkRev = 0;
+        this._lastMatch = null;
+        this._lastMatchPos = [0, 0];
+        this._lastMatchRev = -1;
 
         if (typeof ort !== 'undefined') {
             ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', document.baseURI).href;
@@ -263,6 +288,8 @@ class XMapsNavEngine {
     setLocalMap(localMap) {
         const currentGeo = this.initialized ? this.toLatLon(this.ekf.getPosition()) : null;
         this.localMap = localMap;
+        this._roadNetworkRev++;
+        this._lastMatch = null;
         this.roadNetwork.segments = [];
         if (localMap && localMap.data && Array.isArray(localMap.data.roads)) {
             for (const road of localMap.data.roads) {
@@ -300,6 +327,9 @@ class XMapsNavEngine {
             }
             this.modelContract = contract;
             this.windowSize = contract.window_size;
+            this._normMean = contract.mean.slice(0, 6);
+            this._normInvStd = contract.std.slice(0, 6).map(v => 1.0 / v);
+            this._onnxInputBuffer = new Float32Array(this.windowSize * 6);
 
             const modelResp = await fetch('./model.onnx');
             if (!modelResp.ok) throw new Error('Failed to load model.onnx');
@@ -412,6 +442,12 @@ class XMapsNavEngine {
             try { await this.nativePlugin.stopSensors(); } catch (e) {}
         }
         this._stopWebFallbackListeners();
+        this.sensorBuffer = [];
+        this.sensorTimes = [];
+        this._cachedAiVelocity = null;
+        this._lastMatch = null;
+        this._onnxFeeds = {};
+        this.motionDetector.reset();
         this._emit('update', {
             status: 'stopped',
             gnss_state: 'STANDBY'
@@ -602,7 +638,10 @@ class XMapsNavEngine {
             this.aligner.feed(this.currentAccel, hasGoodGNSS && gnss.speedKnown ? gnss.speed : -1, currentTime);
             const alignedAccel = this.aligner.rotate(this.currentAccel);
             const alignedGyro = this.aligner.rotate(this.currentGyro);
-            const filteredIMU = this.imuFilter.step([...alignedAccel, ...alignedGyro], dt);
+            const pair = this._imuPair;
+            pair[0] = alignedAccel[0]; pair[1] = alignedAccel[1]; pair[2] = alignedAccel[2];
+            pair[3] = alignedGyro[0]; pair[4] = alignedGyro[1]; pair[5] = alignedGyro[2];
+            const filteredIMU = this.imuFilter.step(pair, dt);
 
             this.sensorBuffer.push(filteredIMU);
             this.sensorTimes.push(currentTime);
@@ -648,6 +687,7 @@ class XMapsNavEngine {
             let aiStatus = 'INACTIVE';
             const expectedRate = this.modelContract?.sample_rate_hz || 10;
             const rateMatches = Math.abs(this.observedEffectiveRate / expectedRate - 1) <= 0.3;
+            const steadyHealthyGnss = hasGoodGNSS && !this.gnssOutageForced && gnssState === 'NORMAL' && gnss.accuracy <= 15;
 
             if (!this.session) {
                 aiStatus = 'MODEL_UNAVAILABLE';
@@ -655,30 +695,52 @@ class XMapsNavEngine {
                 aiStatus = 'BUFFERING';
             } else if (this.zuptActive) {
                 aiStatus = 'STATIONARY_GATED';
+                this._cachedAiVelocity = null;
             } else if (!rateMatches) {
                 aiStatus = 'RATE_MISMATCH';
+            } else if (steadyHealthyGnss && this.powerProfile !== 'nav') {
+                aiStatus = 'STANDBY_GNSS';
+                this._cachedAiVelocity = null;
+            } else if (steadyHealthyGnss && this._cachedAiVelocity && (++this._aiWarmTick % 10 !== 0)) {
+                aiVelocity = this._cachedAiVelocity;
+                aiStatus = 'ACTIVE';
             } else {
                 try {
-                    const flatData = new Float32Array(this.windowSize * 6);
+                    const neededLen = this.windowSize * 6;
+                    if (!this._onnxInputBuffer || this._onnxInputBuffer.length !== neededLen) {
+                        this._onnxInputBuffer = new Float32Array(neededLen);
+                    }
+                    const flatData = this._onnxInputBuffer;
+                    const mean = this.modelContract?.mean || this._normMean;
+                    const invStd = this._normInvStd;
+                    const invReady = invStd && invStd.length === 6 && this.modelContract?.std?.length === 6;
                     for (let i = 0; i < this.windowSize; i++) {
+                        const row = this.sensorBuffer[i];
+                        const base = i * 6;
                         for (let j = 0; j < 6; j++) {
-                            flatData[i * 6 + j] = (this.sensorBuffer[i][j] - (this.modelContract?.mean[j] || 0)) / (this.modelContract?.std[j] || 1);
+                            const scale = invReady ? invStd[j] : (1.0 / (this.modelContract?.std[j] || 1));
+                            flatData[base + j] = (row[j] - (mean[j] || 0)) * scale;
                         }
                     }
                     const tensor = new ort.Tensor('float32', flatData, [1, this.windowSize, 6]);
-                    const feeds = {};
-                    feeds[this.session.inputNames[0]] = tensor;
-                    const results = await this.session.run(feeds);
-                    const v = results[this.session.outputNames[0]].data;
-                    if (v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1])) {
+                    const inName = this.session.inputNames[0];
+                    const outName = this.session.outputNames[0];
+                    this._onnxFeeds[inName] = tensor;
+                    const results = await this.session.run(this._onnxFeeds);
+                    const outTensor = results?.[outName];
+                    const v = outTensor?.data;
+                    if (v && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1])) {
                         const vNorth = this.modelContract?.output_order?.[0] === 'north' ? v[0] : v[1];
                         const vEast = this.modelContract?.output_order?.[0] === 'north' ? v[1] : v[0];
                         aiVelocity = [vEast, vNorth];
+                        this._cachedAiVelocity = aiVelocity;
                         aiStatus = 'ACTIVE';
                         if (!hasGoodGNSS || this.gnssOutageForced) {
                             this.ekf._updateAiVelocity(aiVelocity);
                         }
                     }
+                    if (typeof tensor.dispose === 'function') tensor.dispose();
+                    if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
                 } catch (e) {
                     aiStatus = 'ERROR';
                 }
@@ -718,7 +780,16 @@ class XMapsNavEngine {
             let matchedSegment = null;
             let travelDot = 0;
             if (this.roadNetwork.segments.length > 0) {
-                const match = this.mapMatcher.match(pos, heading);
+                const canReuseMatch = this._lastMatch && this._lastMatchRev === this._roadNetworkRev
+                    && (this.zuptActive || (speed !== null && speed < 0.3))
+                    && Math.hypot(pos[0] - this._lastMatchPos[0], pos[1] - this._lastMatchPos[1]) < 0.5;
+                const match = canReuseMatch ? this._lastMatch : this.mapMatcher.match(pos, heading);
+                if (!canReuseMatch) {
+                    this._lastMatch = match;
+                    this._lastMatchPos[0] = pos[0];
+                    this._lastMatchPos[1] = pos[1];
+                    this._lastMatchRev = this._roadNetworkRev;
+                }
                 matchConfidence = match.confidence;
                 if (match.confidence > 0.8) {
                     matched = true;
