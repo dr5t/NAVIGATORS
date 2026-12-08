@@ -2941,3 +2941,103 @@ test('PR4 active navigation region protection, corrupt region exclusion, and mul
     await new Promise(r => setTimeout(r, 30));
     assert.equal((await store.listRegions()).some(r => r.id === 'reg_south'), false);
 });
+
+test('PR5 offline regression: restart persistence, tile clear confirm, corrupted search exclusion, and outage protection', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store1 = new h1.ctx.XMapsMapStore();
+    await store1.putTile('16/100/200', new h1.ctx.Blob(['tiledata']));
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_valid_1',
+        schemaVersion: 2,
+        name: 'Downtown Core',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 3072,
+        roadCount: 2,
+        poiCount: 1,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                {
+                    id: 'd1', name: 'Liberty Way', highway: 'primary', speed_limit: 50, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('50'),
+                    points: [toLocal(12.9716, 77.5946), toLocal(12.9730, 77.5946)]
+                },
+                {
+                    id: 'd2', name: 'Freedom St', highway: 'primary', speed_limit: 50, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('50'),
+                    points: [toLocal(12.9730, 77.5946), toLocal(12.9750, 77.5946)]
+                }
+            ],
+            pois: [{ id: 'p1', name: 'SafeClinic', category: 'hospital', lat: 12.974, lon: 77.595 }]
+        }
+    }));
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_corrupt_1',
+        name: 'Corrupt Clinic Zone',
+        origin: { lat: 12.9716, lon: 77.5946 },
+        radiusMeters: 1000,
+        bbox: [12.96, 77.58, 12.98, 77.60],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 512,
+        status: 'corrupted',
+        data: { origin, bounds: [12.96, 77.58, 12.98, 77.60], roads: [], pois: [{ id: 'pbad', name: 'BadPOI', category: 'fuel', lat: 12.972, lon: 77.595 }] }
+    }));
+
+    await h1.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    h1.getEl('offline-quota-select').value = String(500 * 1024 * 1024);
+    await h1.getEl('offline-quota-select')._trigger('change', { target: h1.getEl('offline-quota-select') });
+    await h1.getEl('btn-clear-tile-cache')._trigger('click');
+    assert.equal(h1.getEl('offline-confirm-bar').classList.contains('hidden'), false);
+    assert.equal((await store1.getCacheUsage()).tileCount, 1);
+    await h1.getEl('btn-offline-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store1.getCacheUsage()).tileCount, 0);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 30));
+    const store2 = new h2.ctx.XMapsMapStore();
+    assert.equal(store2.getTotalQuotaBytes(), 500 * 1024 * 1024);
+
+    h2.getEl('search-input').value = 'BadPOI';
+    await h2.getEl('search-input')._trigger('input', { target: h2.getEl('search-input') });
+    await new Promise(r => setTimeout(r, 320));
+    assert.equal(h2.getEl('search-results-list').children.some(c => c.querySelector('.result-title').textContent.includes('BadPOI')), false);
+
+    h2.getEl('search-input').value = 'SafeClinic';
+    await h2.getEl('search-input')._trigger('input', { target: h2.getEl('search-input') });
+    await new Promise(r => setTimeout(r, 320));
+    assert.ok(h2.getEl('search-results-list').children.some(c => c.querySelector('.result-title').textContent.includes('SafeClinic')));
+
+    await h2.pushStep(12.9716, 77.5946, 10, 5, 200);
+    h2.ctx.window.setDestination(12.9750, 77.5946, 'End Point', 'Offline');
+    await h2.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h2.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h2.pushStep(12.9720, 77.5946, 0, null, 2000);
+
+    await h2.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const downtownCard = h2.getEl('offline-regions-list').children.find(c => c.querySelector('.region-name').textContent === 'Downtown Core');
+    assert.ok(downtownCard._html.includes('In Use'));
+
+    await h2.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h2.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const afterExitCard = h2.getEl('offline-regions-list').children.find(c => c.querySelector('.region-name').textContent === 'Downtown Core');
+    assert.ok(afterExitCard._html.includes('Ready'));
+});

@@ -74,6 +74,7 @@
     const voice = new VoiceCoach();
     const overspeedMonitor = window.XMapsSpeedLimit ? new window.XMapsSpeedLimit.OverspeedMonitor() : null;
     let lastSpeedHudKey = '';
+    let lastCoverageKey = '';
 
     const $ = (id) => document.getElementById(id);
 
@@ -464,12 +465,22 @@
 
     async function drawOfflineCoverageOverlay(regionsOverride = null) {
         if (!map) return;
+        if (!state.showCoverageOverlay) {
+            lastCoverageKey = 'off';
+            if (coverageGroup) {
+                map.removeLayer(coverageGroup);
+                coverageGroup = null;
+            }
+            return;
+        }
+        const regions = Array.isArray(regionsOverride) ? regionsOverride : await mapStore.listRegions();
+        const key = regions.map(r => `${r.id}:${r.status || 'ready'}:${mapStore.isRegionProtected(r.id) ? 1 : 0}:${(r.bbox || []).join(',')}`).join('|');
+        if (key === lastCoverageKey && coverageGroup) return;
+        lastCoverageKey = key;
         if (coverageGroup) {
             map.removeLayer(coverageGroup);
             coverageGroup = null;
         }
-        if (!state.showCoverageOverlay) return;
-        const regions = Array.isArray(regionsOverride) ? regionsOverride : await mapStore.listRegions();
         const boxes = [];
         regions.forEach(reg => {
             const b = reg?.bbox;
