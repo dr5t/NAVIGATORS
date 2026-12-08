@@ -1,0 +1,12 @@
+{
+  "appId": "app.xmaps.nav",
+  "appName": "X MAPS",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  }
+}

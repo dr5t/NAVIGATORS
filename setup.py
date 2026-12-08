@@ -13,10 +13,7 @@ setup(
         "numpy>=1.24.0",
         "scipy>=1.10.0",
         "pandas>=2.0.0",
-        "PyYAML>=6.0",
         "matplotlib>=3.7.0",
-        "filterpy>=1.4.5",
-        "geopy>=2.3.0",
         "tqdm>=4.65.0",
     ],
     extras_require={

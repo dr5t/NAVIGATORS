@@ -1374,13 +1374,6 @@
     }
   });
 
-  function resolveApiUrl() {
-    if (window.XMAPS_API_BASE) {
-      return `${window.XMAPS_API_BASE.replace(/\/$/, '')}/api/v1/preregistrations`;
-    }
-    return '/api/v1/preregistrations';
-  }
-
   if (emailInput) {
     emailInput.addEventListener('input', clearFeedback);
   }
@@ -1403,7 +1396,8 @@
       setSubmitLabel('Joining list...');
 
       try {
-        const res = await fetch(resolveApiUrl(), {
+        const res = await fetch('/api/v1/preregistrations', {
+          signal: AbortSignal.timeout(15000),
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

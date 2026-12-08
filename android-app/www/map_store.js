@@ -1,0 +1,358 @@
+class XMapsMapStore {
+    constructor(tileLimitBytes = 50 * 1024 * 1024) {
+        this.dbName = 'xmaps_storage_v1';
+        this.dbVersion = 1;
+        this.tileLimitBytes = tileLimitBytes;
+        this.db = null;
+        this.memoryTileIndex = new Map();
+    }
+
+    async open() {
+        if (this.db) return this.db;
+        if (typeof indexedDB === 'undefined') return null;
+        return new Promise((resolve, reject) => {
+            const req = indexedDB.open(this.dbName, this.dbVersion);
+            req.onupgradeneeded = (e) => {
+                const db = e.target.result;
+                if (!db.objectStoreNames.contains('tiles')) {
+                    const tileStore = db.createObjectStore('tiles', { keyPath: 'key' });
+                    tileStore.createIndex('lastAccess', 'lastAccess', { unique: false });
+                }
+                if (!db.objectStoreNames.contains('regions')) {
+                    db.createObjectStore('regions', { keyPath: 'id' });
+                }
+                if (!db.objectStoreNames.contains('routes')) {
+                    db.createObjectStore('routes', { keyPath: 'key' });
+                }
+            };
+            req.onsuccess = () => {
+                this.db = req.result;
+                resolve(this.db);
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async _tx(storeName, mode, fn) {
+        const db = await this.open();
+        if (!db) return null;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, mode);
+            const store = tx.objectStore(storeName);
+            const req = fn(store);
+            if (!req) {
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => reject(tx.error);
+                return;
+            }
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async getTile(key) {
+        try {
+            const record = await this._tx('tiles', 'readonly', s => s.get(key));
+            if (record && record.blob) {
+                record.lastAccess = Date.now();
+                this._tx('tiles', 'readwrite', s => s.put(record)).catch(() => {});
+                return record.blob;
+            }
+        } catch (e) {
+        }
+        return null;
+    }
+
+    async putTile(key, blob) {
+        if (!blob || !blob.size) return;
+        try {
+            const stats = await this.getCacheUsage();
+            if (stats.tileBytes + blob.size > this.tileLimitBytes) {
+                await this._evictOldestTiles(Math.max(blob.size, Math.floor(this.tileLimitBytes * 0.2)));
+            }
+            await this._tx('tiles', 'readwrite', s => s.put({
+                key,
+                blob,
+                bytes: blob.size,
+                lastAccess: Date.now()
+            }));
+        } catch (e) {
+        }
+    }
+
+    async _evictOldestTiles(bytesToFree) {
+        const db = await this.open();
+        if (!db) return;
+        return new Promise((resolve) => {
+            const tx = db.transaction('tiles', 'readwrite');
+            const index = tx.objectStore('tiles').index('lastAccess');
+            let freed = 0;
+            index.openCursor().onsuccess = (e) => {
+                const cursor = e.target.result;
+                if (!cursor || freed >= bytesToFree) {
+                    resolve(freed);
+                    return;
+                }
+                const rec = cursor.value;
+                freed += rec.bytes || 0;
+                cursor.delete();
+                cursor.continue();
+            };
+            tx.onerror = () => resolve(freed);
+        });
+    }
+
+    async getCacheUsage() {
+        const db = await this.open();
+        if (!db) return { tileBytes: 0, tileCount: 0, regionBytes: 0, regionCount: 0 };
+        return new Promise((resolve) => {
+            const tx = db.transaction(['tiles', 'regions'], 'readonly');
+            let tileBytes = 0, tileCount = 0, regionBytes = 0, regionCount = 0;
+            tx.objectStore('tiles').openCursor().onsuccess = (e) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    tileBytes += cursor.value.bytes || 0;
+                    tileCount += 1;
+                    cursor.continue();
+                }
+            };
+            tx.objectStore('regions').openCursor().onsuccess = (e) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    regionBytes += cursor.value.sizeBytes || 0;
+                    regionCount += 1;
+                    cursor.continue();
+                }
+            };
+            tx.oncomplete = () => resolve({ tileBytes, tileCount, regionBytes, regionCount });
+            tx.onerror = () => resolve({ tileBytes, tileCount, regionBytes, regionCount });
+        });
+    }
+
+    async clearTileCache() {
+        await this._tx('tiles', 'readwrite', s => s.clear());
+    }
+
+    async listRegions() {
+        try {
+            const all = await this._tx('regions', 'readonly', s => s.getAll());
+            return (all || []).sort((a, b) => new Date(b.downloadedAt) - new Date(a.downloadedAt));
+        } catch (e) {
+            return [];
+        }
+    }
+
+    estimateRegionSizeBytes(radiusMeters) {
+        if (radiusMeters <= 600) return 450 * 1024;
+        if (radiusMeters <= 1200) return 1500 * 1024;
+        return 4800 * 1024;
+    }
+
+    async downloadRegion({ id, name, lat, lon, radiusMeters = 1000, onProgress, signal }) {
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+            throw new Error('Choose a valid geographic center.');
+        }
+
+        const nativePlugin = typeof window !== 'undefined' && window.Capacitor?.Plugins?.XMapsNative;
+        if (nativePlugin) {
+            try {
+                const storage = await nativePlugin.getStorageStats();
+                const needed = this.estimateRegionSizeBytes(radiusMeters) + 20 * 1024 * 1024;
+                if (storage && Number.isFinite(storage.freeBytes) && storage.freeBytes > 0 && storage.freeBytes < needed) {
+                    throw new Error('Insufficient device storage available for this map region.');
+                }
+            } catch (err) {
+                if (err.message && err.message.includes('Insufficient')) throw err;
+            }
+        }
+
+        const existing = await this.listRegions();
+        const duplicate = existing.find((r) => {
+            if (id && r.id === id) return true;
+            if (!r.origin) return false;
+            const dLat = (r.origin.lat - lat) * 111320;
+            const dLon = (r.origin.lon - lon) * 111320 * Math.cos(lat * Math.PI / 180);
+            return Math.hypot(dLat, dLon) < Math.min(r.radiusMeters || 1000, radiusMeters) * 0.35 && Math.abs((r.radiusMeters || 1000) - radiusMeters) < 250;
+        });
+
+        const scale = 6371000 * Math.PI / 180;
+        const dlat = radiusMeters / scale;
+        const dlon = dlat / Math.max(0.2, Math.cos(lat * Math.PI / 180));
+        const bounds = [lat - dlat, lon - dlon, lat + dlat, lon + dlon];
+
+        if (onProgress) onProgress(15, 'Requesting OpenStreetMap road data...');
+        const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
+
+        const resp = await fetch('https://overpass-api.de/api/interpreter', {
+            method: 'POST',
+            body: new URLSearchParams({ data: query }),
+            signal
+        });
+        if (!resp.ok) {
+            throw new Error(`Map server error (${resp.status}). Check connection and retry.`);
+        }
+
+        if (onProgress) onProgress(55, 'Parsing road network & intersections...');
+        const result = await resp.json();
+        if (result.remark) {
+            throw new Error('Map server returned partial data. Try a smaller area.');
+        }
+
+        const roads = (result.elements || [])
+            .filter(el => el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2)
+            .map(way => ({
+                id: String(way.id),
+                name: way.tags?.name || way.tags?.highway || 'Road',
+                speed_limit: parseFloat(way.tags?.maxspeed) || 50.0,
+                one_way: way.tags?.oneway === 'yes',
+                points: way.geometry.map(pt => [
+                    (pt.lon - lon) * scale * Math.cos(lat * Math.PI / 180),
+                    (pt.lat - lat) * scale
+                ])
+            }));
+
+        if (!roads.length) {
+            throw new Error('No roads found in the selected area. Pan to a town or highway corridor.');
+        }
+
+        const categoryMap = {
+            fuel: 'fuel', gas_station: 'fuel',
+            hospital: 'hospital', clinic: 'hospital',
+            pharmacy: 'pharmacy',
+            atm: 'atm', bank: 'atm',
+            parking: 'parking',
+            restaurant: 'restaurant', cafe: 'restaurant', fast_food: 'restaurant',
+            charging_station: 'charging_station'
+        };
+
+        const pois = (result.elements || [])
+            .filter(el => el.type === 'node' && (el.tags?.amenity || el.tags?.charging_station))
+            .map(node => {
+                const raw = node.tags?.amenity || 'charging_station';
+                const cat = categoryMap[raw] || 'landmark';
+                return {
+                    id: String(node.id),
+                    name: node.tags?.name || (cat.charAt(0).toUpperCase() + cat.slice(1).replace('_', ' ')),
+                    category: cat,
+                    lat: node.lat,
+                    lon: node.lon,
+                    source: 'osm'
+                };
+            });
+
+        if (onProgress) onProgress(85, 'Verifying integrity & saving offline package...');
+        const regionData = {
+            origin: { lat, lon },
+            bounds,
+            downloaded_at: new Date().toISOString(),
+            roads,
+            pois
+        };
+        const jsonStr = JSON.stringify(regionData);
+        const sizeBytes = new Blob([jsonStr]).size;
+        const regionRecord = {
+            id: duplicate ? duplicate.id : (id || `reg_${Date.now()}`),
+            name: name || `${lat.toFixed(3)}, ${lon.toFixed(3)}`,
+            origin: { lat, lon },
+            radiusMeters,
+            bbox: bounds,
+            downloadedAt: regionData.downloaded_at,
+            sizeBytes,
+            roadCount: roads.length,
+            poiCount: pois.length,
+            data: regionData
+        };
+
+        await this._tx('regions', 'readwrite', s => s.put(regionRecord));
+        if (onProgress) onProgress(100, 'Offline region saved');
+        return regionRecord;
+    }
+
+    async deleteRegion(id) {
+        await this._tx('regions', 'readwrite', s => s.delete(id));
+    }
+
+    async getRegion(id) {
+        return this._tx('regions', 'readonly', s => s.get(id));
+    }
+
+    async saveActiveRoute(routeBundle) {
+        if (!routeBundle) return;
+        await this._tx('routes', 'readwrite', s => s.put({ key: 'active_route', ...routeBundle, savedAt: Date.now() }));
+    }
+
+    async getActiveRoute() {
+        try {
+            return await this._tx('routes', 'readonly', s => s.get('active_route'));
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async clearActiveRoute() {
+        await this._tx('routes', 'readwrite', s => s.delete('active_route')).catch(() => {});
+    }
+
+    getSavedPlaces() {
+        try {
+            return JSON.parse(localStorage.getItem('xmaps_saved_places') || '[]');
+        } catch {
+            return [];
+        }
+    }
+
+    toggleSavedPlace(place) {
+        const list = this.getSavedPlaces();
+        const key = `${place.lat.toFixed(5)},${place.lon.toFixed(5)}`;
+        const idx = list.findIndex(p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}` === key);
+        let saved = false;
+        if (idx >= 0) {
+            list.splice(idx, 1);
+            saved = false;
+        } else {
+            list.unshift({
+                id: place.id || key,
+                name: place.name,
+                address: place.address || '',
+                lat: place.lat,
+                lon: place.lon,
+                savedAt: Date.now()
+            });
+            saved = true;
+        }
+        localStorage.setItem('xmaps_saved_places', JSON.stringify(list.slice(0, 40)));
+        return saved;
+    }
+
+    isPlaceSaved(lat, lon) {
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+        const key = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+        return this.getSavedPlaces().some(p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}` === key);
+    }
+
+    getRecentSearches() {
+        try {
+            return JSON.parse(localStorage.getItem('xmaps_recent_searches') || '[]');
+        } catch {
+            return [];
+        }
+    }
+
+    addRecentSearch(item) {
+        const list = this.getRecentSearches().filter(r => r.name !== item.name);
+        list.unshift({
+            name: item.name,
+            address: item.address || '',
+            lat: item.lat,
+            lon: item.lon,
+            timestamp: Date.now()
+        });
+        localStorage.setItem('xmaps_recent_searches', JSON.stringify(list.slice(0, 15)));
+    }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = XMapsMapStore;
+} else if (typeof window !== 'undefined') {
+    window.XMapsMapStore = XMapsMapStore;
+}

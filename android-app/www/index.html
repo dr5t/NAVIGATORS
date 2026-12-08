@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#FFFFFF">
+    <title>X MAPS</title>
+    <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <div id="app">
+        <div id="map"></div>
+
+        <header id="top-search-bar" class="top-chrome">
+            <div class="search-pill">
+                <button id="btn-open-settings" class="pill-brand-btn" aria-label="Settings and About X MAPS" title="Settings & About X MAPS">
+                    <img src="./assets/logo.webp" alt="X MAPS" class="brand-logo">
+                </button>
+                <button id="btn-open-search" class="search-trigger" type="button">
+                    <span id="search-placeholder-text">Search here</span>
+                </button>
+                <button id="btn-offline-shortcut" class="pill-icon-btn" aria-label="Offline maps" title="Offline maps">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+            </div>
+
+            <div class="category-chips" id="category-chips">
+                <button class="chip-btn" data-cat="fuel">Fuel</button>
+                <button class="chip-btn" data-cat="parking">Parking</button>
+                <button class="chip-btn" data-cat="restaurant">Restaurants</button>
+                <button class="chip-btn" data-cat="hospital">Hospitals</button>
+                <button class="chip-btn" data-cat="atm">ATM</button>
+            </div>
+
+            <div class="status-micro-row">
+                <span id="pill-gnss" class="micro-pill state-standby"><span class="dot"></span><span id="pill-gnss-text">GPS Standby</span></span>
+                <span id="pill-net" class="micro-pill net-online"><span id="pill-net-text">Online</span></span>
+                <span id="pill-ai" class="micro-pill ai-loading"><span id="pill-ai-text">AI Loading</span></span>
+            </div>
+        </header>
+
+        <header id="nav-maneuver-banner" class="nav-maneuver-banner hidden">
+            <div class="maneuver-main">
+                <div class="maneuver-icon" id="nav-maneuver-icon">
+                    <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </div>
+                <div class="maneuver-copy">
+                    <div id="nav-step-distance" class="maneuver-distance">-- m</div>
+                    <div id="nav-step-instruction" class="maneuver-instruction">Follow route</div>
+                </div>
+            </div>
+            <div id="nav-next-step-strip" class="maneuver-next hidden">
+                <span>Then</span>
+                <span id="nav-next-step-text">Continue</span>
+            </div>
+        </header>
+
+        <header id="route-top-card" class="route-top-card hidden">
+            <div class="route-header-row">
+                <button id="btn-route-back" class="icon-circle-btn" aria-label="Back">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <div class="route-inputs-stack">
+                    <div class="route-point-row">
+                        <span class="point-dot origin-dot"></span>
+                        <button id="btn-pick-origin" class="route-input-btn" type="button">Your location</button>
+                    </div>
+                    <div class="route-point-row">
+                        <span class="point-dot dest-dot"></span>
+                        <button id="btn-pick-dest" class="route-input-btn" type="button">Choose destination</button>
+                    </div>
+                </div>
+                <button id="btn-swap-points" class="icon-circle-btn" aria-label="Swap origin and destination">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                </button>
+            </div>
+            <div class="route-mode-tabs">
+                <button id="mode-drive-btn" class="mode-tab active" data-mode="driving" type="button">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 16H9m10 0h3v-3.15a1 1 0 0 0-.84-.99L16 11l-2.7-3.6a1 1 0 0 0-.8-.4H5.24a2 2 0 0 0-1.8 1.1l-.8 1.63A6 6 0 0 0 2 12.42V16h2"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg>
+                    <span>Drive</span>
+                    <span id="drive-tab-eta" class="mode-tab-eta"></span>
+                </button>
+                <button id="mode-walk-btn" class="mode-tab" data-mode="walking" type="button">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="M13 7l-3 5 3 3-1 6"/><path d="M10 12l-4 2"/><path d="M13 10l4 2"/></svg>
+                    <span>Walk</span>
+                    <span id="walk-tab-eta" class="mode-tab-eta"></span>
+                </button>
+            </div>
+        </header>
+
+        <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite">
+            <span id="status-banner-icon" class="banner-dot"></span>
+            <div class="banner-copy">
+                <strong id="status-banner-title">Dead Reckoning Active</strong>
+                <span id="status-banner-detail">Tracking via AI + IMU sensors</span>
+            </div>
+        </div>
+
+        <div id="permission-card" class="permission-card hidden">
+            <div class="permission-copy">
+                <strong id="permission-title">Location Access Needed</strong>
+                <span id="permission-desc">Allow precise location to lock onto your road position and initialize navigation.</span>
+            </div>
+            <div class="permission-actions">
+                <button id="btn-grant-location" class="btn-primary-sm" type="button">Allow</button>
+                <button id="btn-open-app-settings" class="btn-outline-sm hidden" type="button">App Settings</button>
+            </div>
+        </div>
+
+        <div id="map-controls" class="map-controls">
+            <button id="btn-layers" class="map-fab-round" aria-label="Map layers" title="Map layers">
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+            </button>
+        </div>
+
+        <div id="bottom-fabs" class="bottom-fabs">
+            <button id="btn-recenter" class="map-fab-round" aria-label="Center on my location" title="Center on my location">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/><circle cx="12" cy="12" r="7"/></svg>
+            </button>
+            <button id="btn-directions-fab" class="directions-fab" aria-label="Directions" title="Directions">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+            </button>
+        </div>
+
+        <button id="btn-nav-recenter" class="nav-recenter-pill hidden" type="button">Recenter</button>
+
+        <section id="destination-sheet" class="bottom-sheet hidden" aria-label="Place details">
+            <div id="sheet-drag-handle" class="sheet-drag-area">
+                <div class="sheet-handle"></div>
+            </div>
+            <div class="sheet-content">
+                <div class="sheet-header">
+                    <div>
+                        <h2 id="dest-title" class="sheet-title">Selected Location</h2>
+                        <p id="dest-subtitle" class="sheet-subtitle">Dropped pin</p>
+                    </div>
+                    <button id="btn-close-dest" class="icon-circle-btn" aria-label="Close details">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+                <div class="dest-meta-row">
+                    <span id="dest-distance" class="dest-meta-chip">-- km away</span>
+                    <span id="dest-coords" class="dest-meta-text">--</span>
+                </div>
+                <div class="sheet-actions-row">
+                    <button id="btn-dest-directions" class="btn-primary-pill" type="button">Directions</button>
+                    <button id="btn-dest-save" class="btn-outline-pill" type="button">Save</button>
+                    <button id="btn-dest-download" class="btn-outline-pill" type="button">Download Area</button>
+                </div>
+                <div id="dest-expanded-info" class="dest-expanded-info">
+                    <div class="info-row"><span>Coordinates</span><strong id="dest-expanded-coords">--</strong></div>
+                    <div class="info-row"><span>Offline Coverage</span><strong id="dest-offline-coverage">Not downloaded</strong></div>
+                </div>
+            </div>
+        </section>
+
+        <section id="route-sheet" class="bottom-sheet hidden" aria-label="Route selection">
+            <div class="sheet-drag-area"><div class="sheet-handle"></div></div>
+            <div class="sheet-content">
+                <div id="route-status-text" class="route-status-banner">Finding routes...</div>
+                <div id="route-alternatives-list" class="route-alternatives-list"></div>
+                <div class="route-start-row">
+                    <button id="btn-start-navigation" class="btn-primary-pill full-grow" type="button" disabled>Start</button>
+                </div>
+            </div>
+        </section>
+
+        <section id="active-nav-bar" class="active-nav-bar hidden" aria-label="Navigation summary">
+            <div class="nav-summary-metrics">
+                <div class="nav-primary-eta">
+                    <strong id="nav-rem-time">-- min</strong>
+                    <span id="nav-eta-clock">ETA --:--</span>
+                </div>
+                <div class="nav-secondary-metrics">
+                    <span id="nav-rem-dist">-- km</span>
+                    <span class="sep-dot">·</span>
+                    <span id="nav-live-speed">0 km/h</span>
+                    <span class="sep-dot">·</span>
+                    <span id="nav-mode-badge">GPS</span>
+                </div>
+            </div>
+            <div class="nav-controls-row">
+                <button id="btn-nav-voice" class="icon-circle-btn" aria-label="Toggle voice guidance" title="Voice guidance">
+                    <svg id="icon-voice-on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                    <svg id="icon-voice-off" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                </button>
+                <button id="btn-nav-overview" class="btn-outline-sm" type="button">Overview</button>
+                <button id="btn-exit-navigation" class="btn-danger-pill" type="button">Exit</button>
+            </div>
+        </section>
+
+        <nav id="bottom-nav" class="bottom-nav" aria-label="Main tabs">
+            <button class="bottom-tab active" data-tab="explore" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+                <span>Explore</span>
+            </button>
+            <button class="bottom-tab" data-tab="saved" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                <span>Saved</span>
+            </button>
+            <button class="bottom-tab" data-tab="offline" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Offline</span>
+            </button>
+        </nav>
+
+        <div id="search-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Search destinations">
+            <div class="modal-header-search">
+                <button id="btn-close-search" class="icon-circle-btn" aria-label="Back">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <input id="search-input" type="search" placeholder="Search places, roads, or coordinates" autocomplete="off" enterkeyhint="search">
+                <button id="btn-clear-search" class="icon-circle-btn hidden" aria-label="Clear search">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <div class="search-action-strip">
+                <button id="btn-choose-on-map" class="list-action-row" type="button">
+                    <span class="row-icon blue">◎</span>
+                    <span>Choose on map</span>
+                </button>
+                <button id="btn-use-my-location" class="list-action-row hidden" type="button">
+                    <span class="row-icon blue">⌖</span>
+                    <span>Your current location</span>
+                </button>
+            </div>
+            <div id="search-results-list" class="modal-scroll-list"></div>
+        </div>
+
+        <div id="saved-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Saved places">
+            <div class="modal-header-bar">
+                <button id="btn-close-saved" class="icon-circle-btn" aria-label="Back">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Saved Places</h2>
+            </div>
+            <div id="saved-places-list" class="modal-scroll-list"></div>
+        </div>
+
+        <div id="offline-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Offline maps">
+            <div class="modal-header-bar">
+                <button id="btn-close-offline" class="icon-circle-btn" aria-label="Back">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Offline Maps</h2>
+            </div>
+            <div class="modal-scroll-body">
+                <div class="card-block">
+                    <div class="storage-row">
+                        <span>Device Free Space</span>
+                        <strong id="offline-device-free">Checking...</strong>
+                    </div>
+                    <div class="storage-row">
+                        <span>Temporary Map Tile Cache (Max 50 MB)</span>
+                        <strong id="offline-tile-usage">0 MB</strong>
+                    </div>
+                    <div class="progress-track"><div id="offline-tile-bar" class="progress-fill" style="width:0%"></div></div>
+                    <button id="btn-clear-tile-cache" class="btn-outline-sm" type="button">Clear Cached Tiles</button>
+                </div>
+
+                <div class="card-block">
+                    <h3>Download Region Around Map Center</h3>
+                    <p id="offline-net-warning" class="inline-warning hidden">Internet connection is offline. Reconnect to download or update regions.</p>
+                    <label class="field-label" for="offline-region-name">Region Name</label>
+                    <input id="offline-region-name" class="text-input" type="text" placeholder="Current area">
+                    <div class="radius-row">
+                        <button class="radius-chip" data-radius="1000" type="button">1 km</button>
+                        <button class="radius-chip active" data-radius="2000" type="button">2 km</button>
+                        <button class="radius-chip" data-radius="4000" type="button">4 km</button>
+                    </div>
+                    <div class="storage-row">
+                        <span>Estimated Road & POI Package</span>
+                        <strong id="offline-est-size">~1.5 MB</strong>
+                    </div>
+                    <div id="offline-download-progress" class="hidden">
+                        <div class="progress-track"><div id="offline-dl-bar" class="progress-fill" style="width:0%"></div></div>
+                        <div class="dl-progress-meta">
+                            <span id="offline-dl-status">Preparing...</span>
+                            <button id="btn-cancel-download" class="btn-danger-text" type="button">Cancel</button>
+                        </div>
+                    </div>
+                    <button id="btn-download-region" class="btn-primary-pill full-width" type="button">Download Map Region</button>
+                </div>
+
+                <div class="section-heading">Downloaded Regions</div>
+                <div id="offline-regions-list" class="regions-list"></div>
+            </div>
+        </div>
+
+        <div id="settings-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Settings and About X MAPS">
+            <div class="modal-header-bar">
+                <button id="btn-close-settings" class="icon-circle-btn" aria-label="Back">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Settings & About</h2>
+            </div>
+            <div class="modal-scroll-body">
+                <div class="about-card">
+                    <img src="./assets/logo.webp" alt="X MAPS" class="about-logo">
+                    <div>
+                        <div class="about-title">X MAPS</div>
+                        <div class="about-subtitle">Navigation Without Blind Spots</div>
+                        <div class="about-meta">AI-Inertial Dead Reckoning · EKF + GNSS Monitoring</div>
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <h3>Navigation Preferences</h3>
+                    <div class="setting-row">
+                        <span>Distance Units</span>
+                        <select id="setting-units" class="select-input">
+                            <option value="metric">km / m</option>
+                            <option value="imperial">mi / ft</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <span>Voice Guidance</span>
+                        <input id="setting-voice" type="checkbox" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-step-length">Walking Step Length (m)</label>
+                        <input id="setting-step-length" type="number" min="0.4" max="1.1" step="0.05" value="0.70" class="num-input">
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <h3>GNSS & Inertial Diagnostics</h3>
+                    <div class="diag-row"><span>GNSS State</span><strong id="diag-gnss-state">STANDBY</strong></div>
+                    <div class="diag-row"><span>Fusion Mode</span><strong id="diag-nav-mode">standby</strong></div>
+                    <div class="diag-row"><span>AI Model (ONNX)</span><strong id="diag-ai-status">Initializing</strong></div>
+                    <div class="diag-row"><span>IMU Sensors</span><strong id="diag-imu-status">Checking</strong></div>
+                    <div class="diag-row"><span>ZUPT / Map Match</span><strong id="diag-zupt-map">Idle</strong></div>
+                    <div class="setting-row border-top">
+                        <span>Simulate GNSS Outage (Testing)</span>
+                        <input id="setting-sim-outage" type="checkbox">
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <h3>Attribution & Privacy</h3>
+                    <p class="legal-copy">Map tiles and road/POI data © OpenStreetMap contributors (ODbL). Online routing powered by OSRM. On-device neural velocity inference runs locally via ONNX Runtime WebAssembly without uploading sensor traces.</p>
+                </div>
+            </div>
+        </div>
+
+        <div id="layers-sheet" class="layers-popover hidden" role="dialog" aria-label="Map type">
+            <div class="layers-title">Map Type</div>
+            <div class="layers-grid">
+                <button class="layer-option active" data-layer="standard" type="button">Default</button>
+                <button class="layer-option" data-layer="terrain" type="button">Terrain</button>
+                <button class="layer-option" data-layer="vector" type="button">Offline Vector</button>
+            </div>
+        </div>
+
+        <div id="toast" class="toast hidden"></div>
+    </div>
+
+    <script src="./vendor/leaflet/leaflet.js"></script>
+    <script src="./vendor/onnxruntime/ort.wasm.min.js"></script>
+    <script src="./engine/matrix.js"></script>
+    <script src="./engine/preprocessing.js"></script>
+    <script src="./engine/ekf.js"></script>
+    <script src="./engine/alignment.js"></script>
+    <script src="./engine/map_matcher.js"></script>
+    <script src="./engine/pedestrian.js"></script>
+    <script src="./engine/router.js"></script>
+    <script src="./device_profiler.js"></script>
+    <script src="./local_map.js"></script>
+    <script src="./map_store.js"></script>
+    <script src="./nav_engine.js"></script>
+    <script src="./app.js"></script>
+</body>
+</html>

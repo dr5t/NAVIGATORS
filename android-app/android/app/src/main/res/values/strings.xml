@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">X MAPS</string>
+    <string name="title_activity_main">X MAPS</string>
+    <string name="package_name">app.xmaps.nav</string>
+    <string name="custom_url_scheme">app.xmaps.nav</string>
+</resources>

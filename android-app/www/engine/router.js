@@ -1,0 +1,294 @@
+class NavigatorsRouter {
+    constructor() {
+        this.baseUrl = 'https://router.project-osrm.org/route/v1';
+    }
+
+    async route(startLat, startLon, endLat, endLon, localMap = null, options = {}) {
+        const mode = options.mode === 'walking' ? 'walking' : 'driving';
+        const forceOffline = Boolean(options.forceOffline);
+        const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
+
+        if (!Number.isFinite(startLat) || !Number.isFinite(startLon) ||
+            !Number.isFinite(endLat) || !Number.isFinite(endLon)) {
+            return { success: false, error: 'Invalid start or destination coordinates.' };
+        }
+
+        if (!forceOffline && isOnline) {
+            try {
+                const onlineResult = await this.routeOnline(startLat, startLon, endLat, endLon, mode);
+                if (onlineResult.success) {
+                    return onlineResult;
+                }
+            } catch (err) {
+            }
+        }
+
+        if (localMap && localMap.data && Array.isArray(localMap.data.roads) && localMap.data.roads.length > 0) {
+            return this.routeOffline(startLat, startLon, endLat, endLon, localMap, mode);
+        }
+
+        return {
+            success: false,
+            error: isOnline
+                ? 'Routing service unavailable and no offline map covers this area.'
+                : 'Offline mode active and no downloaded road map covers this area.'
+        };
+    }
+
+    async routeOnline(startLat, startLon, endLat, endLon, mode = 'driving') {
+        const profile = mode === 'walking' ? 'foot' : 'driving';
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 7000);
+
+        try {
+            const url = `${this.baseUrl}/${profile}/${startLon},${startLat};${endLon},${endLat}?overview=full&geometries=geojson&steps=true&alternatives=true`;
+            const resp = await fetch(url, { signal: controller.signal });
+            if (!resp.ok) {
+                return { success: false, error: `Routing service returned ${resp.status}` };
+            }
+            const data = await resp.json();
+            if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
+                return { success: false, error: data.message || 'No route found between points.' };
+            }
+
+            const parsedRoutes = data.routes.map((route) => {
+                const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+                const steps = [];
+                if (route.legs && route.legs[0] && route.legs[0].steps) {
+                    for (const step of route.legs[0].steps) {
+                        const mType = step.maneuver?.type || 'turn';
+                        const mMod = step.maneuver?.modifier || '';
+                        const rName = step.name || 'road';
+                        let instruction = step.maneuver?.instruction;
+                        if (!instruction) {
+                            if (mType === 'depart') instruction = 'Head on ' + rName;
+                            else if (mType === 'arrive') instruction = 'Arrive at destination';
+                            else instruction = `${mType.replace('_', ' ')} ${mMod} onto ${rName}`.replace(/\s+/g, ' ').trim();
+                        }
+                        steps.push({
+                            instruction,
+                            type: mType,
+                            modifier: mMod,
+                            roadName: rName,
+                            distance_m: step.distance,
+                            duration_s: step.duration,
+                            location: [step.maneuver.location[1], step.maneuver.location[0]]
+                        });
+                    }
+                }
+                return {
+                    source: 'osrm_online',
+                    mode,
+                    distance_m: route.distance,
+                    duration_s: route.duration,
+                    coordinates,
+                    steps
+                };
+            });
+
+            const primary = parsedRoutes[0];
+            return {
+                success: true,
+                source: primary.source,
+                mode,
+                distance_m: primary.distance_m,
+                duration_s: primary.duration_s,
+                coordinates: primary.coordinates,
+                steps: primary.steps,
+                routes: parsedRoutes
+            };
+        } catch (e) {
+            return { success: false, error: e.name === 'AbortError' ? 'Route request timed out.' : e.message };
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    routeOffline(startLat, startLon, endLat, endLon, localMap, mode = 'driving') {
+        const roads = localMap.data.roads;
+        const origin = localMap.data.origin;
+        const metersPerDegree = localMap.metersPerDegree;
+        const lonScale = localMap.lonScale;
+        const assumedSpeedMps = mode === 'walking' ? 1.35 : 8.33;
+
+        const startENU = [(startLon - origin.lon) * lonScale, (startLat - origin.lat) * metersPerDegree];
+        const endENU = [(endLon - origin.lon) * lonScale, (endLat - origin.lat) * metersPerDegree];
+
+        const snapDist = 18.0;
+        const nodes = [];
+
+        function getOrCreateNode(x, y) {
+            for (let i = 0; i < nodes.length; i++) {
+                const n = nodes[i];
+                const dx = n.x - x, dy = n.y - y;
+                if (dx * dx + dy * dy <= snapDist * snapDist) {
+                    return n.id;
+                }
+            }
+            const id = nodes.length;
+            nodes.push({ id, x, y, neighbors: [] });
+            return id;
+        }
+
+        for (const road of roads) {
+            if (!road.points || road.points.length < 2) continue;
+            let prevNodeId = getOrCreateNode(road.points[0][0], road.points[0][1]);
+            for (let i = 1; i < road.points.length; i++) {
+                const currNodeId = getOrCreateNode(road.points[i][0], road.points[i][1]);
+                if (currNodeId !== prevNodeId) {
+                    const dx = nodes[currNodeId].x - nodes[prevNodeId].x;
+                    const dy = nodes[currNodeId].y - nodes[prevNodeId].y;
+                    const dist = Math.hypot(dx, dy);
+                    nodes[prevNodeId].neighbors.push({ id: currNodeId, dist, roadName: road.name });
+                    nodes[currNodeId].neighbors.push({ id: prevNodeId, dist, roadName: road.name });
+                }
+                prevNodeId = currNodeId;
+            }
+        }
+
+        if (nodes.length < 2) {
+            return { success: false, error: 'Insufficient local road vertices to compute offline route.' };
+        }
+
+        let startNode = -1, endNode = -1;
+        let minStartDist = Infinity, minEndDist = Infinity;
+
+        for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            const dStart = Math.hypot(n.x - startENU[0], n.y - startENU[1]);
+            const dEnd = Math.hypot(n.x - endENU[0], n.y - endENU[1]);
+            if (dStart < minStartDist) { minStartDist = dStart; startNode = i; }
+            if (dEnd < minEndDist) { minEndDist = dEnd; endNode = i; }
+        }
+
+        if (minStartDist > 850 || minEndDist > 850) {
+            return { success: false, error: 'Offline routing covers downloaded regions only. Download this area first.' };
+        }
+
+        if (startNode === endNode) {
+            const total = Math.round(minStartDist + minEndDist);
+            const routeObj = {
+                source: 'local_astar',
+                mode,
+                distance_m: total,
+                duration_s: Math.max(10, Math.round(total / assumedSpeedMps)),
+                coordinates: [[startLat, startLon], [endLat, endLon]],
+                steps: [{ instruction: 'Arrive at destination', type: 'arrive', modifier: '', distance_m: total, duration_s: 10, location: [endLat, endLon] }]
+            };
+            return { success: true, ...routeObj, routes: [routeObj] };
+        }
+
+        const openSet = new Set([startNode]);
+        const cameFrom = new Map();
+        const cameFromEdge = new Map();
+
+        const gScore = new Float64Array(nodes.length).fill(Infinity);
+        gScore[startNode] = 0;
+
+        const fScore = new Float64Array(nodes.length).fill(Infinity);
+        fScore[startNode] = Math.hypot(nodes[startNode].x - nodes[endNode].x, nodes[startNode].y - nodes[endNode].y);
+
+        let iterations = 0;
+        const maxIterations = 24000;
+
+        while (openSet.size > 0 && iterations++ < maxIterations) {
+            let current = -1;
+            let lowestF = Infinity;
+            for (const nodeId of openSet) {
+                if (fScore[nodeId] < lowestF) {
+                    lowestF = fScore[nodeId];
+                    current = nodeId;
+                }
+            }
+
+            if (current === endNode) {
+                const pathNodeIds = [current];
+                while (cameFrom.has(current)) {
+                    current = cameFrom.get(current);
+                    pathNodeIds.unshift(current);
+                }
+
+                const coords = [[startLat, startLon]];
+                let totalDist = minStartDist;
+
+                for (let i = 0; i < pathNodeIds.length; i++) {
+                    const n = nodes[pathNodeIds[i]];
+                    const lat = origin.lat + n.y / metersPerDegree;
+                    const lon = origin.lon + n.x / lonScale;
+                    coords.push([lat, lon]);
+                }
+                coords.push([endLat, endLon]);
+                totalDist += gScore[endNode] + minEndDist;
+
+                const steps = [{
+                    instruction: 'Start along local street',
+                    type: 'depart',
+                    modifier: '',
+                    distance_m: minStartDist,
+                    duration_s: Math.round(minStartDist / assumedSpeedMps),
+                    location: coords[0]
+                }];
+                let lastRoad = '';
+                for (let i = 1; i < pathNodeIds.length - 1; i++) {
+                    const edge = cameFromEdge.get(pathNodeIds[i]);
+                    if (edge && edge.roadName && edge.roadName !== lastRoad) {
+                        lastRoad = edge.roadName;
+                        steps.push({
+                            instruction: `Continue on ${edge.roadName}`,
+                            type: 'continue',
+                            modifier: 'straight',
+                            roadName: edge.roadName,
+                            distance_m: edge.dist,
+                            duration_s: Math.round(edge.dist / assumedSpeedMps),
+                            location: coords[i]
+                        });
+                    }
+                }
+                steps.push({
+                    instruction: 'Arrive at destination',
+                    type: 'arrive',
+                    modifier: '',
+                    distance_m: minEndDist,
+                    duration_s: Math.round(minEndDist / assumedSpeedMps),
+                    location: [endLat, endLon]
+                });
+
+                const routeObj = {
+                    source: 'local_astar',
+                    mode,
+                    distance_m: Math.round(totalDist),
+                    duration_s: Math.max(15, Math.round(totalDist / assumedSpeedMps)),
+                    coordinates: coords,
+                    steps
+                };
+                return { success: true, ...routeObj, routes: [routeObj] };
+            }
+
+            openSet.delete(current);
+            const currNode = nodes[current];
+            for (const neighbor of currNode.neighbors) {
+                const neighborId = neighbor.id;
+                const tentativeG = gScore[current] + neighbor.dist;
+                if (tentativeG < gScore[neighborId]) {
+                    cameFrom.set(neighborId, current);
+                    cameFromEdge.set(neighborId, neighbor);
+                    gScore[neighborId] = tentativeG;
+                    const h = Math.hypot(nodes[neighborId].x - nodes[endNode].x, nodes[neighborId].y - nodes[endNode].y);
+                    fScore[neighborId] = tentativeG + h;
+                    openSet.add(neighborId);
+                }
+            }
+        }
+
+        return {
+            success: false,
+            error: 'No connected path found within the downloaded local road network.'
+        };
+    }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = NavigatorsRouter;
+} else if (typeof window !== 'undefined') {
+    window.NavigatorsRouter = NavigatorsRouter;
+}
