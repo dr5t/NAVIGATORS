@@ -11,8 +11,50 @@ class NavigatorsRouter {
         this.baseUrl = 'https://router.project-osrm.org/route/v1';
     }
 
+    static normalizePreferences(options = {}) {
+        const src = options?.routePrefs || options?.preferences || options || {};
+        return {
+            preference: src.preference === 'shortest' ? 'shortest' : 'fastest',
+            avoidTolls: Boolean(src.avoidTolls),
+            avoidHighways: Boolean(src.avoidHighways),
+            avoidFerries: Boolean(src.avoidFerries),
+            avoidMode: src.avoidMode === 'penalty' ? 'penalty' : 'strict'
+        };
+    }
+
+    static summarizeViaRoads(steps) {
+        const roadTotals = new Map();
+        for (const s of steps || []) {
+            const name = typeof s?.roadName === 'string' ? s.roadName.trim() : '';
+            if (!name || name.toLowerCase() === 'road') continue;
+            const d = Number.isFinite(s.distance_m) ? s.distance_m : 0;
+            roadTotals.set(name, (roadTotals.get(name) || 0) + d);
+        }
+        const ranked = Array.from(roadTotals.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 2)
+            .map(([name]) => name);
+        return ranked.length ? `Via ${ranked.join(' & ')}` : '';
+    }
+
+    static deduplicateRoutes(routes) {
+        const out = [];
+        for (const r of routes || []) {
+            if (!r || !Array.isArray(r.coordinates) || r.coordinates.length < 2) continue;
+            const duplicate = out.some(existing =>
+                existing.routeId === r.routeId ||
+                (Math.abs((existing.distance_m || 0) - (r.distance_m || 0)) < 25 &&
+                 Math.abs((existing.duration_s || 0) - (r.duration_s || 0)) < 5 &&
+                 existing.viaSummary === r.viaSummary)
+            );
+            if (!duplicate) out.push(r);
+        }
+        return out;
+    }
+
     async route(startLat, startLon, endLat, endLon, localMap = null, options = {}) {
         const mode = options.mode === 'walking' ? 'walking' : 'driving';
+        const prefs = NavigatorsRouter.normalizePreferences(options);
         const forceOffline = Boolean(options.forceOffline);
         const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
 
@@ -23,7 +65,7 @@ class NavigatorsRouter {
 
         if (!forceOffline && isOnline) {
             try {
-                const onlineResult = await this.routeOnline(startLat, startLon, endLat, endLon, mode);
+                const onlineResult = await this.routeOnline(startLat, startLon, endLat, endLon, mode, prefs);
                 if (onlineResult.success) {
                     return onlineResult;
                 }
@@ -32,7 +74,7 @@ class NavigatorsRouter {
         }
 
         if (localMap && localMap.data && Array.isArray(localMap.data.roads) && localMap.data.roads.length > 0) {
-            return this.routeOffline(startLat, startLon, endLat, endLon, localMap, mode);
+            return this.routeOffline(startLat, startLon, endLat, endLon, localMap, mode, prefs);
         }
 
         return {
@@ -116,19 +158,20 @@ class NavigatorsRouter {
         }
 
         const mode = options.mode === 'walking' ? 'walking' : 'driving';
+        const prefs = NavigatorsRouter.normalizePreferences(options);
         const forceOffline = Boolean(options.forceOffline);
         const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
 
         if (!forceOffline && isOnline) {
             try {
-                const onlineResult = await this.routeOnlineMultiStop(list, mode);
+                const onlineResult = await this.routeOnlineMultiStop(list, mode, prefs);
                 if (onlineResult.success) return onlineResult;
             } catch (e) {
             }
         }
 
         if (localMap && localMap.data && Array.isArray(localMap.data.roads) && localMap.data.roads.length > 0) {
-            return this.routeOfflineMultiStop(list, localMap, mode);
+            return this.routeOfflineMultiStop(list, localMap, mode, prefs);
         }
 
         return {
@@ -203,25 +246,95 @@ class NavigatorsRouter {
         };
     }
 
-    async routeOnline(startLat, startLon, endLat, endLon, mode = 'driving') {
+    _buildOsrmExcludeClasses(prefs, mode) {
+        if (mode !== 'driving') return [];
+        const classes = [];
+        if (prefs.avoidTolls) classes.push('toll');
+        if (prefs.avoidHighways) classes.push('motorway');
+        if (prefs.avoidFerries) classes.push('ferry');
+        return classes;
+    }
+
+    async _fetchOsrmWithPreference(baseQueryUrl, prefs, mode, signal) {
+        const warnings = [];
+        const excludeClasses = this._buildOsrmExcludeClasses(prefs, mode);
+        let excludeApplied = excludeClasses.length > 0;
+        const primaryUrl = excludeClasses.length
+            ? `${baseQueryUrl}&exclude=${excludeClasses.join(',')}`
+            : baseQueryUrl;
+
+        let resp = await fetch(primaryUrl, { signal });
+        let data = null;
+        if (resp.ok) {
+            data = await resp.json();
+        }
+        const unsupportedExclude = excludeClasses.length > 0 && (
+            resp.status === 400 ||
+            (data && (data.code === 'InvalidOptions' || data.code === 'InvalidValue'))
+        );
+        if (unsupportedExclude) {
+            excludeApplied = false;
+            warnings.push('Online routing provider does not enforce requested road avoidance here; preferences cannot be guaranteed.');
+            resp = await fetch(baseQueryUrl, { signal });
+            data = resp.ok ? await resp.json() : null;
+        }
+        return { resp, data, excludeApplied, excludeRequested: excludeClasses.length > 0, warnings };
+    }
+
+    _applyOnlinePreferencePostProcess(routes, prefs, mode, fetchMeta) {
+        const warnings = [...fetchMeta.warnings];
+        const distinct = NavigatorsRouter.deduplicateRoutes(routes);
+        if (!distinct.length) return { routes: [], warnings };
+
+        if (prefs.avoidFerries && distinct.some(r => r.usesFerry)) {
+            if (!warnings.some(w => w.includes('ferr'))) {
+                warnings.push('Provider returned a ferry segment despite avoid ferries setting.');
+            }
+        }
+        if (mode === 'walking' && prefs.avoidTolls) {
+            warnings.push('Toll avoidance applies primarily to vehicle routes.');
+        }
+
+        if (prefs.preference === 'shortest') {
+            distinct.sort((a, b) => (a.distance_m - b.distance_m) || (a.duration_s - b.duration_s));
+            if (distinct.length < 2) {
+                warnings.push('Provider returned 1 fastest route; distinct shortest alternative unavailable online.');
+            }
+        } else {
+            distinct.sort((a, b) => (a.duration_s - b.duration_s) || (a.distance_m - b.distance_m));
+        }
+
+        distinct.forEach((r, idx) => {
+            r.preference = prefs.preference;
+            r.excludeApplied = fetchMeta.excludeApplied;
+            r.isShortest = prefs.preference === 'shortest' && idx === 0;
+            r.isFastest = prefs.preference === 'fastest' && idx === 0;
+        });
+        return { routes: distinct, warnings };
+    }
+
+    async routeOnline(startLat, startLon, endLat, endLon, mode = 'driving', prefsArg = null) {
+        const prefs = NavigatorsRouter.normalizePreferences(prefsArg);
         const profile = mode === 'walking' ? 'foot' : 'driving';
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 7000);
 
         try {
-            const url = `${this.baseUrl}/${profile}/${startLon},${startLat};${endLon},${endLat}?overview=full&geometries=geojson&steps=true&alternatives=true`;
-            const resp = await fetch(url, { signal: controller.signal });
+            const baseQueryUrl = `${this.baseUrl}/${profile}/${startLon},${startLat};${endLon},${endLat}?overview=full&geometries=geojson&steps=true&alternatives=true`;
+            const fetchMeta = await this._fetchOsrmWithPreference(baseQueryUrl, prefs, mode, controller.signal);
+            const { resp, data } = fetchMeta;
             if (!resp.ok) {
                 return { success: false, error: `Routing service returned ${resp.status}` };
             }
-            const data = await resp.json();
-            if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
-                return { success: false, error: data.message || 'No route found between points.' };
+            if (!data || data.code !== 'Ok' || !data.routes || !data.routes.length) {
+                return { success: false, error: data?.message || 'No route found between points.' };
             }
 
-            const parsedRoutes = data.routes.map((route) => {
+            const rawRoutes = data.routes.map((route) => {
                 const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
-                const steps = (route.legs?.[0]?.steps || []).map(s => this._parseOsrmStep(s));
+                const rawSteps = route.legs?.[0]?.steps || [];
+                const usesFerry = rawSteps.some(s => s.mode === 'ferry');
+                const steps = rawSteps.map(s => this._parseOsrmStep(s));
                 return {
                     source: 'osrm_online',
                     mode,
@@ -229,10 +342,13 @@ class NavigatorsRouter {
                     duration_s: route.duration,
                     coordinates,
                     steps,
+                    usesFerry,
+                    viaSummary: NavigatorsRouter.summarizeViaRoads(steps),
                     routeId: NavigatorsRouter.hashRoute(coordinates, 'osrm_online', mode)
                 };
             });
 
+            const { routes: parsedRoutes, warnings } = this._applyOnlinePreferencePostProcess(rawRoutes, prefs, mode, fetchMeta);
             const primary = parsedRoutes[0];
             if (!primary || primary.coordinates.length < 2) {
                 return { success: false, error: 'Routing service returned unusable geometry.' };
@@ -245,7 +361,9 @@ class NavigatorsRouter {
                 duration_s: primary.duration_s,
                 coordinates: primary.coordinates,
                 steps: primary.steps,
-                routes: parsedRoutes
+                routes: parsedRoutes,
+                warnings,
+                preferences: prefs
             };
         } catch (e) {
             return { success: false, error: e.name === 'AbortError' ? 'Route request timed out.' : e.message };
@@ -254,62 +372,79 @@ class NavigatorsRouter {
         }
     }
 
-    async routeOnlineMultiStop(waypoints, mode = 'driving') {
+    async routeOnlineMultiStop(waypoints, mode = 'driving', prefsArg = null) {
+        const prefs = NavigatorsRouter.normalizePreferences(prefsArg);
         const profile = mode === 'walking' ? 'foot' : 'driving';
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 8000);
         try {
             const coordParam = waypoints.map(w => `${w.lon},${w.lat}`).join(';');
-            const url = `${this.baseUrl}/${profile}/${coordParam}?overview=full&geometries=geojson&steps=true`;
-            const resp = await fetch(url, { signal: controller.signal });
+            const baseQueryUrl = `${this.baseUrl}/${profile}/${coordParam}?overview=full&geometries=geojson&steps=true&alternatives=true`;
+            const fetchMeta = await this._fetchOsrmWithPreference(baseQueryUrl, prefs, mode, controller.signal);
+            const { resp, data } = fetchMeta;
             if (!resp.ok) {
                 return { success: false, error: `Routing service returned ${resp.status}` };
             }
-            const data = await resp.json();
-            if (data.code !== 'Ok' || !data.routes?.length) {
-                return { success: false, error: data.message || 'No multi-stop route found.' };
+            if (!data || data.code !== 'Ok' || !data.routes?.length) {
+                return { success: false, error: data?.message || 'No multi-stop route found.' };
             }
-            const route = data.routes[0];
-            const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
-            if (coordinates.length < 2) {
+            const rawRoutes = data.routes.map((route) => {
+                const coordinates = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+                if (coordinates.length < 2) return null;
+                const steps = [];
+                const legs = [];
+                let usesFerry = false;
+                (route.legs || []).forEach((leg, legIndex) => {
+                    const startStepIdx = steps.length;
+                    const rawLegSteps = leg.steps || [];
+                    if (rawLegSteps.some(s => s.mode === 'ferry')) usesFerry = true;
+                    const legSteps = rawLegSteps.map(s => this._parseOsrmStep(s));
+                    if (legIndex < route.legs.length - 1 && legSteps.length) {
+                        const last = legSteps[legSteps.length - 1];
+                        if (last.type === 'arrive') {
+                            const target = waypoints[legIndex + 1];
+                            last.instruction = `Arrive at stop ${legIndex + 1}: ${target?.name || 'Waypoint'}`;
+                        }
+                    }
+                    steps.push(...legSteps);
+                    const wp = waypoints[legIndex + 1];
+                    legs.push({
+                        legIndex,
+                        name: wp?.name || `Stop ${legIndex + 1}`,
+                        lat: wp?.lat,
+                        lon: wp?.lon,
+                        distance_m: Number.isFinite(leg.distance) ? leg.distance : 0,
+                        duration_s: Number.isFinite(leg.duration) ? leg.duration : 0,
+                        startStepIdx,
+                        stepCount: legSteps.length
+                    });
+                });
+                return {
+                    source: 'osrm_online',
+                    mode,
+                    distance_m: route.distance,
+                    duration_s: route.duration,
+                    coordinates,
+                    steps,
+                    legs,
+                    usesFerry,
+                    viaSummary: NavigatorsRouter.summarizeViaRoads(steps),
+                    routeId: NavigatorsRouter.hashRoute(coordinates, 'osrm_online_multi', mode)
+                };
+            }).filter(Boolean);
+
+            const { routes: parsedRoutes, warnings } = this._applyOnlinePreferencePostProcess(rawRoutes, prefs, mode, fetchMeta);
+            const primary = parsedRoutes[0];
+            if (!primary) {
                 return { success: false, error: 'Routing service returned unusable geometry.' };
             }
-            const steps = [];
-            const legs = [];
-            (route.legs || []).forEach((leg, legIndex) => {
-                const startStepIdx = steps.length;
-                const legSteps = (leg.steps || []).map(s => this._parseOsrmStep(s));
-                if (legIndex < route.legs.length - 1 && legSteps.length) {
-                    const last = legSteps[legSteps.length - 1];
-                    if (last.type === 'arrive') {
-                        const target = waypoints[legIndex + 1];
-                        last.instruction = `Arrive at stop ${legIndex + 1}: ${target?.name || 'Waypoint'}`;
-                    }
-                }
-                steps.push(...legSteps);
-                const wp = waypoints[legIndex + 1];
-                legs.push({
-                    legIndex,
-                    name: wp?.name || `Stop ${legIndex + 1}`,
-                    lat: wp?.lat,
-                    lon: wp?.lon,
-                    distance_m: Number.isFinite(leg.distance) ? leg.distance : 0,
-                    duration_s: Number.isFinite(leg.duration) ? leg.duration : 0,
-                    startStepIdx,
-                    stepCount: legSteps.length
-                });
-            });
-            const primary = {
-                source: 'osrm_online',
-                mode,
-                distance_m: route.distance,
-                duration_s: route.duration,
-                coordinates,
-                steps,
-                legs,
-                routeId: NavigatorsRouter.hashRoute(coordinates, 'osrm_online_multi', mode)
+            return {
+                success: true,
+                ...primary,
+                routes: parsedRoutes,
+                warnings,
+                preferences: prefs
             };
-            return { success: true, ...primary, routes: [primary] };
         } catch (e) {
             return { success: false, error: e.name === 'AbortError' ? 'Route request timed out.' : e.message };
         } finally {

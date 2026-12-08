@@ -1912,3 +1912,65 @@ test('Route Prefs PR 1: preference validation, persistence, and summary formatti
     assert.equal(XMapsRoutePrefs.hasAvoidance(raw.routePrefs), true);
     assert.equal(XMapsRoutePrefs.describeSummary(raw.routePrefs), 'Shortest · avoid tolls, ferries');
 });
+
+test('Route Prefs PR 2: online alternatives, shortest sorting, supported OSRM exclude, and fallback warning', async () => {
+    const urls = [];
+    const rt = loadAppRuntime({
+        fetchImpl: async (url) => {
+            const u = String(url);
+            urls.push(u);
+            if (u.includes('exclude=toll,motorway')) {
+                return {
+                    ok: false,
+                    status: 400,
+                    async json() { return { code: 'InvalidOptions' }; }
+                };
+            }
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        code: 'Ok',
+                        routes: [
+                            {
+                                distance: 5000,
+                                duration: 300,
+                                geometry: { coordinates: [[77.59, 12.97], [77.60, 12.98], [77.61, 12.99]] },
+                                legs: [{ steps: [{ distance: 5000, duration: 300, name: 'Expressway', maneuver: { type: 'depart', location: [77.59, 12.97] } }, { distance: 0, duration: 0, name: 'End', maneuver: { type: 'arrive', location: [77.61, 12.99] } }] }]
+                            },
+                            {
+                                distance: 3800,
+                                duration: 360,
+                                geometry: { coordinates: [[77.59, 12.97], [77.595, 12.98], [77.61, 12.99]] },
+                                legs: [{ steps: [{ distance: 3800, duration: 360, name: 'Market Street', maneuver: { type: 'depart', location: [77.59, 12.97] } }, { distance: 0, duration: 0, name: 'End', maneuver: { type: 'arrive', location: [77.61, 12.99] } }] }]
+                            }
+                        ]
+                    };
+                }
+            };
+        }
+    });
+
+    const router = new rt.ctx.window.NavigatorsRouter();
+    const shortRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true,
+        mode: 'driving',
+        routePrefs: { preference: 'shortest' }
+    });
+    assert.equal(shortRes.success, true);
+    assert.equal(shortRes.routes.length, 2);
+    assert.equal(shortRes.routes[0].distance_m, 3800);
+    assert.match(shortRes.routes[0].viaSummary, /Market Street/);
+    assert.match(shortRes.routes[1].viaSummary, /Expressway/);
+
+    const fallbackRes = await router.route(12.97, 77.59, 12.99, 77.61, null, {
+        isOnline: true,
+        mode: 'driving',
+        routePrefs: { preference: 'fastest', avoidTolls: true, avoidHighways: true }
+    });
+    assert.equal(fallbackRes.success, true);
+    assert.equal(fallbackRes.routes[0].distance_m, 5000);
+    assert.equal(fallbackRes.routes[0].excludeApplied, false);
+    assert.ok(fallbackRes.warnings.some(w => /cannot be guaranteed/i.test(w)));
+    assert.ok(urls.some(u => u.includes('exclude=toll,motorway')));
+});
