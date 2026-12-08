@@ -110,6 +110,60 @@
         };
     }
 
+    function resolveActiveTelemetry({ enginePayload, navMode = 'driving', units = 'metric' } = {}) {
+        const isPedestrian = navMode === 'walking' || Boolean(enginePayload?.walking);
+        const rawSpeedMps = Number.isFinite(enginePayload?.speed) ? Math.max(0, enginePayload.speed) : null;
+        const speedKmh = rawSpeedMps !== null ? rawSpeedMps * 3.6 : null;
+        const speedConfident = Boolean(
+            !isPedestrian &&
+            speedKmh !== null &&
+            enginePayload?.speed_confident === true &&
+            enginePayload?.status === 'active'
+        );
+        const useMphUnit = units === 'imperial';
+        const displaySpeed = speedKmh !== null
+            ? Math.round(useMphUnit ? speedKmh * KMH_TO_MPH : speedKmh)
+            : 0;
+        const displaySpeedUnit = useMphUnit ? 'mph' : 'km/h';
+
+        if (isPedestrian) {
+            return {
+                isVehicle: false,
+                limitStatus: 'pedestrian',
+                speedKmh,
+                displaySpeed,
+                displaySpeedUnit,
+                speedConfident: false,
+                limitValid: false,
+                limitKmh: null,
+                limitDisplayValue: '--',
+                limitDisplayUnit: displaySpeedUnit,
+                roadName: ''
+            };
+        }
+
+        const legal = enginePayload?.matched_legal_limit;
+        const limitValid = Boolean(
+            enginePayload?.limit_confident === true &&
+            legal &&
+            legal.valid &&
+            Number.isFinite(legal.valueKmh)
+        );
+        return {
+            isVehicle: true,
+            limitStatus: limitValid ? 'available' : 'unavailable',
+            speedKmh,
+            displaySpeed,
+            displaySpeedUnit,
+            speedConfident,
+            limitValid,
+            limitKmh: limitValid ? legal.valueKmh : null,
+            limitDisplayValue: limitValid ? String(legal.displayValue) : '--',
+            limitDisplayUnit: limitValid ? legal.displayUnit : displaySpeedUnit,
+            roadName: limitValid ? (enginePayload?.matched_road_name || '') : ''
+        };
+    }
+
     const api = {
         MPH_TO_KMH,
         KMH_TO_MPH,
@@ -117,7 +171,8 @@
         parseMaxspeed,
         parseRoadSpeedMetadata,
         resolveSegmentLimit,
-        normalizeSpeedPrefs
+        normalizeSpeedPrefs,
+        resolveActiveTelemetry
     };
 
     if (typeof module !== 'undefined' && module.exports) {

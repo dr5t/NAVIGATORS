@@ -2258,3 +2258,55 @@ test('Speed Limit PR 1: OSM maxspeed parsing (km/h, mph, directional, conditiona
     assert.equal(saved.data.roads[1].legal_speed_limit.displayValue, 30);
     assert.equal(saved.data.roads[1].legal_speed_limit.displayUnit, 'mph');
 });
+
+test('Speed Limit PR 2: confidence-aware resolution, directional headings, unreliable suppression, and pedestrian exclusion', () => {
+    const rt = loadAppRuntime();
+    const { RoadNetwork, GeometricMapMatcher, XMapsSpeedLimit } = rt.ctx.window;
+
+    const net = new RoadNetwork();
+    const metaDir = XMapsSpeedLimit.parseRoadSpeedMetadata({ 'maxspeed:forward': '80', 'maxspeed:backward': '35 mph' });
+    net.addRoad([[0, 0], [0, 200]], 'dir_rd', 'Split Ave', 80, false, {
+        maxspeed_forward: metaDir.legalForward,
+        maxspeed_backward: metaDir.legalBackward,
+        legal_speed_limit: metaDir.legalLimit
+    });
+    net.addRoad([[300, 0], [300, 200]], 'unlabelled', 'County Track', 50, false, {
+        legal_speed_limit: null
+    });
+    net.buildSpatialHash();
+
+    const matcher = new GeometricMapMatcher(net, 30);
+    const northMatch = matcher.match([2, 100], 0);
+    assert.ok(northMatch.confidence > 0.8);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit(northMatch.matched_segment, northMatch.travel_dot).valueKmh, 80);
+
+    const southMatch = matcher.match([2, 100], Math.PI);
+    const southLimit = XMapsSpeedLimit.resolveSegmentLimit(southMatch.matched_segment, southMatch.travel_dot);
+    assert.equal(southLimit.displayValue, 35);
+    assert.equal(southLimit.displayUnit, 'mph');
+
+    const unlabelledMatch = matcher.match([301, 100], 0);
+    assert.equal(XMapsSpeedLimit.resolveSegmentLimit(unlabelledMatch.matched_segment, unlabelledMatch.travel_dot), null);
+
+    const unreliable = XMapsSpeedLimit.resolveActiveTelemetry({
+        navMode: 'driving',
+        enginePayload: {
+            status: 'active',
+            walking: false,
+            speed: 20,
+            speed_confident: false,
+            limit_confident: false,
+            matched_legal_limit: { valid: true, valueKmh: 80, displayValue: 80, displayUnit: 'km/h' }
+        }
+    });
+    assert.equal(unreliable.limitStatus, 'unavailable');
+    assert.equal(unreliable.limitDisplayValue, '--');
+    assert.equal(unreliable.speedConfident, false);
+
+    const pedestrian = XMapsSpeedLimit.resolveActiveTelemetry({
+        navMode: 'walking',
+        enginePayload: { status: 'active', walking: true, speed: 1.4, limit_confident: true, matched_legal_limit: { valid: true, valueKmh: 50, displayValue: 50, displayUnit: 'km/h' } }
+    });
+    assert.equal(pedestrian.limitStatus, 'pedestrian');
+    assert.equal(pedestrian.limitValid, false);
+});
