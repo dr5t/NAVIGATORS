@@ -990,6 +990,11 @@ test('saved places validate coordinates, prevent duplicates, support rename/dele
 
     assert.throws(() => store1.savePlace({ name: 'Bad', lat: 95, lon: 77 }), /valid location/i);
     assert.equal(store1.toggleSavedPlace({ name: 'Bad Lon', lat: 12.9, lon: 185 }), false);
+    for (const invalid of [null, '', '  ', false, [], {}]) {
+        assert.throws(() => store1.savePlace({ lat: invalid, lon: 77 }), /valid location/i);
+        assert.throws(() => store1.savePlace({ lat: 12, lon: invalid }), /valid location/i);
+    }
+    assert.equal(store1.getSavedPlaces().length, 0);
 
     const first = store1.savePlace({ name: '  Central Station  ', address: 'MG Road', lat: 12.9716, lon: 77.5946, category: 'saved' });
     assert.equal(first.created, true);

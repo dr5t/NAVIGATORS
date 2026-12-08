@@ -351,6 +351,8 @@ class XMapsMapStore {
 
     _normalizePlace(place, defaultCategory = 'saved') {
         if (!place || typeof place !== 'object') return null;
+        const validCoordinate = value => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+        if (!validCoordinate(place.lat) || !validCoordinate(place.lon)) return null;
         const lat = Number(place.lat);
         const lon = Number(place.lon);
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
@@ -359,7 +361,7 @@ class XMapsMapStore {
         const key = this._coordKey(lat, lon);
         const rawCat = typeof place.category === 'string' ? place.category.trim().toLowerCase() : '';
         const allowedCats = new Set(['home', 'work', 'favourite', 'saved']);
-        const category = allowedCats.has(rawCat) ? rawCat : defaultCategory;
+        const category = allowedCats.has(rawCat) ? rawCat : (allowedCats.has(defaultCategory) ? defaultCategory : 'saved');
         const rawName = typeof place.name === 'string' ? place.name.trim().slice(0, 80) : '';
         const address = typeof place.address === 'string' ? place.address.trim().slice(0, 160) : '';
         const now = Date.now();
@@ -388,11 +390,13 @@ class XMapsMapStore {
             const raw = JSON.parse(localStorage.getItem('xmaps_saved_places') || '[]');
             if (!Array.isArray(raw)) return [];
             const seen = new Set();
+            const seenIds = new Set();
             const clean = [];
             for (const entry of raw) {
                 const item = this._normalizePlace(entry);
-                if (!item || seen.has(item.key)) continue;
+                if (!item || seen.has(item.key) || seenIds.has(item.id)) continue;
                 seen.add(item.key);
+                seenIds.add(item.id);
                 clean.push(item);
                 if (clean.length >= 50) break;
             }
@@ -413,7 +417,10 @@ class XMapsMapStore {
     }
 
     savePlace(place, options = {}) {
-        const normalized = this._normalizePlace(place, options.category || 'saved');
+        const category = ['home', 'work', 'favourite', 'saved'].includes(options.category) ? options.category : undefined;
+        const normalized = this._normalizePlace(place, category || 'saved');
+        if (normalized && category) normalized.category = category;
+        if (normalized) normalized.isFavourite = options.isFavourite !== undefined ? Boolean(options.isFavourite) : (normalized.isFavourite || normalized.category === 'favourite');
         if (!normalized) {
             throw new Error('Choose a valid location to save.');
         }
@@ -422,7 +429,7 @@ class XMapsMapStore {
         const now = Date.now();
         if (idx >= 0) {
             const existing = list[idx];
-            const preservedCategory = options.category || (existing.category === 'home' || existing.category === 'work' ? existing.category : normalized.category);
+            const preservedCategory = category || (existing.category === 'home' || existing.category === 'work' ? existing.category : normalized.category);
             const updated = {
                 ...existing,
                 ...normalized,
