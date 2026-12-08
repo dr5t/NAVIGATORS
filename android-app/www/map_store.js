@@ -24,6 +24,9 @@ class XMapsMapStore {
                 if (!db.objectStoreNames.contains('routes')) {
                     db.createObjectStore('routes', { keyPath: 'key' });
                 }
+                if (!db.objectStoreNames.contains('corridors')) {
+                    db.createObjectStore('corridors', { keyPath: 'key' });
+                }
             };
             req.onsuccess = () => {
                 this.db = req.result;
@@ -53,6 +56,7 @@ class XMapsMapStore {
     async getTile(key) {
         try {
             const record = await this._tx('tiles', 'readonly', s => s.get(key));
+            if (record && record.pinned) return record.blob;
             if (record && record.blob) {
                 record.lastAccess = Date.now();
                 this._tx('tiles', 'readwrite', s => s.put(record)).catch(() => {});
@@ -63,18 +67,23 @@ class XMapsMapStore {
         return null;
     }
 
-    async putTile(key, blob) {
+    async putTile(key, blob, pinned = false) {
         if (!blob || !blob.size) return;
         try {
-            const stats = await this.getCacheUsage();
-            if (stats.tileBytes + blob.size > this.tileLimitBytes) {
-                await this._evictOldestTiles(Math.max(blob.size, Math.floor(this.tileLimitBytes * 0.2)));
+            const existing = await this._tx('tiles', 'readonly', s => s.get(key));
+            const flags = { pinned: pinned || Boolean(existing && existing.pinned) };
+            if (!flags.pinned) {
+                const stats = await this.getCacheUsage();
+                if (stats.tileBytes + blob.size > this.tileLimitBytes) {
+                    await this._evictOldestTiles(Math.max(blob.size, Math.floor(this.tileLimitBytes * 0.2)));
+                }
             }
             await this._tx('tiles', 'readwrite', s => s.put({
                 key,
                 blob,
                 bytes: blob.size,
-                lastAccess: Date.now()
+                lastAccess: Date.now(),
+                ...flags
             }));
         } catch (e) {
         }
@@ -94,6 +103,10 @@ class XMapsMapStore {
                     return;
                 }
                 const rec = cursor.value;
+                if (rec.pinned) {
+                    cursor.continue();
+                    return;
+                }
                 freed += rec.bytes || 0;
                 cursor.delete();
                 cursor.continue();
@@ -131,6 +144,7 @@ class XMapsMapStore {
 
     async clearTileCache() {
         await this._tx('tiles', 'readwrite', s => s.clear());
+        await this._tx('corridors', 'readwrite', s => s.clear());
     }
 
     async listRegions() {
@@ -284,6 +298,36 @@ class XMapsMapStore {
     async getActiveRoute() {
         try {
             return await this._tx('routes', 'readonly', s => s.get('active_route'));
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async saveNavigation(key, bundle) {
+        await this._tx('routes', 'readwrite', s => s.put({ key, nav: bundle, savedAt: Date.now() }));
+    }
+
+    async getNavigation(key) {
+        try {
+            const record = await this._tx('routes', 'readonly', s => s.get(key));
+            return record ? record.nav : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async clearNavigation(key) {
+        await this._tx('routes', 'readwrite', s => s.delete(key)).catch(() => {});
+    }
+
+    async putCorridor(key, data) {
+        await this._tx('corridors', 'readwrite', s => s.put({ key, bytes: new Blob([JSON.stringify(data)]).size, data }));
+    }
+
+    async getCorridor(key) {
+        try {
+            const record = await this._tx('corridors', 'readonly', s => s.get(key));
+            return record ? record.data : null;
         } catch (e) {
             return null;
         }

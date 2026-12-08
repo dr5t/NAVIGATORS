@@ -54,6 +54,7 @@
                 <span>Then</span>
                 <span id="nav-next-step-text">Continue</span>
             </div>
+            <div id="nav-rerouting" class="nav-rerouting hidden">Rerouting...</div>
         </header>
 
         <header id="route-top-card" class="route-top-card hidden">
@@ -179,6 +180,7 @@
                     <span class="sep-dot">·</span>
                     <span id="nav-mode-badge">GPS</span>
                 </div>
+                <div class="progress-track"><div id="nav-progress-fill" class="progress-fill" style="width:0%"></div></div>
             </div>
             <div class="nav-controls-row">
                 <button id="btn-nav-voice" class="icon-circle-btn" aria-label="Toggle voice guidance" title="Voice guidance">
@@ -365,6 +367,7 @@
     <script src="./engine/map_matcher.js"></script>
     <script src="./engine/pedestrian.js"></script>
     <script src="./engine/router.js"></script>
+    <script src="./engine/route_progress.js"></script>
     <script src="./device_profiler.js"></script>
     <script src="./local_map.js"></script>
     <script src="./map_store.js"></script>

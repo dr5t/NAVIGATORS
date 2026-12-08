@@ -223,6 +223,9 @@ class XMapsNavEngine {
         this.nativePlugin = null;
         this.nativeHandles = [];
         this.watchId = undefined;
+        this.gnssDistance = 0;
+        this.lastGnssSample = null;
+        this.lastGnssAcceptTime = 0;
 
         if (typeof ort !== 'undefined') {
             ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', document.baseURI).href;
@@ -651,6 +654,7 @@ class XMapsNavEngine {
                 }
             }
 
+            let gnssAccepted = false;
             if (hasGoodGNSS && !this.gnssOutageForced) {
                 this.gnssAvailable = true;
                 this.drDuration = 0;
@@ -662,6 +666,8 @@ class XMapsNavEngine {
                     this.ekf.updateGnss(posENU, [vE, vN]);
                     this.lastFusedGnss = gnss;
                 }
+                gnssAccepted = true;
+                this._accumulateGnssDistance(gnss, currentTime);
             } else {
                 this.gnssAvailable = false;
                 this.drDuration = (this.drDuration || 0) + dt;
@@ -677,10 +683,14 @@ class XMapsNavEngine {
             let pos = this.ekf.getPosition();
             let heading = this.ekf.getHeading();
             let matched = false;
+            let matchConfidence = 0;
+            let lateralOffset = null;
             if (this.roadNetwork.segments.length > 0) {
                 const match = this.mapMatcher.match(pos, heading);
+                matchConfidence = match.confidence;
                 if (match.confidence > 0.8) {
                     matched = true;
+                    lateralOffset = typeof match.distance === 'number' ? match.distance : null;
                     if (this.ekf.mode === 'dr') {
                         this.ekf.x[0][0] = 0.9 * this.ekf.x[0][0] + 0.1 * match.snapped_position[0];
                         this.ekf.x[1][0] = 0.9 * this.ekf.x[1][0] + 0.1 * match.snapped_position[1];
@@ -707,12 +717,17 @@ class XMapsNavEngine {
                 position_error: posErr,
                 zupt_active: this.zuptActive,
                 nhc_active: speedMps >= 0.5,
+                motion_state: this.motionDetector.motionState,
                 ai_status: aiStatus,
                 ai_active: Boolean(aiVelocity),
                 buffered_samples: this.sensorBuffer.length,
                 window_size: this.windowSize,
                 map_matched: matched,
+                map_match_confidence: matchConfidence,
+                lateral_offset: lateralOffset,
                 has_imu: hasImu,
+                gnss_accuracy: gnssAccepted ? gnss.accuracy : null,
+                dr_distance: gnssAccepted ? 0 : (this.drDistanceTraveled || 0),
                 low_confidence: !this.gnssAvailable && posErr > 45.0
             });
             return;
@@ -752,6 +767,22 @@ class XMapsNavEngine {
         }
     }
 
+    _accumulateGnssDistance(gnss, currentTime) {
+        const prev = this.lastGnssSample;
+        this.lastGnssSample = { lat: gnss.lat, lon: gnss.lon, t: currentTime };
+        if (!prev || currentTime - prev.t > 10) return;
+        if (this.localMap && (currentTime - this.lastGnssAcceptTime) <= 2.0) {
+            const a = this.localMap.toENU(prev.lat, prev.lon);
+            const b = this.localMap.toENU(gnss.lat, gnss.lon);
+            this.gnssDistance += Math.hypot(b[0] - a[0], b[1] - a[1]);
+        }
+        this.lastGnssAcceptTime = currentTime;
+    }
+
+    getTraveledDistance() {
+        return (this.gnssDistance || 0) + (this.gnssAvailable ? 0 : (this.drDistanceTraveled || 0));
+    }
+
     processWalkingStep() {
         const now = performance.now() / 1000;
         const walker = this.walker;
@@ -787,6 +818,7 @@ class XMapsNavEngine {
             heading: walker.hasHeading(now) || this.gnssAvailable ? walker.heading : null,
             position_error: this.gnssAvailable ? walker.accuracy : 15.0,
             steps: walker.steps,
+            motion_state: walker.hasGps(now) ? 'MOVING' : 'WALKING',
             has_imu: sensorsReady,
             low_confidence: !this.gnssAvailable && !sensorsReady
         });

@@ -1217,12 +1217,48 @@ body.has-sheet .bottom-fabs {
     color: var(--blue-dark);
 }
 
+.user-puck-uncertainty {
+    position: absolute;
+    border-radius: 50%;
+    border: 2px solid var(--amber);
+    background: rgba(227, 116, 0, 0.12);
+    pointer-events: none;
+}
+
+.user-puck-uncertainty-label {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    margin-top: 2px;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.9);
+    border-radius: 8px;
+    padding: 1px 5px;
+    white-space: nowrap;
+}
+
 .user-puck-wrap {
+    position: relative;
     width: 26px;
     height: 26px;
     display: flex;
     align-items: center;
     justify-content: center;
+}
+
+.nav-rerouting {
+    padding: 6px 16px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #FFFFFF;
+    background: rgba(0, 0, 0, 0.22);
+}
+
+.nav-summary-metrics .progress-track {
+    margin-top: 8px;
 }
 
 .user-puck-dot {
