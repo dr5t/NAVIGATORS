@@ -16,6 +16,7 @@
         activeTab: 'explore',
         uiMode: 'explore',
         pickTarget: 'destination',
+        assignAnchorRole: null,
         selectingOnMap: false,
         navFollowCamera: true,
         voiceEnabled: true,
@@ -480,6 +481,11 @@
         $('dest-offline-coverage').textContent = covered ? 'Covered by offline map' : 'Not downloaded';
 
         updateSavedPlaceButton();
+        if (state.assignAnchorRole === 'home' || state.assignAnchorRole === 'work') {
+            const role = state.assignAnchorRole;
+            state.assignAnchorRole = null;
+            assignCurrentDestinationAs(role);
+        }
         setUiMode('destination');
         setSheetHeight('peek');
     }
@@ -492,6 +498,70 @@
         const btn = $('btn-dest-save');
         btn.textContent = saved ? 'Saved' : 'Save';
         btn.classList.toggle('saved', saved);
+        const home = mapStore.getHome();
+        const work = mapStore.getWork();
+        const key = mapStore._coordKey(state.selectedDest.lat, state.selectedDest.lon);
+        const btnHome = $('btn-dest-home');
+        const btnWork = $('btn-dest-work');
+        if (btnHome) {
+            const isHome = Boolean(home && home.key === key);
+            btnHome.textContent = isHome ? 'Home ✓' : 'Set Home';
+            btnHome.classList.toggle('saved', isHome);
+        }
+        if (btnWork) {
+            const isWork = Boolean(work && work.key === key);
+            btnWork.textContent = isWork ? 'Work ✓' : 'Set Work';
+            btnWork.classList.toggle('saved', isWork);
+        }
+    }
+
+    function updateAnchorShortcuts() {
+        const home = mapStore.getHome();
+        const work = mapStore.getWork();
+        const homeLabel = $('shortcut-home-label');
+        const workLabel = $('shortcut-work-label');
+        if (homeLabel) homeLabel.textContent = home ? `Home · ${home.name}` : 'Set Home';
+        if (workLabel) workLabel.textContent = work ? `Work · ${work.name}` : 'Set Work';
+    }
+
+    function assignCurrentDestinationAs(role) {
+        if (!state.selectedDest) return null;
+        let saved;
+        try { saved = mapStore.setAnchorPlace(role, state.selectedDest); }
+        catch (error) { showToast(error.message || 'Could not save location'); return null; }
+        updateSavedPlaceButton();
+        updateAnchorShortcuts();
+        showToast(`${role === 'home' ? 'Home' : 'Work'} saved`);
+        return saved;
+    }
+
+    async function navigateToAnchor(role) {
+        const place = mapStore.getAnchorPlace(role);
+        const label = role === 'home' ? 'Home' : 'Work';
+        if (!place) {
+            state.assignAnchorRole = role;
+            state.pickTarget = 'destination';
+            updateAnchorShortcuts();
+            $('search-modal').classList.remove('hidden');
+            renderDefaultSearchLists();
+            showToast(`Search or choose ${label} on map`);
+            return false;
+        }
+        $('search-modal').classList.add('hidden');
+        $('saved-modal').classList.add('hidden');
+        if (state.uiMode === 'route' && state.pickTarget === 'origin') {
+            state.selectedOrigin = place;
+            await openRouteSelection(true);
+            return true;
+        }
+        setDestination(place.lat, place.lon, place.name, place.address || label);
+        const origin = getCurrentOrigin();
+        if (origin) {
+            await openRouteSelection(true);
+        } else {
+            showToast(`${label} selected · Waiting for GPS to route`);
+        }
+        return true;
     }
 
     function setUiMode(mode) {
@@ -1463,14 +1533,22 @@
 
     function bindEvents() {
         $('btn-open-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
             state.pickTarget = 'destination';
             $('btn-use-my-location').classList.add('hidden');
+            updateAnchorShortcuts();
             $('search-modal').classList.remove('hidden');
             renderDefaultSearchLists();
             setTimeout(() => $('search-input').focus(), 50);
         });
 
-        $('btn-close-search').addEventListener('click', () => $('search-modal').classList.add('hidden'));
+        $('btn-shortcut-home').addEventListener('click', () => navigateToAnchor('home'));
+        $('btn-shortcut-work').addEventListener('click', () => navigateToAnchor('work'));
+
+        $('btn-close-search').addEventListener('click', () => {
+            state.assignAnchorRole = null;
+            $('search-modal').classList.add('hidden');
+        });
         $('btn-clear-search').addEventListener('click', () => {
             $('search-input').value = '';
             $('btn-clear-search').classList.add('hidden');
@@ -1536,8 +1614,11 @@
             if (!state.selectedDest) return;
             const saved = mapStore.toggleSavedPlace(state.selectedDest);
             updateSavedPlaceButton();
+            updateAnchorShortcuts();
             showToast(saved ? 'Saved to places' : 'Removed from saved places');
         });
+        $('btn-dest-home').addEventListener('click', () => assignCurrentDestinationAs('home'));
+        $('btn-dest-work').addEventListener('click', () => assignCurrentDestinationAs('work'));
         $('btn-dest-download').addEventListener('click', () => {
             if (state.selectedDest) {
                 map.setView([state.selectedDest.lat, state.selectedDest.lon], 15);

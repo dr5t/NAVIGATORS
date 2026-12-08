@@ -1020,3 +1020,108 @@ test('saved places validate coordinates, prevent duplicates, support rename/dele
     assert.equal(store2.deleteSavedPlace(first.place.id), true);
     assert.equal(store2.getSavedPlaces().length, 0);
 });
+
+test('home and work anchors support assign, edit, replace, remove, restart persistence, and offline quick routing', async () => {
+    const rt = loadAppRuntime();
+    const store = new rt.ctx.window.XMapsMapStore(100);
+
+    const home1 = store.setHome({ name: 'Home Flat', address: '12th Main', lat: 12.9716, lon: 77.5946 });
+    const work1 = store.setWork({ name: 'Tech Park', address: 'Outer Ring', lat: 12.9797, lon: 77.5946 });
+    assert.equal(home1.category, 'home');
+    assert.equal(work1.category, 'work');
+    assert.equal(store.getSavedPlaces().length, 2);
+
+    const renamedHome = store.renameSavedPlace('home', 'Residence');
+    assert.equal(renamedHome.name, 'Residence');
+    assert.equal(store.getHome().name, 'Residence');
+
+    const home2 = store.setHome({ name: 'New Villa', address: 'Lake Road', lat: 12.9735, lon: 77.5955 });
+    assert.equal(store.getHome().name, 'New Villa');
+    assert.equal(store.getSavedPlaces().filter(p => p.category === 'home').length, 1);
+    assert.equal(home2.key, store._coordKey(12.9735, 77.5955));
+
+    assert.equal(store.removeWork(), true);
+    assert.equal(store.getWork(), null);
+    assert.equal(store.getSavedPlaces().some(p => p.category === 'work'), false);
+
+    store.setWork({ name: 'Same Address', lat: home2.lat, lon: home2.lon });
+    assert.equal(store.getSavedPlaces().filter(p => p.key === home2.key).length, 2);
+    assert.equal(store.removeWork(), true);
+    assert.equal(store.getHome().name, 'New Villa');
+    store.setWork({ name: 'Other Address', lat: 13, lon: 77 });
+    assert.equal(store.toggleSavedPlace({ lat: 13, lon: 77 }), false);
+    assert.equal(store.getWork(), null);
+
+    const mapEls = new Map();
+    const mk = id => {
+        const el = {
+            id, textContent: '', value: '', checked: false, disabled: false, innerHTML: '', style: {}, dataset: {}, children: [],
+            classList: { _s: new Set(), add(c){this._s.add(c);}, remove(c){this._s.delete(c);}, toggle(c,f){ if(f===undefined){if(this._s.has(c))this._s.delete(c);else this._s.add(c);} else if(f)this._s.add(c); else this._s.delete(c); }, contains(c){return this._s.has(c);} },
+            _h: {}, addEventListener(e, fn){(this._h[e]=this._h[e]||[]).push(fn);},
+            _trigger(e, ev={}){ return Promise.all((this._h[e]||[]).map(fn => fn(ev))); },
+            appendChild(c){this.children.push(c);}, querySelector(){return mk('_q');}, querySelectorAll(){return [];},
+            focus(){}, setAttribute(){}, removeAttribute(){}
+        };
+        return el;
+    };
+    const getEl = id => { if (!mapEls.has(id)) mapEls.set(id, mk(id)); return mapEls.get(id); };
+    const sharedStorage = new Map();
+    sharedStorage.set('xmaps_home_place', rt.ctx.localStorage.getItem('xmaps_home_place'));
+    sharedStorage.set('xmaps_saved_places', rt.ctx.localStorage.getItem('xmaps_saved_places'));
+
+    const vmContext = vm.createContext({
+        console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
+        RegExp, URLSearchParams, URL, encodeURIComponent,
+        self: {},
+        document: {
+            baseURI: 'https://localhost/',
+            readyState: 'complete',
+            hidden: false,
+            body: mk('body'),
+            getElementById: getEl,
+            querySelectorAll: () => [],
+            createElement: (t) => mk(t),
+            addEventListener: () => {}
+        },
+        navigator: { onLine: false, geolocation: { watchPosition(){ return 1; }, clearWatch(){} } },
+        localStorage: {
+            getItem: k => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+            setItem: (k, v) => sharedStorage.set(k, String(v)),
+            removeItem: k => sharedStorage.delete(k)
+        },
+        indexedDB: createMockIndexedDb(),
+        Blob: class MockBlob { constructor(p=[]){ this.size = Buffer.byteLength(p.join('')); } },
+        fetch: async () => { throw new Error('offline'); },
+        performance: { now: () => 1000 },
+        setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+        L: {
+            map: () => ({ setView(){}, panTo(){}, fitBounds(){}, on(){}, addLayer(){}, removeLayer(){}, hasLayer(){return false;}, getCenter(){return {lat:12.9716,lng:77.5946};}, getZoom(){return 16;} }),
+            TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
+            polyline: () => ({ addTo(){return this;}, bringToFront(){} }),
+            circleMarker: () => ({ addTo(){return this;}, setLatLng(){} }),
+            marker: () => ({ addTo(){return this;}, setLatLng(){}, setIcon(){}, on(){} }),
+            featureGroup: () => ({ addTo(){return this;}, bringToBack(){}, bringToFront(){} }),
+            divIcon: () => ({}),
+            canvas: () => ({}),
+            latLngBounds: c => c
+        },
+        ort: { env: { wasm: {} }, InferenceSession: { create: async () => ({ run: async () => ({}) }) }, Tensor: class {} },
+        window: {},
+        addEventListener: () => {}
+    });
+    vmContext.window = vmContext;
+    vmContext.self = vmContext;
+    vmContext.globalThis = vmContext;
+    for (const rel of [
+        'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+        'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
+    ]) {
+        vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
+    }
+    await getEl('btn-open-search')._trigger('click');
+    assert.equal(getEl('shortcut-home-label').textContent, 'Home · New Villa');
+    await getEl('btn-shortcut-home')._trigger('click');
+    assert.equal(getEl('dest-title').textContent, 'New Villa');
+    assert.equal(getEl('btn-dest-home').textContent, 'Home ✓');
+});
