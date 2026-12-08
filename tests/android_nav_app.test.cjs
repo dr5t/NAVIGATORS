@@ -1162,6 +1162,8 @@ test('favourites and recent destinations toggle, deduplicate, bound growth, dele
     store.addRecentSearch({ name: 'Park', lat: 12.975, lon: 77.595 });
     assert.equal(store.deleteRecentSearch('12.97500,77.59500'), true);
     store.addRecentSearch({ name: 'Mall', lat: 12.976, lon: 77.596 });
+    store.addRecentSearch({ name: 'Mall', lat: 13.976, lon: 78.596 });
+    assert.equal(store.getRecentSearches().length, 2);
     store.clearRecentSearches();
     assert.equal(store.getRecentSearches().length, 0);
 });

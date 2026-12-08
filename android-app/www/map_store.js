@@ -626,7 +626,7 @@ class XMapsMapStore {
             ...normalized,
             timestamp: Date.now()
         };
-        const list = this.getRecentSearches().filter(r => r.key !== entry.key && r.name !== entry.name);
+        const list = this.getRecentSearches().filter(r => r.key !== entry.key);
         list.unshift(entry);
         localStorage.setItem('xmaps_recent_searches', JSON.stringify(list.slice(0, 15)));
         return entry;

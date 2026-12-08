@@ -1318,7 +1318,7 @@
         btn.querySelector('.result-badge').textContent = item.badge || 'Place';
         btn.addEventListener('click', () => {
             mapStore.addRecentSearch(item);
-            mapStore.recordRecentDestination(item);
+            if (state.pickTarget !== 'origin' && !state.assignAnchorRole) mapStore.recordRecentDestination(item);
             $('search-modal').classList.add('hidden');
             if (state.pickTarget === 'origin') {
                 state.selectedOrigin = item;
