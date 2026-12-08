@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Privacy Policy — X MAPS</title>
-  <meta name="description" content="Privacy Policy for X MAPS on-device navigation and inertial dead reckoning software.">
+  <meta name="description" content="Privacy Policy for X MAPS on-device navigation software.">
   <link rel="canonical" href="https://xmaps.navigators.app/privacy.html">
   <meta property="og:title" content="Privacy Policy — X MAPS">
   <meta property="og:description" content="On-device edge architecture keeping sensor telemetry and positioning local.">
@@ -13,64 +13,52 @@
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div class="site-frame">
-    <header class="top-nav">
-      <a href="./" class="brand-lockup" aria-label="X MAPS Home">
-        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-logo" width="38" height="38">
-        <span class="brand-text-group">
-          <span class="brand-wordmark">X MAPS</span>
-        </span>
+  <header class="site-nav-bar">
+    <div class="site-nav-inner">
+      <a href="./" class="brand-link" aria-label="X MAPS Home">
+        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-icon" width="34" height="34">
+        <span class="brand-name">X MAPS</span>
       </a>
-      <div class="nav-cluster">
-        <nav class="nav-links" aria-label="Secondary Navigation">
-          <a href="./#features" class="nav-link">Features</a>
-          <a href="./#technology" class="nav-link">Technology</a>
-          <a href="./contact.html" class="nav-link">Contact</a>
-        </nav>
-        <a href="./#download" class="nav-cta">Download App</a>
-      </div>
-    </header>
+      <a href="./#download" class="nav-cta-btn">Download App</a>
+    </div>
+  </header>
 
-    <main class="legal-shell">
-      <article class="block block--white">
-        <a href="./" class="legal-back">← Back to X MAPS</a>
-        <span class="eyebrow">Legal</span>
-        <h1 class="section-heading">Privacy Policy</h1>
-        <div class="legal-section-list">
-          <section>
-            <h2>1. On-Device Edge Architecture</h2>
-            <p>X MAPS is engineered around local on-device processing. Inertial sensor fusion (6-DOF IMU), neural velocity estimation, and geometric map matching execute locally on the client device without streaming live coordinates or accelerometer/gyroscope telemetry to external cloud servers.</p>
-          </section>
-          <section>
-            <h2>2. Hardware Sensor Access</h2>
-            <p>When using the X MAPS navigation software, the application requests device permissions strictly to compute position and trajectory continuity:</p>
-            <ul>
-              <li>Location / GNSS: Acquires initial position coordinates and verifies recovered satellite fixes.</li>
-              <li>Accelerometer &amp; Gyroscope: Computes dead-reckoning velocity, heading rate, and orientation alignment during GNSS outages.</li>
-            </ul>
-          </section>
-          <section>
-            <h2>3. Local Storage &amp; Map Attribution</h2>
-            <p>Offline street geometry packs and model assets are stored locally on the device. When online map tiles or vector downloads are requested, requests connect directly to OpenStreetMap services (map data © OpenStreetMap contributors).</p>
-          </section>
-          <section>
-            <h2>4. Public Website Scope</h2>
-            <p>This official X MAPS product website does not collect user accounts, run advertising trackers, or process live sensor telemetry.</p>
-          </section>
-        </div>
-      </article>
-    </main>
+  <main class="legal-main">
+    <article class="legal-article">
+      <a href="./" class="legal-back">← Back to X MAPS</a>
+      <h1>Privacy Policy</h1>
+      <section>
+        <h2>1. On-Device Processing</h2>
+        <p>X MAPS processes inertial sensor fusion, motion classification, neural velocity estimation, and geometric map matching locally on your device without streaming live coordinates or sensor telemetry to external cloud servers.</p>
+      </section>
+      <section>
+        <h2>2. Hardware Sensor Permissions</h2>
+        <p>When using the X MAPS navigation software, permissions are requested solely to compute positioning and route continuity:</p>
+        <ul>
+          <li>Location and GNSS: Acquires initial position coordinates and verifies recovered satellite fixes.</li>
+          <li>Accelerometer and Gyroscope: Estimates velocity, heading rate, and device orientation during GNSS outages.</li>
+        </ul>
+      </section>
+      <section>
+        <h2>3. Local Storage and Map Attribution</h2>
+        <p>Offline street geometry and inference weights remain stored locally on your device. When online map tiles or vector data are requested, connections reach OpenStreetMap services (map data © OpenStreetMap contributors).</p>
+      </section>
+      <section>
+        <h2>4. Official Website Scope</h2>
+        <p>This public X MAPS product website does not collect user accounts, run advertising trackers, or process live sensor telemetry.</p>
+      </section>
+    </article>
 
     <div class="footer-bottom-bar">
-      <span>Developed by Team Navigators.</span>
-      <span><a href="./terms.html">Terms of Service</a> · <a href="./contact.html">Contact</a></span>
+      <div>Developed by Team Navigators.</div>
+      <div class="footer-links">
+        <a href="./terms.html">Terms of Service</a>
+        <a href="./contact.html">Contact</a>
+      </div>
     </div>
-  </div>
+  </main>
 </body>
 </html>

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>X MAPS — Go anywhere. Anytime.</title>
   <meta name="description" content="Intelligent navigation designed to keep you moving, even when the signal disappears. Developed by Team Navigators.">
-  <meta name="keywords" content="X MAPS, Team Navigators, dead reckoning, GNSS outage navigation, on-device intelligence, sensor fusion, offline navigation, map matching">
+  <meta name="keywords" content="X MAPS, Team Navigators, dead reckoning, offline navigation, smartphone navigation, GNSS continuity">
   <meta name="author" content="Team Navigators">
-  <meta name="theme-color" content="#171A1C">
+  <meta name="theme-color" content="#FFFFFF">
   <link rel="canonical" href="https://xmaps.navigators.app/">
   <meta property="og:title" content="X MAPS — Go anywhere. Anytime.">
   <meta property="og:description" content="Intelligent navigation designed to keep you moving, even when the signal disappears.">
@@ -26,612 +26,394 @@
   <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
   <link rel="manifest" href="./site.webmanifest">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/InterDisplay-SemiBold.woff2" crossorigin>
+  <link rel="preload" as="image" href="./assets/photos/mountain-road.webp">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div id="home" class="site-frame site-frame--animate">
-    <header class="top-nav">
-      <a href="#home" class="brand-lockup" aria-label="X MAPS Home">
-        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-logo" width="38" height="38">
-        <span class="brand-text-group">
-          <span class="brand-wordmark">X MAPS</span>
-          <svg class="brand-trace" viewBox="0 0 90 4" aria-hidden="true">
-            <path class="brand-trace-path" d="M1 2 H89" fill="none" stroke="#B5E844" stroke-width="3" stroke-linecap="round"/>
-          </svg>
-        </span>
+  <header class="site-nav-bar">
+    <div class="site-nav-inner">
+      <a href="#top" class="brand-link" aria-label="X MAPS Home">
+        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-icon" width="34" height="34">
+        <span class="brand-name">X MAPS</span>
       </a>
-      <div class="nav-cluster">
-        <nav id="navLinks" class="nav-links" aria-label="Primary Navigation">
-          <a href="#home" class="nav-link">Home</a>
-          <a href="#features" class="nav-link">Features</a>
-          <a href="#how-it-works" class="nav-link">How It Works</a>
-          <a href="#technology" class="nav-link">Technology</a>
-          <a href="#about" class="nav-link">About</a>
-          <span id="navIndicator" class="nav-indicator" aria-hidden="true"></span>
-        </nav>
-        <a href="#download" class="nav-cta">
-          <span>Download App</span>
-          <svg class="btn-icon btn-icon-arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 12h14"/>
-            <path d="m13 6 6 6-6 6"/>
-          </svg>
-        </a>
-      </div>
-      <button type="button" id="navToggle" class="nav-toggle" aria-label="Toggle Menu" aria-expanded="false" aria-controls="mobileDrawer">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#171A1C" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="7" x2="20" y2="7"/>
-          <line x1="4" y1="12" x2="20" y2="12"/>
-          <line x1="4" y1="17" x2="20" y2="17"/>
+      <a href="#download" class="nav-cta-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 4v12"/>
+          <path d="m7 11 5 5 5-5"/>
+          <path d="M5 20h14"/>
         </svg>
-      </button>
-    </header>
+        <span>Download App</span>
+      </a>
+    </div>
+  </header>
 
-    <nav id="mobileDrawer" class="mobile-drawer" aria-label="Mobile Navigation">
-      <div class="mobile-drawer-inner">
-        <a href="#home" class="nav-link">Home</a>
-        <a href="#features" class="nav-link">Features</a>
-        <a href="#how-it-works" class="nav-link">How It Works</a>
-        <a href="#technology" class="nav-link">Technology</a>
-        <a href="#about" class="nav-link">About</a>
-        <a href="#download" class="nav-cta">Download App</a>
-      </div>
-    </nav>
-
-    <main class="bento-grid">
-      <section class="block block-hero span-8" aria-label="X MAPS Hero">
-        <div>
-          <div class="hero-brand-chip">
-            <img src="./assets/logo.webp" alt="X MAPS icon" width="28" height="28">
-            <span>X MAPS · Team Navigators</span>
-          </div>
-          <h1 class="hero-title">
-            <span class="mask-line"><span class="mask-word" style="--word-delay:160ms">Go anywhere.</span></span>
-            <span class="mask-line"><span class="mask-word" style="--word-delay:240ms">Anytime.</span></span>
-          </h1>
-          <p class="hero-sub reveal-up" style="--reveal-delay:300ms">You choose the destination. We'll take care of the navigation.</p>
-          <p class="hero-desc reveal-up" style="--reveal-delay:370ms">Intelligent navigation designed to keep you moving, even when the signal disappears.</p>
-        </div>
-        <div>
-          <div class="hero-actions">
-            <a href="#download" id="heroAndroidBtn" class="btn btn--primary btn--hero-1">
-              <span>Download for Android</span>
-              <svg class="btn-icon btn-icon-down" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 4v12"/>
-                <path d="m7 11 5 5 5-5"/>
-                <path d="M5 20h14"/>
-              </svg>
-            </a>
-            <a href="#download" id="heroIosBtn" class="btn btn--secondary btn--hero-2">
-              <span>Download for iOS</span>
-              <svg class="btn-icon btn-icon-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14"/>
-                <path d="m13 6 6 6-6 6"/>
-              </svg>
-            </a>
-          </div>
-          <div id="heroDownloadStatus" class="download-status" role="status"></div>
-        </div>
-      </section>
-
-      <section class="block block--charcoal block-showcase span-4" aria-label="X MAPS Navigation Continuity Illustration">
-        <div class="showcase-header">
-          <span class="showcase-badge">
-            <span id="simDot" class="showcase-dot"></span>
-            <span>Technology Illustration</span>
-          </span>
-          <button type="button" id="simReplayBtn" class="replay-chip" aria-label="Replay Navigation Sequence">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
-              <path d="M3 3v5h5"/>
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy-box">
+        <h1 class="hero-heading">
+          Go anywhere.<br>
+          <span class="circled-word">
+            Anytime.
+            <svg class="circled-svg" viewBox="0 0 290 96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M26 52 C14 26, 74 8, 152 10 C236 12, 282 28, 276 52 C270 76, 206 86, 134 84 C54 82, 10 66, 18 42 C24 22, 92 14, 174 16 C234 18, 266 28, 272 44" stroke="#4242F5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            <span>Replay</span>
-          </button>
-        </div>
-
-        <div class="sim-stage">
-          <svg class="sim-svg" viewBox="0 0 320 260" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated SVG diagram showing GNSS active, signal loss inside a shadow zone, dead reckoning continuity, and signal validation toward a destination marker.">
-            <rect x="0" y="0" width="320" height="260" rx="14" fill="#171A1C"/>
-            <line x1="0" y1="65" x2="320" y2="65" stroke="#252A2E" stroke-width="1"/>
-            <line x1="0" y1="130" x2="320" y2="130" stroke="#252A2E" stroke-width="1"/>
-            <line x1="0" y1="195" x2="320" y2="195" stroke="#252A2E" stroke-width="1"/>
-            <line x1="80" y1="0" x2="80" y2="260" stroke="#252A2E" stroke-width="1"/>
-            <line x1="160" y1="0" x2="160" y2="260" stroke="#252A2E" stroke-width="1"/>
-            <line x1="240" y1="0" x2="240" y2="260" stroke="#252A2E" stroke-width="1"/>
-
-            <rect x="86" y="34" width="128" height="192" rx="14" fill="#23282C" stroke="rgba(245,245,240,0.14)" stroke-width="1"/>
-            <text x="150" y="54" text-anchor="middle" fill="rgba(245,245,240,0.62)" font-family="ui-monospace, monospace" font-size="9" font-weight="600" letter-spacing="0.8">GNSS SHADOW ZONE</text>
-
-            <path d="M26 208 L86 208 L138 144 L178 144 L222 86 L284 86" stroke="#2E3439" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M26 208 L86 208" stroke="#B5E844" stroke-width="4" stroke-linecap="round"/>
-            <path d="M86 208 L138 144 L178 144 L214 96" stroke="#B5E844" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6"/>
-            <path d="M214 96 L222 86 L284 86" stroke="#B5E844" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-            <path id="simRoadRoute" d="M26 208 L86 208 L138 144 L178 144 L222 86 L284 86" stroke="none"/>
-
-            <g id="simGnssArc" opacity="1">
-              <path d="M36 46 A18 18 0 0 1 62 46" stroke="#B5E844" stroke-width="2.2" stroke-linecap="round"/>
-              <path d="M41 51 A11 11 0 0 1 57 51" stroke="#B5E844" stroke-width="2.2" stroke-linecap="round"/>
-              <circle cx="49" cy="56" r="2.5" fill="#B5E844"/>
-              <text x="49" y="72" text-anchor="middle" fill="#F5F5F0" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600">GNSS</text>
-            </g>
-
-            <g id="simGnssLock" opacity="0">
-              <circle cx="284" cy="86" r="16" stroke="#B5E844" stroke-width="2" stroke-dasharray="3 3"/>
-            </g>
-
-            <path d="M284 62 C277 62 272 67.4 272 74.2 C272 82.8 284 94 284 94 C284 94 296 82.8 296 74.2 C296 67.4 291 62 284 62 Z" fill="#B5E844"/>
-            <circle cx="284" cy="74" r="4" fill="#171A1C"/>
-
-            <g id="simArrow" transform="translate(26, 208) rotate(90)">
-              <polygon points="0,-11 8,9 0,5 -8,9" fill="#FFFFFF" stroke="#171A1C" stroke-width="1.5" stroke-linejoin="round"/>
-            </g>
-
-            <text x="150" y="212" text-anchor="middle" fill="#B5E844" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600">IMU + ON-DEVICE EKF</text>
-          </svg>
-        </div>
-
-        <div class="showcase-footer">
-          <span id="simStageLabel" class="showcase-caption">1. Navigation starts with satellite lock</span>
-          <span id="simStatePill" class="showcase-state-pill">GNSS ACTIVE</span>
-        </div>
-      </section>
-
-      <article class="block block--white block-row-two span-4">
-        <div class="quote-top">
-          <p class="quote-copy reveal-up" style="--reveal-delay:380ms">You choose the destination. We'll take care of the rest—staying aligned even inside tunnels and dense city corridors.</p>
-          <span class="quote-mark reveal-up" style="--reveal-delay:460ms" aria-hidden="true">”</span>
-        </div>
-        <a href="#how-it-works" class="quote-link reveal-up" style="--reveal-delay:540ms">
-          <span>See how the pipeline works</span>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 12h14"/>
-            <path d="m13 6 6 6-6 6"/>
-          </svg>
-        </a>
-      </article>
-
-      <article class="block block-row-two span-4">
-        <h2 class="subsystem-title reveal-up" style="--reveal-delay:440ms">On-device inertial, neural, and map intelligence built for signal outages.</h2>
-        <a href="#technology" class="badge-row" aria-label="Explore Core Technology">
-          <div class="badge-stack" aria-hidden="true">
-            <span class="badge-circle badge-pop-3">IMU</span>
-            <span class="badge-circle badge-circle--white badge-pop-2">AI</span>
-            <span class="badge-circle badge-circle--green badge-pop-1">EKF</span>
-          </div>
-          <span class="badge-label reveal-up" style="--reveal-delay:720ms">Explore Technology</span>
-        </a>
-      </article>
-
-      <div class="block block-photo span-4" data-scroll-block>
-        <div class="photo-wrap">
-          <img src="./assets/photos/tunnel-road.webp" srcset="./assets/photos/tunnel-road-sm.webp 720w, ./assets/photos/tunnel-road.webp 1400w" sizes="(max-width: 960px) 100vw, 33vw" alt="Two-lane road entering a rock tunnel where satellite GNSS reception drops" class="photo-img" data-parallax width="1400" height="933">
-          <div class="photo-scrim">
-            <span class="photo-tag">Tunnel Continuity</span>
-            <p class="photo-title">Dead reckoning activates the moment satellite signal drops.</p>
-          </div>
-        </div>
+          </span>
+        </h1>
+        <p class="hero-tagline">You choose the destination. We'll take care of the rest.</p>
       </div>
 
-      <section id="features" class="block block--white block-section-head span-12" data-scroll-block>
-        <div class="section-head-row scroll-item">
-          <div>
-            <span class="eyebrow">Capabilities</span>
-            <h2 class="section-heading">
-              <span class="mask-line"><span class="scroll-mask-word" style="--scroll-delay:60ms">Built</span> <span class="scroll-mask-word" style="--scroll-delay:120ms">for</span> <span class="scroll-mask-word" style="--scroll-delay:180ms">unreliable</span> <span class="scroll-mask-word" style="--scroll-delay:240ms">signals.</span></span>
-            </h2>
-          </div>
-          <p class="section-lead">Five foundational layers keep your position continuous across urban canyons, tunnels, mountain switchbacks, and offline regions.</p>
-        </div>
-      </section>
-
-      <article class="block block-card span-4" data-scroll-block>
-        <div class="card-top scroll-item">
-          <span class="eyebrow">01 / Intelligent Navigation</span>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#171A1C" stroke-width="2" aria-hidden="true">
-            <polygon points="12 3 19 20 12 16 5 20 12 3"/>
-          </svg>
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">Intelligent Navigation</h3>
-          <p class="card-copy">Continuously adapts to phone orientation in pockets, dash mounts, or bags while routing smoothly between driving, walking, and stationary states.</p>
-        </div>
-        <span class="card-meta scroll-item">Orientation decoupled · Multi-modal</span>
-      </article>
-
-      <article class="block block--white block-card span-4" data-scroll-block>
-        <div class="card-top scroll-item">
-          <span class="eyebrow">02 / GNSS Monitoring</span>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#171A1C" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="9"/>
-            <circle cx="12" cy="12" r="3"/>
-          </svg>
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">GNSS Reliability Monitoring</h3>
-          <p class="card-copy">Separates raw satellite availability from trustworthiness by screening jumps, speed mismatches, heading errors, and map contradictions.</p>
-        </div>
-        <span class="card-meta scroll-item">6-axis trust validation</span>
-      </article>
-
-      <article class="block block--charcoal block-card span-4" data-scroll-block>
-        <div class="card-top scroll-item">
-          <span class="eyebrow">03 / Dead Reckoning</span>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B5E844" stroke-width="2" aria-hidden="true">
-            <path d="M5 19L19 5M19 5h-7M19 5v7"/>
-          </svg>
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">Dead Reckoning</h3>
-          <p class="card-copy">Propagates 3D strapdown position and attitude during outages with Zero-Velocity Updates and Non-Holonomic Constraints to curb drift.</p>
-        </div>
-        <span class="card-meta scroll-item">ZUPT · NHC · ENU kinematics</span>
-      </article>
-
-      <article class="block block--white block-card span-6" data-scroll-block>
-        <div class="card-top scroll-item">
-          <span class="eyebrow">04 / Offline Navigation</span>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#171A1C" stroke-width="2" aria-hidden="true">
-            <path d="M3 3l18 18M8.5 8.5A7 7 0 0 1 19 12M5 12a7 7 0 0 0 10.5 6"/>
-          </svg>
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">Offline Navigation</h3>
-          <p class="card-copy">Caches vector road geometry, local map packs, and inference assets directly on-device so routing and positioning work without cellular data.</p>
-        </div>
-        <span class="card-meta scroll-item">Zero network dependency</span>
-      </article>
-
-      <article class="block block-card span-6" data-scroll-block>
-        <div class="card-top scroll-item">
-          <span class="eyebrow">05 / On-device Intelligence</span>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#171A1C" stroke-width="2" aria-hidden="true">
-            <rect x="5" y="5" width="14" height="14" rx="3"/>
-            <circle cx="12" cy="12" r="3"/>
-          </svg>
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">On-device Intelligence</h3>
-          <p class="card-copy">Causal Temporal Convolutional Networks execute locally to predict planar velocity directly from smartphone accelerometer and gyroscope windows.</p>
-        </div>
-        <span class="card-meta scroll-item">Private · Local sensor compute</span>
-      </article>
-
-      <section id="how-it-works" class="block block--white route-scroll-block span-12" data-scroll-block>
-        <div class="section-head-row scroll-item">
-          <div>
-            <span class="eyebrow">How It Works</span>
-            <h2 class="section-heading">
-              <span class="mask-line"><span class="scroll-mask-word" style="--scroll-delay:60ms">From</span> <span class="scroll-mask-word" style="--scroll-delay:120ms">raw</span> <span class="scroll-mask-word" style="--scroll-delay:180ms">IMU</span> <span class="scroll-mask-word" style="--scroll-delay:240ms">to</span> <span class="scroll-mask-word" style="--scroll-delay:300ms">road-locked</span> <span class="scroll-mask-word" style="--scroll-delay:360ms">route.</span></span>
-            </h2>
-          </div>
-          <p class="section-lead">Scroll-linked trajectory progress across the four estimation stages running continuously on the device.</p>
-        </div>
-        <svg class="scroll-route-svg" viewBox="0 0 1120 88" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <path d="M24 56 C180 56, 220 24, 380 24 C520 24, 580 68, 740 68 C890 68, 940 30, 1096 30" stroke="rgba(23,26,28,0.14)" stroke-width="5" stroke-linecap="round"/>
-          <path id="scrollRoutePath" d="M24 56 C180 56, 220 24, 380 24 C520 24, 580 68, 740 68 C890 68, 940 30, 1096 30" stroke="#B5E844" stroke-width="5" stroke-linecap="round"/>
-          <circle cx="24" cy="56" r="6" fill="#171A1C"/>
-          <circle cx="380" cy="24" r="6" fill="#171A1C"/>
-          <circle cx="740" cy="68" r="6" fill="#171A1C"/>
-          <circle cx="1096" cy="30" r="6" fill="#171A1C"/>
-          <circle id="scrollRouteMarker" cx="24" cy="56" r="9" fill="#B5E844" stroke="#171A1C" stroke-width="3"/>
+      <div class="hero-chevron-wrap">
+        <svg class="hero-chevron-svg" viewBox="0 0 560 510" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Winding mountain road photograph framed inside a stacked downward-pointing directional silhouette">
+          <defs>
+            <clipPath id="heroChevronMask">
+              <path d="M68 10 H492 C522 10, 534 34, 516 58 L392 222 H494 C526 222, 538 248, 518 274 L318 486 C298 508, 262 508, 242 486 L42 274 C22 248, 34 222, 66 222 H168 L44 58 C26 34, 38 10, 68 10 Z"/>
+            </clipPath>
+          </defs>
+          <image href="./assets/photos/mountain-road.webp" x="0" y="0" width="560" height="510" preserveAspectRatio="xMidYMid slice" clip-path="url(#heroChevronMask)"/>
         </svg>
-      </section>
+      </div>
+    </section>
 
-      <article class="block step-card span-3" data-scroll-block>
-        <div class="scroll-item">
-          <span class="step-num step-num--green">01</span>
-          <h3 class="card-title">Align</h3>
-          <p class="card-copy">Extracts gravity during stationary dwell and forward launch axes to decouple phone orientation from travel direction.</p>
+    <section id="features" class="section-gap" data-fade>
+      <div class="container">
+        <div class="centered-head">
+          <h2 class="display-h2">Every journey deserves a better map.</h2>
+          <p class="sub-copy">Explore further, navigate confidently and stay connected to your journey.</p>
         </div>
-      </article>
 
-      <article class="block block--white step-card span-3" data-scroll-block>
-        <div class="scroll-item">
-          <span class="step-num">02</span>
-          <h3 class="card-title">Classify</h3>
-          <p class="card-copy">Scores 16 time- and frequency-domain IMU features with temporal hysteresis to route stationary, walking, and vehicle pipelines.</p>
+        <div class="two-panel-row">
+          <article class="pastel-panel pastel-panel--peach">
+            <div class="panel-visual">
+              <div class="preview-card-single">
+                <img src="./assets/photos/tunnel-road.webp" alt="Highway tunnel entrance along mountain route" class="preview-photo-inset" width="1400" height="933" loading="lazy">
+                <div class="preview-card-meta">
+                  <div>
+                    <div class="preview-card-label">Conceptual Route View</div>
+                    <div class="preview-card-sub">Continuous highway guidance</div>
+                  </div>
+                  <span class="preview-chip-blue">On-device</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <h3 class="panel-title">Find your own way.</h3>
+              <p class="panel-desc">Intelligent navigation designed to keep you moving, even when the signal disappears.</p>
+            </div>
+          </article>
+
+          <article class="pastel-panel pastel-panel--blue">
+            <div class="panel-visual">
+              <div class="stacked-cards" aria-hidden="true">
+                <div class="stack-card stack-card--left">
+                  <div class="stack-card-title">Sensors</div>
+                  <div class="stack-card-list">
+                    <div class="stack-row"><span>Motion</span><span>Active</span></div>
+                    <div class="stack-row"><span>Heading</span><span>Aligned</span></div>
+                  </div>
+                </div>
+                <div class="stack-card stack-card--right">
+                  <div class="stack-card-title">Roads</div>
+                  <div class="stack-card-list">
+                    <div class="stack-row"><span>Map Pack</span><span>Local</span></div>
+                    <div class="stack-row"><span>Corridor</span><span>Matched</span></div>
+                  </div>
+                </div>
+                <div class="stack-card stack-card--center">
+                  <div class="stack-card-title">Continuity Concept</div>
+                  <div class="stack-card-list">
+                    <div class="stack-row stack-row--blue"><span>GNSS Status</span><span>Monitored</span></div>
+                    <div class="stack-row"><span>Dead Reckoning</span><span>Ready</span></div>
+                    <div class="stack-row"><span>Offline Storage</span><span>Cached</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div>
+              <h3 class="panel-title">Keep moving beyond the signal.</h3>
+              <p class="panel-desc">Designed to stay steady through tunnels, dense city corridors, and mountain passes.</p>
+            </div>
+          </article>
         </div>
-      </article>
+      </div>
+    </section>
 
-      <article class="block step-card span-3" data-scroll-block>
-        <div class="scroll-item">
-          <span class="step-num">03</span>
-          <h3 class="card-title">Fuse</h3>
-          <p class="card-copy">Combines strapdown inertial propagation with TCN velocity estimates, non-holonomic constraints, and zero-velocity updates.</p>
+    <section class="transition-band" data-fade>
+      <div class="transition-stage">
+        <svg class="organic-bg-svg" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <clipPath id="starCutoutMask">
+              <path d="M180 18 C206 18, 224 46, 240 62 C258 46, 288 46, 304 70 C320 94, 304 126, 314 148 C338 158, 344 188, 326 212 C308 236, 322 264, 302 288 C282 312, 248 302, 228 318 C210 342, 150 342, 132 318 C112 302, 78 312, 58 288 C38 264, 52 236, 34 212 C16 188, 22 158, 46 148 C56 126, 40 94, 56 70 C72 46, 102 46, 120 62 C136 46, 154 18, 180 18 Z"/>
+            </clipPath>
+          </defs>
+          <g clip-path="url(#starCutoutMask)">
+            <image href="./assets/photos/mountain-town.webp" x="0" y="0" width="360" height="360" preserveAspectRatio="xMidYMid slice" opacity="0.28"/>
+            <rect width="360" height="360" fill="#FFFFFF" fill-opacity="0.35"/>
+          </g>
+        </svg>
+        <div class="transition-copy">
+          <h2 class="display-h2">Don't let a lost signal end your journey.</h2>
+          <p class="sub-copy">Beyond the signal — X MAPS helps you stay on your journey when satellite positioning becomes unreliable.</p>
         </div>
-      </article>
+      </div>
+    </section>
 
-      <article class="block block--white step-card span-3" data-scroll-block>
-        <div class="scroll-item">
-          <span class="step-num">04</span>
-          <h3 class="card-title">Validate</h3>
-          <p class="card-copy">Gates returning GNSS fixes across N=3 consecutive checks and projects positions onto OpenStreetMap road geometry.</p>
-        </div>
-      </article>
-
-      <section id="technology" class="block block--charcoal block-section-head span-12" data-scroll-block>
-        <div class="section-head-row scroll-item">
-          <div>
-            <span class="eyebrow">Core Stack</span>
-            <h2 class="section-heading">Six technologies working in sync.</h2>
+    <section id="how-it-works" class="section-gap" data-fade>
+      <div class="container">
+        <div class="cream-story-box">
+          <div class="cream-visual-wrap">
+            <svg class="triangle-up-svg" viewBox="0 0 460 390" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Highway tunnel entrance framed in an upward-pointing rounded triangle">
+              <defs>
+                <clipPath id="triangleUpMask">
+                  <path d="M206 24 C218 4, 242 4, 254 24 L446 346 C458 366, 444 390, 420 390 H40 C16 390, 2 366, 14 346 Z"/>
+                </clipPath>
+              </defs>
+              <image href="./assets/photos/tunnel-road.webp" x="0" y="0" width="460" height="390" preserveAspectRatio="xMidYMid slice" clip-path="url(#triangleUpMask)"/>
+            </svg>
+            <div class="triangle-badge">Smartphone sensors keep tracking motion inside tunnels</div>
           </div>
-          <p class="section-lead" style="color: rgba(245,245,240,0.74);">Every module runs client-side with zero external inference dependency.</p>
-        </div>
-      </section>
-
-      <article class="block block--white block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">01 / Kinematics</span>
-          <h3 class="card-title">Intelligent Dead Reckoning</h3>
-          <p class="card-copy">3D strapdown inertial engine pairing gyroscope attitude integration with ZUPT and NHC vehicle constraints.</p>
-        </div>
-        <span class="card-meta scroll-item">ENU Frame · ZUPT · NHC</span>
-      </article>
-
-      <article class="block block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">02 / Neural Inference</span>
-          <h3 class="card-title">On-device AI</h3>
-          <p class="card-copy">Causal dilated TCN velocity estimators trained for vehicle and pedestrian dynamics executing via ONNX WebAssembly.</p>
-        </div>
-        <span class="card-meta scroll-item">Dilated TCN · ONNX Runtime</span>
-      </article>
-
-      <article class="block block--white block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">03 / Integrity</span>
-          <h3 class="card-title">GNSS Reliability Monitoring</h3>
-          <p class="card-copy">Classifies fixes as TRUSTED, DEGRADED, SUSPICIOUS, or UNUSABLE with bounded anti-jump reacquisition.</p>
-        </div>
-        <span class="card-meta scroll-item">6-Axis Anomaly Filter</span>
-      </article>
-
-      <article class="block block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">04 / Estimation</span>
-          <h3 class="card-title">Sensor Fusion</h3>
-          <p class="card-copy">15-state Adaptive Extended Kalman Filter tracking position, velocity, attitude, and accelerometer/gyro biases.</p>
-        </div>
-        <span class="card-meta scroll-item">Joseph-Form EKF</span>
-      </article>
-
-      <article class="block block--white block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">05 / Resilience</span>
-          <h3 class="card-title">Offline Navigation</h3>
-          <p class="card-copy">Local vector map tiles, cached model weights, and offline state storage allow navigation without internet access.</p>
-        </div>
-        <span class="card-meta scroll-item">Local Vector Packs</span>
-      </article>
-
-      <article class="block block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">06 / Topology</span>
-          <h3 class="card-title">Map Matching</h3>
-          <p class="card-copy">Perpendicular segment projection and multi-road hypothesis tracking keep trajectories aligned on real roads.</p>
-        </div>
-        <span class="card-meta scroll-item">OpenStreetMap Geometry</span>
-      </article>
-
-      <section id="showcase" class="block block--white block-section-head span-12" data-scroll-block>
-        <div class="section-head-row scroll-item">
-          <div>
-            <span class="eyebrow">Real-World Environments</span>
-            <h2 class="section-heading">Engineered for challenging terrain.</h2>
-          </div>
-          <p class="section-lead">From mountain switchbacks and rock tunnels to multi-level urban highway interchanges.</p>
-        </div>
-      </section>
-
-      <div class="block photo-gallery-card span-4" data-scroll-block>
-        <div class="photo-wrap">
-          <img src="./assets/photos/mountain-road.webp" srcset="./assets/photos/mountain-road-sm.webp 720w, ./assets/photos/mountain-road.webp 1400w" sizes="(max-width: 960px) 100vw, 33vw" loading="lazy" alt="Winding mountain highway curving around steep cliffs at sunrise" class="photo-img" data-parallax width="1400" height="2100">
-          <div class="photo-scrim">
-            <span class="photo-tag">Mountain Roads</span>
-            <p class="photo-title">Continuous heading tracking across sharp elevation switchbacks.</p>
+          <div class="cream-copy-wrap">
+            <h2 class="display-h2">Keep moving when GPS disappears.</h2>
+            <p class="sub-copy">X MAPS is designed to estimate your movement using smartphone sensors when satellite positioning becomes unreliable.</p>
           </div>
         </div>
       </div>
+    </section>
 
-      <div class="block photo-gallery-card span-4" data-scroll-block>
-        <div class="photo-wrap">
-          <img src="./assets/photos/urban-interchange.webp" srcset="./assets/photos/urban-interchange-sm.webp 720w, ./assets/photos/urban-interchange.webp 1400w" sizes="(max-width: 960px) 100vw, 33vw" loading="lazy" alt="Aerial view of a multi-level urban highway interchange and parallel ramps" class="photo-img" data-parallax width="1400" height="933">
-          <div class="photo-scrim">
-            <span class="photo-tag">Urban Interchanges</span>
-            <p class="photo-title">Multi-road hypothesis tracking across stacked flyovers and ramps.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="block photo-gallery-card span-4" data-scroll-block>
-        <div class="photo-wrap">
-          <img src="./assets/photos/mountain-town.webp" srcset="./assets/photos/mountain-town-sm.webp 720w, ./assets/photos/mountain-town.webp 1400w" sizes="(max-width: 960px) 100vw, 33vw" loading="lazy" alt="Aerial view of Nainital mountain terrain and hillside road network in India" class="photo-img" data-parallax width="1400" height="788">
-          <div class="photo-scrim">
-            <span class="photo-tag">Remote &amp; Hill Terrain</span>
-            <p class="photo-title">Resilient positioning in deep valleys with obstructed sky view.</p>
-          </div>
-        </div>
-      </div>
-
-      <section id="research" class="block block--white block-card span-8" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">Research &amp; Datasets</span>
-          <h2 class="section-heading">Verified dataset provenance.</h2>
-          <ul class="research-list">
-            <li><strong>External Benchmarks:</strong> IO-VNBD (vehicle IMU &amp; GNSS benchmark), RoNIN (Vicon pedestrian sequences), and OxIOD (handheld, pocket, and bag walking traces).</li>
-            <li><strong>Original Field Data:</strong> Navigators India Vehicle and Navigators India Pedestrian collections spanning urban corridors, rural highways, markets, and indoor walkways.</li>
-            <li><strong>Zero Data Leakage:</strong> Normalization statistics computed strictly on training splits in SI units (m/s², rad/s); non-odometry I2WDD records remain quarantined.</li>
-          </ul>
-        </div>
-      </section>
-
-      <aside class="block block-card span-4" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">System Architecture</span>
-          <h3 class="card-title">Model &amp; Filter Specs</h3>
-          <ul class="research-list">
-            <li><strong>Tensor Input:</strong> 200 causal IMU steps × 6 axes</li>
-            <li><strong>Network:</strong> 4 dilated causal TCN blocks (d = 1, 2, 4, 8)</li>
-            <li><strong>Velocity Target:</strong> Planar ENU velocity [v_N, v_E]</li>
-            <li><strong>Filter State:</strong> 15D ENU position, velocity, attitude &amp; IMU biases</li>
-          </ul>
-        </div>
-      </aside>
-
-      <section id="about" class="block block--white about-brand-panel span-4" data-scroll-block>
-        <div class="scroll-item">
-          <img src="./assets/logo.webp" alt="X MAPS official emblem" class="about-logo-img" width="72" height="72" loading="lazy">
-        </div>
-        <div class="scroll-item">
-          <h3 class="card-title">X MAPS</h3>
-          <p class="card-copy">Developed by Team Navigators.</p>
-        </div>
-      </section>
-
-      <article class="block block-card span-8" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">About Team Navigators</span>
-          <h2 class="section-heading">You choose the destination. We'll take care of the rest.</h2>
-          <p class="card-copy">Consumer MEMS smartphone sensors suffer rapid cubic error divergence under naive double integration. Team Navigators built X MAPS to unify orientation-independent inertial alignment, causal velocity networks, GNSS integrity screening, and vector map matching into one cohesive mobile system.</p>
-        </div>
-      </article>
-
-      <section id="download" class="block block--white download-block span-8" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">Download Availability</span>
-          <h2 class="section-heading">Get X MAPS.</h2>
-          <p class="card-copy">Official native mobile downloads will appear below as verified APK, Google Play, TestFlight, or App Store artifacts are published.</p>
-        </div>
-        <div class="scroll-item">
-          <div class="download-actions">
-            <a href="#download" id="sectionAndroidBtn" class="btn btn--primary">
-              <span>Download for Android</span>
-              <svg class="btn-icon btn-icon-down" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 4v12"/>
-                <path d="m7 11 5 5 5-5"/>
-                <path d="M5 20h14"/>
+    <section class="section-gap" data-fade>
+      <div class="container">
+        <div class="mint-story-box">
+          <div class="mint-feature-row">
+            <div class="mint-copy-col">
+              <h2 class="display-h2">Everything you need for the road ahead.</h2>
+              <p class="sub-copy">From sudden tunnels to dense downtown streets, X MAPS pairs motion intelligence with real map geometry so your route stays clear.</p>
+            </div>
+            <div class="mint-media-col">
+              <svg class="mint-visual-svg" viewBox="0 0 460 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mountain highway photograph inside repeating diagonal chevron silhouettes">
+                <defs>
+                  <clipPath id="wChevronMask">
+                    <path d="M40 24 H132 C142 24, 150 30, 154 40 L204 176 L204 42 C204 30, 214 24, 226 24 H304 C314 24, 322 30, 326 40 L376 176 L376 42 C376 30, 386 24, 398 24 H426 C440 24, 450 38, 444 52 L352 316 C346 330, 336 336, 322 336 H292 C280 336, 272 330, 268 320 L220 186 L220 318 C220 330, 210 336, 198 336 H120 C110 336, 102 330, 98 320 L20 52 C14 38, 24 24, 40 24 Z"/>
+                  </clipPath>
+                </defs>
+                <g opacity="0.22" transform="translate(18, 12)">
+                  <path d="M40 24 H132 C142 24, 150 30, 154 40 L204 176 L204 42 C204 30, 214 24, 226 24 H304 C314 24, 322 30, 326 40 L376 176 L376 42 C376 30, 386 24, 398 24 H426 C440 24, 450 38, 444 52 L352 316 C346 330, 336 336, 322 336 H292 C280 336, 272 330, 268 320 L220 186 L220 318 C220 330, 210 336, 198 336 H120 C110 336, 102 330, 98 320 L20 52 C14 38, 24 24, 40 24 Z" fill="#16140E"/>
+                </g>
+                <image href="./assets/photos/mountain-road.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#wChevronMask)"/>
               </svg>
-            </a>
-            <a href="#download" id="sectionIosBtn" class="btn btn--secondary">
-              <span>Download for iOS</span>
-              <svg class="btn-icon btn-icon-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14"/>
-                <path d="m13 6 6 6-6 6"/>
+            </div>
+          </div>
+
+          <div class="mint-feature-row mint-feature-row--reverse">
+            <div class="mint-copy-col">
+              <h2 class="display-h2">The Map.</h2>
+              <p class="sub-copy">Built on OpenStreetMap road geometry so estimated movement stays aligned with real highways, intersections, and winding hill corridors.</p>
+            </div>
+            <div class="mint-media-col">
+              <svg class="mint-visual-svg" viewBox="0 0 460 340" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Real OpenStreetMap road network around Nainital mountain highways inside a scalloped silhouette">
+                <defs>
+                  <clipPath id="scallopMapMask">
+                    <path d="M96 34 C128 34, 152 54, 162 72 C176 44, 206 30, 234 36 C256 40, 272 56, 282 72 C294 46, 324 30, 354 36 C398 44, 424 94, 404 148 L364 252 C350 288, 314 306, 282 296 C268 292, 256 282, 248 272 C234 298, 204 312, 174 304 C156 298, 142 284, 134 270 C118 298, 86 312, 56 300 C18 284, 6 238, 22 194 L56 96 C66 58, 78 34, 96 34 Z"/>
+                  </clipPath>
+                </defs>
+                <image href="./assets/photos/osm-map.webp" x="0" y="0" width="460" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#scallopMapMask)"/>
               </svg>
-            </a>
+              <p class="map-caption-credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" class="text-link">OpenStreetMap</a> contributors</p>
+            </div>
           </div>
-          <div id="sectionDownloadStatus" class="download-status" role="status">
-            Status: Native Android APK and iOS builds are not yet published in this repository. Direct release links will replace this notice once verified binaries exist.
-          </div>
-        </div>
-      </section>
 
-      <div class="block block--charcoal download-logo-card span-4" data-scroll-block>
-        <img src="./assets/logo.webp" alt="X MAPS app icon" class="download-logo-showcase scroll-item" width="112" height="112" loading="lazy">
-        <div class="scroll-item">
-          <span class="eyebrow">Platform Status</span>
-          <h3 class="card-title">Go anywhere. Anytime.</h3>
-          <p class="card-copy">Android: Release pending · iOS: Coming Soon</p>
-        </div>
-      </div>
-
-      <section id="faq" class="block block--white block-card span-12" data-scroll-block>
-        <div class="scroll-item">
-          <span class="eyebrow">Frequently Asked Questions</span>
-          <h2 class="section-heading">Common questions.</h2>
-          <div class="faq-list">
-            <div class="faq-item">
-              <button type="button" class="faq-trigger" aria-expanded="false" aria-controls="faq1">
-                <span>How does X MAPS continue working when GNSS disappears?</span>
-                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-              <div id="faq1" class="faq-panel">
-                <div class="faq-panel-inner">
-                  <p>When the 6-axis GNSS trust engine detects an outage or corrupt satellite fix, X MAPS transitions smoothly to inertial dead reckoning—combining on-device TCN velocity estimates, an Extended Kalman Filter, and OpenStreetMap road matching.</p>
-                </div>
-              </div>
+          <div class="mint-feature-row">
+            <div class="mint-copy-col">
+              <h2 class="display-h2">Intelligence that travels with you.</h2>
+              <p class="sub-copy">Smartphone accelerometers and gyroscopes work alongside on-device estimation and GNSS reliability checks without depending on continuous cloud processing.</p>
             </div>
-            <div class="faq-item">
-              <button type="button" class="faq-trigger" aria-expanded="false" aria-controls="faq2">
-                <span>Does X MAPS send my sensor or location data to the cloud?</span>
-                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-              <div id="faq2" class="faq-panel">
-                <div class="faq-panel-inner">
-                  <p>No. Motion classification, neural velocity estimation, Kalman filtering, and map matching execute locally on your smartphone without requiring continuous internet or cloud processing.</p>
+            <div class="mint-media-col">
+              <div class="journal-mosaic">
+                <div class="mosaic-col">
+                  <div class="mosaic-card">
+                    <h4>GNSS Monitoring</h4>
+                    <p>Screens incoming satellite fixes before updating your route.</p>
+                    <span class="mosaic-tag">Trust Engine</span>
+                  </div>
+                  <div class="mosaic-card">
+                    <h4>Motion Awareness</h4>
+                    <p>Adapts naturally between driving, walking, and pauses.</p>
+                    <span class="mosaic-tag">On-device</span>
+                  </div>
                 </div>
-              </div>
-            </div>
-            <div class="faq-item">
-              <button type="button" class="faq-trigger" aria-expanded="false" aria-controls="faq3">
-                <span>When will native Android and iOS downloads be available?</span>
-                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-              <div id="faq3" class="faq-panel">
-                <div class="faq-panel-inner">
-                  <p>Official Android APK / Google Play and iOS TestFlight / App Store download links will be enabled on this page as soon as verified release packages are published. iOS remains marked Coming Soon until a functional iOS release exists.</p>
-                </div>
-              </div>
-            </div>
-            <div class="faq-item">
-              <button type="button" class="faq-trigger" aria-expanded="false" aria-controls="faq4">
-                <span>Does the phone need to stay fixed in a dashboard mount?</span>
-                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-              <div id="faq4" class="faq-panel">
-                <div class="faq-panel-inner">
-                  <p>No. Dynamic coordinate triad alignment estimates gravity and forward motion axes automatically so the device body frame stays decoupled from pockets, cup holders, handheld use, or vehicle mounts.</p>
+                <div class="mosaic-col mosaic-col--offset">
+                  <div class="mosaic-card">
+                    <h4>Sensor Estimation</h4>
+                    <p>Tracks speed and heading directly from phone motion sensors.</p>
+                    <span class="mosaic-tag">Dead Reckoning</span>
+                  </div>
+                  <div class="mosaic-card">
+                    <h4>Road Matching</h4>
+                    <p>Aligns estimated paths cleanly with local street geometry.</p>
+                    <span class="mosaic-tag">Map Context</span>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
-    </main>
 
-    <footer class="site-footer">
-      <div class="footer-brand-col">
-        <div class="footer-brand-head">
-          <img src="./assets/logo.webp" alt="X MAPS logo" width="36" height="36" loading="lazy">
-          <span>X MAPS</span>
+          <div class="mint-feature-row mint-feature-row--reverse">
+            <div class="mint-copy-col">
+              <h2 class="display-h2">Go beyond the familiar.</h2>
+              <p class="sub-copy">Whether crossing stacked urban highway flyovers or winding through remote mountain valleys, your navigation keeps pace with the road.</p>
+            </div>
+            <div class="mint-media-col">
+              <svg class="mint-visual-svg" viewBox="0 0 460 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Elevated multi-level urban highway interchange inside a notched diamond silhouette">
+                <defs>
+                  <clipPath id="diamondNotchMask">
+                    <path d="M148 36 L190 96 L230 36 L270 96 L312 36 L432 166 C444 178, 444 196, 432 208 L312 324 L270 264 L230 324 L190 264 L148 324 L28 208 C16 196, 16 178, 28 166 Z"/>
+                  </clipPath>
+                </defs>
+                <image href="./assets/photos/urban-interchange.webp" x="0" y="0" width="460" height="360" preserveAspectRatio="xMidYMid slice" clip-path="url(#diamondNotchMask)"/>
+              </svg>
+            </div>
+          </div>
         </div>
-        <p class="footer-note">Go anywhere. Anytime. Intelligent navigation designed to keep you moving, even when the signal disappears.</p>
       </div>
-      <div class="footer-col">
-        <h3>Product</h3>
-        <ul>
-          <li><a href="#features">Features</a></li>
-          <li><a href="#how-it-works">How It Works</a></li>
-          <li><a href="#technology">Technology</a></li>
-          <li><a href="#research">Research</a></li>
-          <li><a href="#download">Download</a></li>
-        </ul>
+    </section>
+
+    <section class="transition-band" data-fade>
+      <div class="transition-stage">
+        <svg class="organic-bg-svg" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <clipPath id="butterflyMask">
+              <path d="M72 34 C118 34, 162 64, 180 102 C198 64, 242 34, 288 34 C324 34, 340 72, 340 180 C340 288, 324 326, 288 326 C242 326, 198 296, 180 258 C162 296, 118 326, 72 326 C36 326, 20 288, 20 180 C20 72, 36 34, 72 34 Z"/>
+            </clipPath>
+          </defs>
+          <g clip-path="url(#butterflyMask)">
+            <image href="./assets/photos/mountain-town.webp" x="0" y="0" width="360" height="360" preserveAspectRatio="xMidYMid slice" opacity="0.28"/>
+            <rect width="360" height="360" fill="#FFFFFF" fill-opacity="0.35"/>
+          </g>
+        </svg>
+        <div class="transition-copy">
+          <h2 class="display-h2">Adventure doesn't need a connection.</h2>
+          <p class="sub-copy">X MAPS is designed to support core navigation even when mobile connectivity becomes unavailable.</p>
+        </div>
       </div>
-      <div class="footer-col">
-        <h3>Resources</h3>
-        <ul>
-          <li><a href="https://github.com/dr5t/Navigators-SIH" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-          <li><a href="./contact.html">Contact</a></li>
-          <li><a href="./contact.html#support">Support</a></li>
-        </ul>
+    </section>
+
+    <section class="section-gap" data-fade>
+      <div class="container">
+        <div class="two-panel-row">
+          <article class="pastel-panel pastel-panel--cream">
+            <div class="panel-visual">
+              <div class="tiles-grid-preview" aria-hidden="true">
+                <div class="mini-tile">
+                  <strong>Road Geometry</strong>
+                  <span>Street network context</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Local Packs</strong>
+                  <span>Cached vector streets</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Turn Context</strong>
+                  <span>Aligned heading</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Any Mount</strong>
+                  <span>Orientation free</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <h3 class="panel-title">Know where you're going.</h3>
+              <p class="panel-desc">Location awareness, map matching, and route guidance built to stay reliable across changing road conditions.</p>
+            </div>
+          </article>
+
+          <article class="pastel-panel pastel-panel--lavender">
+            <div class="panel-visual">
+              <div class="tiles-grid-preview" aria-hidden="true">
+                <div class="mini-tile">
+                  <strong>Signal Check</strong>
+                  <span>GNSS reliability</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Dead Reckoning</strong>
+                  <span>Inertial estimation</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Sensor Fusion</strong>
+                  <span>Steady trajectory</span>
+                </div>
+                <div class="mini-tile">
+                  <strong>Clean Recovery</strong>
+                  <span>Verified re-lock</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <h3 class="panel-title">Built for the unexpected.</h3>
+              <p class="panel-desc">Signal degradation monitoring, dead reckoning, and validated satellite recovery when coverage returns.</p>
+            </div>
+          </article>
+        </div>
       </div>
-      <div class="footer-col">
-        <h3>Legal</h3>
-        <ul>
-          <li><a href="./privacy.html">Privacy Policy</a></li>
-          <li><a href="./terms.html">Terms of Service</a></li>
-          <li><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap Attribution</a></li>
-        </ul>
+    </section>
+
+    <section id="download" class="section-gap" data-fade>
+      <div class="container">
+        <div class="download-cta-box">
+          <div class="download-cta-inner">
+            <img src="./assets/logo.webp" alt="X MAPS icon" class="download-logo-mark" width="56" height="56" loading="lazy">
+            <h2 class="display-h2">Your next journey starts here.</h2>
+            <p class="sub-copy">Go anywhere. Anytime. Discover a different approach to smartphone navigation.</p>
+            <div class="download-btn-row">
+              <a href="#download" id="downloadAndroidBtn" class="btn-action btn-action--primary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M17.5 14.4c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m-11 0c-.5 0-.9-.4-.9-.9s.4-.9.9-.9.9.4.9.9-.4.9-.9.9m11.4-5.4 1.9-3.3c.1-.2 0-.5-.2-.6-.2-.1-.5 0-.6.2l-1.9 3.4C15.6 8 13.9 7.6 12 7.6s-3.6.4-5.1 1.1L5 5.3c-.1-.2-.4-.3-.6-.2-.2.1-.3.4-.2.6L6.1 9C3.4 10.5 1.6 13.1 1.4 16.2h21.2c-.2-3.1-2-5.7-4.7-7.2Z"/>
+                </svg>
+                <span>Download for Android</span>
+              </a>
+              <a href="#download" id="downloadIosBtn" class="btn-action btn-action--secondary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.4 1.2-2.4-.1 0-2.5-.9-2.5-3.6M14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z"/>
+                </svg>
+                <span>Download for iOS</span>
+              </a>
+            </div>
+            <div id="downloadStatusNote" class="availability-note" role="status"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer id="about" class="editorial-footer-section">
+      <div class="container">
+        <div id="technology" class="editorial-columns">
+          <div class="editorial-col">
+            <h2>Technology &amp; Navigation</h2>
+            <p>X MAPS combines Intelligent Dead Reckoning, GNSS reliability monitoring, smartphone motion sensors, and AI-based motion estimation inside an on-device sensor fusion pipeline.</p>
+            <p>When satellite positioning becomes noisy or unavailable inside tunnels, underpasses, or urban canyons, causal temporal models and kinematic constraints continue estimating movement while OpenStreetMap road matching keeps trajectories aligned with real streets.</p>
+            <p>Core map geometry, motion classification, and inertial filtering execute locally on the smartphone to support navigation even when cellular connectivity drops.</p>
+          </div>
+          <div id="research" class="editorial-col">
+            <h2>Research &amp; Team Navigators</h2>
+            <p>Developed by Team Navigators, the architecture is trained and evaluated across verified public inertial benchmarks including IO-VNBD, RoNIN, and OxIOD alongside original Indian vehicle and pedestrian field collections.</p>
+            <p>All sensor normalization is computed strictly on training splits in SI units to prevent data leakage, with non-odometry datasets kept separate from training pipelines. Explore the engineering documentation and source code on <a href="https://github.com/dr5t/Navigators-SIH" target="_blank" rel="noopener noreferrer" class="text-link">GitHub</a>.</p>
+          </div>
+        </div>
+
+        <div class="footer-bottom-bar">
+          <div class="footer-links">
+            <a href="https://github.com/dr5t/Navigators-SIH" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a href="./contact.html">Contact</a>
+            <a href="./contact.html#support">Support</a>
+          </div>
+          <div>Developed by Team Navigators. · Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" class="text-link">OpenStreetMap</a> contributors</div>
+          <div class="footer-links">
+            <a href="./privacy.html">Privacy Policy</a>
+            <a href="./terms.html">Terms of Service</a>
+          </div>
+        </div>
       </div>
     </footer>
-
-    <div class="footer-bottom-bar">
-      <span>Developed by Team Navigators.</span>
-      <span>Map geometry data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors.</span>
-    </div>
-  </div>
+  </main>
 
   <script src="./app.js" defer></script>
 </body>

@@ -13,55 +13,43 @@
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div class="site-frame">
-    <header class="top-nav">
-      <a href="./" class="brand-lockup" aria-label="X MAPS Home">
-        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-logo" width="38" height="38">
-        <span class="brand-text-group">
-          <span class="brand-wordmark">X MAPS</span>
-        </span>
+  <header class="site-nav-bar">
+    <div class="site-nav-inner">
+      <a href="./" class="brand-link" aria-label="X MAPS Home">
+        <img src="./assets/logo.webp" alt="X MAPS logo" class="brand-icon" width="34" height="34">
+        <span class="brand-name">X MAPS</span>
       </a>
-      <div class="nav-cluster">
-        <nav class="nav-links" aria-label="Secondary Navigation">
-          <a href="./#features" class="nav-link">Features</a>
-          <a href="./#technology" class="nav-link">Technology</a>
-          <a href="./privacy.html" class="nav-link">Privacy</a>
-        </nav>
-        <a href="./#download" class="nav-cta">Download App</a>
-      </div>
-    </header>
+      <a href="./#download" class="nav-cta-btn">Download App</a>
+    </div>
+  </header>
 
-    <main class="legal-shell">
-      <article class="block block--white" id="support">
-        <a href="./" class="legal-back">← Back to X MAPS</a>
-        <span class="eyebrow">Contact &amp; Support</span>
-        <h1 class="section-heading">Reach Team Navigators.</h1>
-        <div class="legal-section-list">
-          <section>
-            <h2>Technical Support &amp; Issue Tracking</h2>
-            <p>For engineering questions, bug reports, dataset documentation, or sensor calibration feedback, use the official project repository maintained by Team Navigators.</p>
-            <p style="margin-top: 12px;">
-              <a href="https://github.com/dr5t/Navigators-SIH" target="_blank" rel="noopener noreferrer" class="btn btn--primary">Open GitHub Repository</a>
-            </p>
-          </section>
-          <section>
-            <h2>Release &amp; Support Policy</h2>
-            <p>No external commercial support email or physical office address has been published for this release. All verified project documentation and release updates are tracked in the repository above.</p>
-          </section>
-        </div>
-      </article>
-    </main>
+  <main class="legal-main">
+    <article class="legal-article" id="support">
+      <a href="./" class="legal-back">← Back to X MAPS</a>
+      <h1>Contact &amp; Support</h1>
+      <section>
+        <h2>Technical Support &amp; Issue Tracking</h2>
+        <p>For engineering questions, bug reports, dataset documentation, or sensor calibration feedback, visit the official project repository maintained by Team Navigators.</p>
+        <p style="margin-top: 16px;">
+          <a href="https://github.com/dr5t/Navigators-SIH" target="_blank" rel="noopener noreferrer" class="btn-action btn-action--primary">Open GitHub Repository</a>
+        </p>
+      </section>
+      <section>
+        <h2>Release &amp; Contact Policy</h2>
+        <p>No external commercial support email or office address has been published for this release. Verified release notes and engineering updates are tracked through the repository above.</p>
+      </section>
+    </article>
 
     <div class="footer-bottom-bar">
-      <span>Developed by Team Navigators.</span>
-      <span><a href="./privacy.html">Privacy Policy</a> · <a href="./terms.html">Terms of Service</a></span>
+      <div>Developed by Team Navigators.</div>
+      <div class="footer-links">
+        <a href="./privacy.html">Privacy Policy</a>
+        <a href="./terms.html">Terms of Service</a>
+      </div>
     </div>
-  </div>
+  </main>
 </body>
 </html>
