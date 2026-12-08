@@ -152,6 +152,31 @@
       evenTiles: Array.from(host.querySelectorAll('.mini-tile:nth-child(even)'))
     }));
 
+    const editorialPairs = [];
+    document.querySelectorAll('.cream-story-box').forEach((box) => {
+      editorialPairs.push({
+        host: box,
+        leftEl: box.querySelector('.cream-visual-wrap'),
+        rightEl: box.querySelector('.cream-copy-wrap')
+      });
+    });
+    document.querySelectorAll('.mint-feature-row').forEach((row) => {
+      const isRev = row.classList.contains('mint-feature-row--reverse');
+      const copy = row.querySelector('.mint-copy-col');
+      const media = row.querySelector('.mint-media-col');
+      editorialPairs.push({
+        host: row,
+        leftEl: isRev ? media : copy,
+        rightEl: isRev ? copy : media
+      });
+    });
+
+    const heroChevronEl = document.querySelector('.hero-chevron-wrap');
+    const transitionBands = Array.from(document.querySelectorAll('.transition-band')).map((band) => ({
+      band,
+      svg: band.querySelector('.organic-bg-svg')
+    })).filter((item) => item.svg);
+
     const parallaxNodes = !isTouchDevice
       ? Array.from(document.querySelectorAll('[data-parallax]')).map((el) => ({
           el,
@@ -164,7 +189,7 @@
       ? Array.from(document.querySelectorAll('[data-photo-parallax]')).map((el) => ({
           el,
           host: el.closest('svg') || el,
-          range: parseFloat(el.getAttribute('data-photo-parallax') || '10')
+          range: parseFloat(el.getAttribute('data-photo-parallax') || '16')
         }))
       : [];
 
@@ -173,7 +198,7 @@
     function progressForTop(top, startY, endY) {
       const raw = (startY - top) / (startY - endY);
       const clamped = Math.max(0, Math.min(1, raw));
-      return 1 - Math.pow(1 - clamped, 2.2);
+      return 1 - Math.pow(1 - clamped, 2.35);
     }
 
     function applyCardStyle(el, x, y, rot, scale, op) {
@@ -183,6 +208,14 @@
       el.style.setProperty('--card-rot', `${rot.toFixed(2)}deg`);
       el.style.setProperty('--card-scale', scale.toFixed(3));
       el.style.setProperty('--card-op', op.toFixed(3));
+    }
+
+    function applyEditorialStyle(el, x, y, scale, op) {
+      if (!el) return;
+      el.style.setProperty('--ed-x', `${x.toFixed(1)}px`);
+      el.style.setProperty('--ed-y', `${y.toFixed(1)}px`);
+      el.style.setProperty('--ed-scale', scale.toFixed(3));
+      el.style.setProperty('--ed-op', op.toFixed(3));
     }
 
     function updateScrollEffects() {
@@ -219,11 +252,27 @@
         top: group.host.getBoundingClientRect().top
       }));
 
+      const editorialMeasures = editorialPairs.map((pair) => ({
+        pair,
+        top: pair.host.getBoundingClientRect().top
+      }));
+
+      const bandMeasures = transitionBands.map((item) => {
+        const rect = item.band.getBoundingClientRect();
+        const center = rect.top + rect.height * 0.5;
+        return {
+          item,
+          norm: Math.max(-1, Math.min(1, (center - halfVh) / (vh * 0.7)))
+        };
+      });
+
+      const heroRect = heroChevronEl ? heroChevronEl.getBoundingClientRect() : null;
+
       const elemMeasures = parallaxNodes.map((item) => {
         const rect = item.el.getBoundingClientRect();
         return {
           item,
-          visible: rect.bottom >= -120 && rect.top <= vh + 120,
+          visible: rect.bottom >= -160 && rect.top <= vh + 160,
           offset: rect.top + rect.height * 0.5 - halfVh
         };
       });
@@ -234,17 +283,17 @@
         const progress = Math.max(-1, Math.min(1, center / halfVh));
         return {
           item,
-          visible: rect.bottom >= -120 && rect.top <= vh + 120,
+          visible: rect.bottom >= -160 && rect.top <= vh + 160,
           py: -progress * item.range
         };
       });
 
-      const v1StepX = compact ? 4.5 : 10;
-      const v1StepRot = compact ? 10 : 18;
+      const v1StepX = compact ? 7 : 18;
+      const v1StepRot = compact ? 18 : 34;
       skiperV1Measures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.68);
+        const ease = progressForTop(top, vh * 1.02, vh * 0.40);
         const rem = 1 - ease;
-        const op = 0.25 + 0.75 * ease;
+        const op = 0.15 + 0.85 * ease;
         group.chars.forEach(({ el, dist }) => {
           if (rem <= 0.001) {
             el.style.transform = 'translate3d(0px, 0px, 0px) rotateX(0deg)';
@@ -252,67 +301,89 @@
           } else {
             const clampedDist = Math.max(-14, Math.min(14, dist));
             const x = clampedDist * v1StepX * rem;
+            const y = Math.abs(clampedDist) * -1.4 * rem;
             const rotX = clampedDist * v1StepRot * rem;
-            el.style.transform = `translate3d(${x.toFixed(1)}px, 0px, 0px) rotateX(${rotX.toFixed(1)}deg)`;
+            el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0px) rotateX(${rotX.toFixed(1)}deg)`;
             el.style.opacity = op.toFixed(3);
           }
         });
       });
 
-      const panelAmpX = compact ? 44 : 96;
-      const panelAmpY = compact ? 22 : 34;
+      const panelAmpX = compact ? 70 : 210;
+      const panelAmpY = compact ? 36 : 64;
       panelMeasures.forEach(({ item, top }) => {
-        const ease = progressForTop(top, vh * 0.99, vh * 0.65);
+        const ease = progressForTop(top, vh * 1.04, vh * 0.36);
         const rem = 1 - ease;
         applyCardStyle(
           item.el,
           item.dir * panelAmpX * rem,
           panelAmpY * rem,
-          item.dir * 2.5 * rem,
-          0.82 + 0.18 * ease,
-          0.2 + 0.8 * ease
+          item.dir * 5.2 * rem,
+          0.86 + 0.14 * ease,
+          0.12 + 0.88 * ease
         );
       });
 
-      const stackAmpX = compact ? 36 : 74;
+      const stackAmpX = compact ? 64 : 135;
       stackMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.97, vh * 0.62);
+        const ease = progressForTop(top, vh * 1.02, vh * 0.36);
         const rem = 1 - ease;
-        const scale = 0.78 + 0.22 * ease;
-        applyCardStyle(group.left, -stackAmpX * rem, -18 * rem, -22 * rem, scale, 0.92 * (0.25 + 0.75 * ease));
-        applyCardStyle(group.right, stackAmpX * rem, -18 * rem, 22 * rem, scale, 0.92 * (0.25 + 0.75 * ease));
-        applyCardStyle(group.center, 0, 14 * rem, 0, 0.84 + 0.16 * ease, 0.3 + 0.7 * ease);
+        const scale = 0.72 + 0.28 * ease;
+        applyCardStyle(group.left, -stackAmpX * rem, -34 * rem, -30 * rem, scale, 0.92 * (0.15 + 0.85 * ease));
+        applyCardStyle(group.right, stackAmpX * rem, -34 * rem, 30 * rem, scale, 0.92 * (0.15 + 0.85 * ease));
+        applyCardStyle(group.center, 0, 42 * rem, 0, 0.78 + 0.22 * ease, 0.2 + 0.8 * ease);
       });
 
-      const mosaicAmpX = compact ? 30 : 58;
+      const mosaicAmpX = compact ? 48 : 105;
       mosaicMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.64);
+        const ease = progressForTop(top, vh * 1.02, vh * 0.38);
         const rem = 1 - ease;
-        const scale = 0.80 + 0.20 * ease;
+        const scale = 0.76 + 0.24 * ease;
         group.leftCards.forEach((card) => {
-          applyCardStyle(card, -mosaicAmpX * rem, -14 * rem, -12 * rem, scale, 0.25 + 0.75 * ease);
+          applyCardStyle(card, -mosaicAmpX * rem, -28 * rem, -18 * rem, scale, 0.18 + 0.82 * ease);
         });
         group.rightCards.forEach((card) => {
-          applyCardStyle(card, mosaicAmpX * rem, -14 * rem, 12 * rem, scale, 0.25 + 0.75 * ease);
+          applyCardStyle(card, mosaicAmpX * rem, -28 * rem, 18 * rem, scale, 0.18 + 0.82 * ease);
         });
       });
 
-      const tileAmpX = compact ? 24 : 40;
+      const tileAmpX = compact ? 36 : 72;
       tileMeasures.forEach(({ group, top }) => {
-        const ease = progressForTop(top, vh * 0.98, vh * 0.64);
+        const ease = progressForTop(top, vh * 1.02, vh * 0.38);
         const rem = 1 - ease;
-        const scale = 0.80 + 0.20 * ease;
+        const scale = 0.78 + 0.22 * ease;
         group.oddTiles.forEach((tile) => {
-          applyCardStyle(tile, -tileAmpX * rem, 22 * rem, 0, scale, 0.28 + 0.72 * ease);
+          applyCardStyle(tile, -tileAmpX * rem, 34 * rem, 0, scale, 0.2 + 0.8 * ease);
         });
         group.evenTiles.forEach((tile) => {
-          applyCardStyle(tile, tileAmpX * rem, 22 * rem, 0, scale, 0.28 + 0.72 * ease);
+          applyCardStyle(tile, tileAmpX * rem, 34 * rem, 0, scale, 0.2 + 0.8 * ease);
         });
       });
+
+      const edAmpX = compact ? 34 : 78;
+      editorialMeasures.forEach(({ pair, top }) => {
+        const ease = progressForTop(top, vh * 1.02, vh * 0.42);
+        const rem = 1 - ease;
+        const scale = 0.90 + 0.10 * ease;
+        const op = 0.2 + 0.8 * ease;
+        applyEditorialStyle(pair.leftEl, -edAmpX * rem, 22 * rem, scale, op);
+        applyEditorialStyle(pair.rightEl, edAmpX * rem, 22 * rem, scale, op);
+      });
+
+      bandMeasures.forEach(({ item, norm }) => {
+        const sc = 1.06 - Math.abs(norm) * 0.28;
+        item.svg.style.setProperty('--band-scale', sc.toFixed(3));
+      });
+
+      if (heroChevronEl && heroRect && document.body.classList.contains('site-ready')) {
+        const heroOut = Math.max(0, Math.min(1, -heroRect.top / (vh * 0.75)));
+        const hScale = 1 - heroOut * 0.08;
+        heroChevronEl.style.setProperty('--hero-scale', hScale.toFixed(3));
+      }
 
       elemMeasures.forEach(({ item, visible, offset }) => {
         if (!visible) return;
-        const shift = Math.max(-22, Math.min(22, -offset * item.speed));
+        const shift = Math.max(-44, Math.min(44, -offset * item.speed));
         item.el.style.setProperty('--spy', `${shift.toFixed(1)}px`);
         if (item.rot !== 0) {
           const r = Math.max(-item.rot, Math.min(item.rot, (offset / halfVh) * item.rot));

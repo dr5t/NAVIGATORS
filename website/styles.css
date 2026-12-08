@@ -1352,7 +1352,7 @@ img {
   top: 46%;
   background-color: var(--paper-white);
   border: 1px solid var(--hairline);
-  border-radius: 20px;
+  border-radius: 8px;
   padding: 12px 16px;
   font-size: 13px;
   font-weight: 500;
