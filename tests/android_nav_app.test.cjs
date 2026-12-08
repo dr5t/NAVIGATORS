@@ -1170,7 +1170,7 @@ test('favourites and recent destinations toggle, deduplicate, bound growth, dele
     assert.equal(store.getRecentSearches().length, 0);
 });
 
-function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = createMockIndexedDb(), online = false, fetchImpl } = {}) {
+function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = createMockIndexedDb(), online = false, fetchImpl, systemPrefersDark = false } = {}) {
     const mapEls = new Map();
     const mk = (id) => {
         const sub = new Map();
@@ -1203,6 +1203,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const bottomExplore = mk('bottom-explore'); bottomExplore.dataset.tab = 'explore';
     const modeDrive = getEl('mode-drive-btn'); modeDrive.dataset.mode = 'driving';
     const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
+    const themeAuto = getEl('theme-opt-auto'); themeAuto.dataset.themeMode = 'auto';
+    const themeLight = getEl('theme-opt-light'); themeLight.dataset.themeMode = 'light';
+    const themeDark = getEl('theme-opt-dark'); themeDark.dataset.themeMode = 'dark';
+    const docRoot = mk('html');
+    const mediaListeners = [];
 
     const ttsCalls = [];
     const mapHandlers = {};
@@ -1217,12 +1222,14 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             baseURI: 'https://localhost/',
             readyState: 'complete',
             hidden: false,
+            documentElement: docRoot,
             body: mk('body'),
             getElementById: getEl,
             querySelectorAll: (sel) => {
                 if (sel === '.saved-tab-btn') return [savedTabAll, savedTabFav, savedTabRec];
                 if (sel === '.bottom-tab') return [bottomExplore, bottomSaved];
                 if (sel === '.mode-tab') return [modeDrive, modeWalk];
+                if (sel === '.theme-option') return [themeAuto, themeLight, themeDark];
                 return [];
             },
             createElement: (t) => mk(`${t}_${Math.random()}`),
@@ -1237,6 +1244,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         indexedDB: sharedIdb,
         Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
         fetch: fetchImpl || (async () => { throw new Error('offline'); }),
+        matchMedia: () => ({
+            matches: systemPrefersDark,
+            addEventListener: (_ev, fn) => mediaListeners.push(fn),
+            addListener: (fn) => mediaListeners.push(fn)
+        }),
         performance: { now: () => nowMs },
         setTimeout, clearTimeout, setInterval: (fn) => { intervalFns.push(fn); return intervalFns.length; }, clearInterval: () => {},
         Capacitor: {
@@ -1735,4 +1747,36 @@ test('Theme PR 2: solar sunrise/sunset elevation and system appearance fallback'
     assert.deepEqual(norm(sysFallbackDark), { mode: 'auto', resolved: 'dark', reason: 'system' });
     const sysFallbackLight = XMapsTheme.resolveTheme({ mode: 'auto', lat: null, lon: null, systemPrefersDark: false });
     assert.deepEqual(norm(sysFallbackLight), { mode: 'auto', resolved: 'light', reason: 'system' });
+});
+
+test('Theme PR 3: settings selector, layer quick buttons, and persistence across restart', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false, systemPrefersDark: true });
+    await new Promise(r => setTimeout(r, 20));
+
+    assert.equal(h1.getEl('setting-theme').value, 'auto');
+    assert.equal(h1.getEl('theme-opt-auto').classList.contains('active'), true);
+
+    await h1.getEl('theme-opt-dark')._trigger('click');
+    assert.equal(h1.ctx.window.xmapsTheme.getState().mode, 'dark');
+    assert.equal(h1.ctx.window.xmapsTheme.getState().resolved, 'dark');
+    assert.equal(h1.ctx.document.documentElement.dataset.theme, 'dark');
+    assert.equal(h1.getEl('setting-theme').value, 'dark');
+
+    h1.getEl('setting-theme').value = 'light';
+    await h1.getEl('setting-theme')._trigger('change', { target: h1.getEl('setting-theme') });
+    assert.equal(h1.ctx.window.xmapsTheme.getState().mode, 'light');
+    assert.equal(h1.ctx.document.documentElement.dataset.theme, 'light');
+    assert.equal(h1.getEl('theme-opt-light').classList.contains('active'), true);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h2.ctx.window.xmapsTheme.getState().mode, 'light');
+    assert.equal(h2.ctx.document.documentElement.dataset.theme, 'light');
+
+    sharedStorage.set('xmaps_prefs', JSON.stringify({ themeMode: 'invalid-mode' }));
+    const h3 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h3.ctx.window.xmapsTheme.getState().mode, 'auto');
 });

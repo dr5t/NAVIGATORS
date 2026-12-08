@@ -1442,6 +1442,36 @@ body.has-sheet .bottom-fabs {
     margin-bottom: 8px;
 }
 
+.layers-subtitle {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin: 10px 0 6px;
+}
+
+.theme-quick-row {
+    display: flex;
+    gap: 6px;
+}
+
+.theme-option {
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 7px 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.theme-option.active {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue-dark);
+}
+
 .layers-grid {
     display: flex;
     flex-direction: column;
