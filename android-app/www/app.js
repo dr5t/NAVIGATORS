@@ -1329,6 +1329,8 @@
             ? { lat: state.lastFix.lat, lon: state.lastFix.lon, name: 'Current location' }
             : getCurrentOrigin();
         showToast(`Skipped ${skipped.name}`);
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         if (nextTarget) speakText(`Skipped ${skipped.name}. Heading to ${nextTarget.name}`);
         if (origin && state.selectedDest) {
             await requestReroute(origin, { reason: 'skip_stop', silent: true });
@@ -1649,6 +1651,8 @@
         session.appearance = null;
         session.offCount = 0;
         session.routeVersion = version + 1;
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         drawRoutePolylines();
         updateStopNavUi();
         if (!options.silent) speakText('Rerouting complete. Continue on the new route');

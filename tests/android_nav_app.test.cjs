@@ -2429,3 +2429,73 @@ test('Speed Limit PR 4: HUD speed limit sign, missing limit fallback, overspeed 
     await new Promise(r => setTimeout(r, 40));
     assert.equal(h2.ctx.window.xmapsSpeedHud.getPrefs().toleranceKmh, 10);
 });
+
+test('Speed Limit PR 5: mph limit overspeed trigger, GNSS uncertainty suppression, and walking mode hiding', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'Depot', lat: 12.9740, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore(100);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-sl5',
+        name: 'Zone West',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{
+                id: 'm1',
+                name: 'Western Ave',
+                highway: 'primary',
+                speed_limit: 48.28,
+                one_way: false,
+                legal_speed_limit: h.ctx.XMapsSpeedLimit.parseMaxspeed('30 mph'),
+                points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)]
+            }],
+            pois: []
+        }
+    }));
+
+    h.ctx.window.xmapsSpeedHud.setPrefs({ enabled: true, audioAlert: true, toleranceKmh: 5 });
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.pushStep(12.9720, 77.5946, 17, 5, 2500);
+    assert.equal(h.getEl('nav-speed-limit-val').textContent, '30');
+    assert.equal(h.getEl('nav-speed-limit-unit').textContent, 'mph');
+
+    await new Promise(r => setTimeout(r, 1600));
+    await h.pushStep(12.9722, 77.5946, 17, 5, 1600);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('overspeed'), true);
+    assert.ok(h.ttsCalls.some(t => /Speed limit 30 miles per hour/i.test(t)));
+
+    await h.pushStep(12.9723, 77.5946, 17, 95, 1000);
+    await h.pushStep(12.9724, 77.5946, 17, 95, 4500);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('overspeed'), false);
+
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await h.getEl('mode-walk-btn')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h.pushStep(12.9720, 77.5946, 1.4, 5, 1000);
+    assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('hidden'), true);
+});
