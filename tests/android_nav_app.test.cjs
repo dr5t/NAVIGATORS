@@ -1071,7 +1071,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
 
     const vmContext = vm.createContext({
         console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
-        RegExp, URLSearchParams, URL, encodeURIComponent,
+        RegExp, URLSearchParams, URL, AbortController, encodeURIComponent,
         self: {},
         document: {
             baseURI: 'https://localhost/',
@@ -1166,4 +1166,545 @@ test('favourites and recent destinations toggle, deduplicate, bound growth, dele
     assert.equal(store.getRecentSearches().length, 2);
     store.clearRecentSearches();
     assert.equal(store.getRecentSearches().length, 0);
+});
+
+function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = createMockIndexedDb(), online = false, fetchImpl } = {}) {
+    const mapEls = new Map();
+    const mk = (id) => {
+        const sub = new Map();
+        return {
+            id, textContent: '', value: '', checked: false, disabled: false, _html: '',
+            get innerHTML() { return this._html; },
+            set innerHTML(v) { this._html = String(v); if (this._html === '') this.children.length = 0; },
+            style: {}, dataset: {}, children: [],
+            classList: {
+                _s: new Set(),
+                add(c) { this._s.add(c); },
+                remove(c) { this._s.delete(c); },
+                toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
+                contains(c) { return this._s.has(c); }
+            },
+            _h: {},
+            addEventListener(e, fn) { (this._h[e] = this._h[e] || []).push(fn); },
+            _trigger(e, ev = {}) { return Promise.all((this._h[e] || []).map(fn => fn({ stopPropagation() {}, ...ev }))); },
+            appendChild(c) { this.children.push(c); },
+            querySelector(sel) { if (!sub.has(sel)) sub.set(sel, mk(`${id}:${sel}`)); return sub.get(sel); },
+            querySelectorAll() { return []; },
+            focus() {}, setAttribute() {}, removeAttribute() {}
+        };
+    };
+    const getEl = id => { if (!mapEls.has(id)) mapEls.set(id, mk(id)); return mapEls.get(id); };
+    const savedTabAll = mk('saved-tab-all'); savedTabAll.dataset.savedFilter = 'all';
+    const savedTabFav = mk('saved-tab-fav'); savedTabFav.dataset.savedFilter = 'favourites';
+    const savedTabRec = mk('saved-tab-rec'); savedTabRec.dataset.savedFilter = 'recent';
+    const bottomSaved = mk('bottom-saved'); bottomSaved.dataset.tab = 'saved';
+    const bottomExplore = mk('bottom-explore'); bottomExplore.dataset.tab = 'explore';
+    const modeDrive = getEl('mode-drive-btn'); modeDrive.dataset.mode = 'driving';
+    const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
+
+    const ttsCalls = [];
+    const mapHandlers = {};
+    const listeners = {};
+    const intervalFns = [];
+    let nowMs = 10000;
+    let currentLocation = null;
+    const vmContext = vm.createContext({
+        console, Math, Date, JSON, Promise, Number, String, Boolean, Array, Object, Set, Map, Error,
+        RegExp, URLSearchParams, URL, AbortController, encodeURIComponent,
+        document: {
+            baseURI: 'https://localhost/',
+            readyState: 'complete',
+            hidden: false,
+            body: mk('body'),
+            getElementById: getEl,
+            querySelectorAll: (sel) => {
+                if (sel === '.saved-tab-btn') return [savedTabAll, savedTabFav, savedTabRec];
+                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved];
+                if (sel === '.mode-tab') return [modeDrive, modeWalk];
+                return [];
+            },
+            createElement: (t) => mk(`${t}_${Math.random()}`),
+            addEventListener: () => {}
+        },
+        navigator: { onLine: online, geolocation: { watchPosition() { return 1; }, clearWatch() {} } },
+        localStorage: {
+            getItem: k => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+            setItem: (k, v) => sharedStorage.set(k, String(v)),
+            removeItem: k => sharedStorage.delete(k)
+        },
+        indexedDB: sharedIdb,
+        Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
+        fetch: fetchImpl || (async () => { throw new Error('offline'); }),
+        performance: { now: () => nowMs },
+        setTimeout, clearTimeout, setInterval: (fn) => { intervalFns.push(fn); return intervalFns.length; }, clearInterval: () => {},
+        Capacitor: {
+            Plugins: {
+                XMapsNative: {
+                    async checkLocationPermission() { return { status: 'precise', fineGranted: true, coarseGranted: true }; },
+                    async requestLocationPermission() { return this.checkLocationPermission(); },
+                    async getCapabilities() { return { hasAccelerometer: true, hasGyroscope: true, hasRotationVector: true, online, permission: { status: 'precise' }, storage: { freeBytes: 1e9 } }; },
+                    async getStorageStats() { return { freeBytes: 1e9 }; },
+                    async startSensors() { return { started: true }; },
+                    async stopSensors() { return { started: false }; },
+                    addListener(name, cb) { listeners[name] = cb; return { remove: () => {} }; }
+                },
+                XMapsTts: { async speak({ text }) { ttsCalls.push(text); }, async stop() {}, async getVoices() { return { voices: [] }; }, async setVoice() {} }
+            }
+        },
+        L: {
+            map: () => ({ setView() {}, panTo() {}, fitBounds() {}, on(e, fn) { (mapHandlers[e] = mapHandlers[e] || []).push(fn); }, addLayer() {}, removeLayer() {}, hasLayer() { return false; }, getCenter() { return currentLocation || { lat: 12.9716, lng: 77.5946 }; }, getZoom() { return 16; } }),
+            TileLayer: { extend: (proto) => function T() { Object.assign(this, proto); return { addTo: () => this }; } },
+            polyline: () => ({ addTo() { return this; }, bringToFront() {} }),
+            circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
+            marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {}, on() {} }),
+            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            divIcon: () => ({}), canvas: () => ({}), latLngBounds: c => c
+        },
+        ort: { env: { wasm: {} }, InferenceSession: { create: async () => ({ run: async () => ({}) }) }, Tensor: class {} },
+        window: {}, self: {}, addEventListener: () => {}
+    });
+    vmContext.window = vmContext;
+    vmContext.self = vmContext;
+    vmContext.globalThis = vmContext;
+    for (const rel of [
+        'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js',
+        'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
+    ]) {
+        vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
+    }
+    async function pushStep(lat, lon, speed = 10, acc = 5, dtMs = 200) {
+        nowMs += dtMs;
+        if (listeners.imuSample) {
+            listeners.imuSample({
+                ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02,
+                hasAccel: true, hasGyro: true, headingRad: 0, timestamp: nowMs
+            });
+        }
+        if (listeners.gnssFix && acc !== null) {
+            listeners.gnssFix({
+                lat, lon, accuracy: acc, speed, speedKnown: true, bearing: 0, bearingKnown: true, timestamp: nowMs
+            });
+        }
+        for (const fn of [...intervalFns]) await fn();
+    }
+    return { ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep, sharedStorage, sharedIdb };
+}
+
+test('saved places UI supports filtering, inline favourite/rename/delete, anchor removal, and clearing history', async () => {
+    const ui = createInteractiveDomHarness();
+    const { ctx, getEl, savedTabFav, savedTabRec, bottomSaved } = ui;
+
+    ctx.window.setDestination(12.9716, 77.5946, 'Library', 'MG Road');
+    await getEl('btn-dest-fav')._trigger('click');
+    assert.equal(getEl('btn-dest-fav').textContent, 'Favourited ★');
+    await getEl('btn-dest-home')._trigger('click');
+
+    ctx.window.setDestination(12.9788, 77.6055, 'Office Tower', 'Whitefield');
+    await getEl('btn-dest-work')._trigger('click');
+
+    await bottomSaved._trigger('click');
+    assert.equal(getEl('saved-modal').classList.contains('hidden'), false);
+    assert.equal(getEl('saved-anchors-row').children.length, 2);
+    assert.equal(getEl('saved-places-list').children.length, 2);
+
+    await savedTabFav._trigger('click');
+    assert.equal(getEl('saved-places-list').children.length, 1);
+
+    const favRow = getEl('saved-places-list').children[0];
+    await favRow.querySelector('.btn-row-rename')._trigger('click');
+    assert.equal(getEl('saved-rename-bar').classList.contains('hidden'), false);
+    getEl('saved-rename-input').value = 'Home Library';
+    await getEl('btn-save-rename')._trigger('click');
+    assert.equal(getEl('saved-rename-bar').classList.contains('hidden'), true);
+    assert.equal(getEl('saved-places-list').children[0].querySelector('.result-title').textContent, 'Home Library');
+
+    const workCard = getEl('saved-anchors-row').children[1];
+    await workCard.querySelector('.btn-anchor-remove')._trigger('click');
+    assert.equal(getEl('saved-anchors-row').children[1].querySelector('.saved-anchor-sub').textContent, 'Not set');
+
+    await getEl('btn-open-search')._trigger('click');
+    assert.ok(getEl('search-results-list').children.length >= 1);
+
+    await savedTabRec._trigger('click');
+    assert.equal(getEl('btn-clear-recent').classList.contains('hidden'), true);
+
+    await bottomSaved._trigger('click');
+    const savedStore = new ctx.XMapsMapStore(100);
+    savedStore.recordRecentDestination({ name: 'Airport', lat: 13.1986, lon: 77.7066 });
+    await savedTabRec._trigger('click');
+    assert.equal(getEl('btn-clear-recent').classList.contains('hidden'), false);
+    assert.equal(getEl('saved-places-list').children.length, 1);
+    await getEl('btn-clear-recent')._trigger('click');
+    assert.equal(savedStore.getRecentDestinations().length, 0);
+});
+
+test('saved places stay local without network and auto-load covering offline regions for routing', async () => {
+    const externalUrls = [];
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+
+    const ui = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: false,
+        fetchImpl: async (url) => {
+            if (!String(url).startsWith('./')) externalUrls.push(String(url));
+            throw new Error('Network disabled');
+        }
+    });
+    const { ctx, getEl } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    const scale = 6371000 * Math.PI / 180;
+    const originLat = 12.9716;
+    const originLon = 77.5946;
+    const midLat = 12.9736;
+    const destLat = 12.9756;
+    const destLon = 77.5946;
+    const toLocal = (la, lo) => [(lo - originLon) * scale * Math.cos(originLat * Math.PI / 180), (la - originLat) * scale];
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_cov',
+        name: 'Bengaluru Core',
+        origin: { lat: originLat, lon: originLon },
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.62],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 1024,
+        roadCount: 2,
+        poiCount: 0,
+        data: {
+            origin: { lat: originLat, lon: originLon },
+            bounds: [12.95, 77.57, 13.0, 77.62],
+            roads: [
+                { id: 'r1', name: 'MG Road South', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(originLat, originLon), toLocal(midLat, destLon)] },
+                { id: 'r2', name: 'MG Road North', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(midLat, destLon), toLocal(destLat, destLon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    store.setHome({ name: 'Home Base', address: 'MG Road', lat: destLat, lon: destLon });
+    assert.deepEqual(externalUrls, []);
+
+    await getEl('btn-shortcut-home')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.deepEqual(externalUrls, []);
+    assert.equal(getEl('dest-offline-coverage').textContent, 'Covered by offline map');
+    assert.match(getEl('route-status-text').textContent, /Offline A\* road route ready/i);
+    assert.equal(getEl('btn-start-navigation').disabled, false);
+
+    ctx.window.setDestination(13.5, 78.5, 'Far Uncovered', 'Outside region');
+    await getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.match(getEl('route-status-text').textContent, /download a map region/i);
+    assert.equal(getEl('btn-start-navigation').disabled, true);
+    assert.deepEqual(externalUrls, []);
+});
+
+test('multi-stop data model validates stops, reorders/edits cleanly, caps stops, and persists across restart', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const ui1 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store1 = new ui1.ctx.XMapsMapStore(100);
+
+    ui1.ctx.window.setDestination(12.99, 77.61, 'Final Dest', 'End St');
+    const s1 = ui1.ctx.window.xmapsStops.add({ name: 'Fuel Stop', lat: 12.975, lon: 77.595 });
+    const s2 = ui1.ctx.window.xmapsStops.add({ name: 'Coffee Stop', lat: 12.98, lon: 77.6 });
+    assert.ok(s1 && s2);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 2);
+
+    assert.equal(ui1.ctx.window.xmapsStops.move(1, 0), true);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll()[0].name, 'Coffee Stop');
+    const edited = ui1.ctx.window.xmapsStops.edit(0, { name: 'Roastery' });
+    assert.equal(edited.name, 'Roastery');
+    assert.equal(ui1.ctx.window.xmapsStops.getRemainingWaypoints().map(w => w.name).join(','), 'Roastery,Fuel Stop,Final Dest');
+
+    assert.equal(ui1.ctx.window.xmapsStops.remove(1), true);
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 1);
+
+    for (let i = 0; i < 10; i++) {
+        ui1.ctx.window.xmapsStops.add({ name: `Extra ${i}`, lat: 12.91 + i * 0.002, lon: 77.51 + i * 0.002 });
+    }
+    assert.equal(ui1.ctx.window.xmapsStops.getAll().length, 8);
+    assert.equal(ui1.ctx.window.xmapsStops.add({ name: 'Overflow', lat: 12.999, lon: 77.599 }), false);
+
+    await store1.saveNavigation('last_navigation', {
+        destination: { name: 'Final Dest', lat: 12.99, lon: 77.61 },
+        stops: ui1.ctx.window.xmapsStops.getAll(),
+        activeStopIdx: 1,
+        optimizeStops: true,
+        mode: 'driving',
+        routes: [{
+            distance_m: 1200, duration_s: 90,
+            coordinates: [[12.9716, 77.5946], [12.99, 77.61]],
+            steps: [{ instruction: 'Drive', distance_m: 1200, duration_s: 90, location: [12.9716, 77.5946] }]
+        }]
+    });
+
+    const ui2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store2 = new ui2.ctx.XMapsMapStore(100);
+    const restoredDraft = store2.getStopsDraft();
+    assert.equal(restoredDraft.stops.length, 8);
+    const restoredNav = await store2.getNavigation('last_navigation');
+    assert.equal(restoredNav.activeStopIdx, 1);
+    assert.equal(restoredNav.optimizeStops, true);
+    assert.equal(restoredNav.stops.length, 8);
+});
+
+test('multi-stop UI adds stops from saved places, search, map selection, reorders, optimizes toggle, and deletes', async () => {
+    const ui = createInteractiveDomHarness();
+    const { ctx, getEl, mapHandlers } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    store.setWork({ name: 'Tech Park', lat: 12.978, lon: 77.602 });
+    store.recordRecentDestination({ name: 'Bakery', lat: 12.974, lon: 77.596 });
+
+    ctx.window.setDestination(12.99, 77.61, 'Final Airport', 'Devanhalli');
+    await getEl('btn-dest-directions')._trigger('click');
+
+    await getEl('btn-add-stop')._trigger('click');
+    await getEl('btn-shortcut-work')._trigger('click');
+    assert.equal(getEl('route-stops-list').children.length, 1);
+
+    await getEl('btn-add-stop')._trigger('click');
+    await getEl('btn-choose-on-map')._trigger('click');
+    await Promise.all((mapHandlers.click || []).map(fn => fn({ latlng: { lat: 12.976, lng: 77.598 } })));
+    assert.equal(getEl('route-stops-list').children.length, 2);
+    assert.equal(getEl('btn-optimize-stops').classList.contains('hidden'), false);
+
+    const row2 = getEl('route-stops-list').children[1];
+    await row2.querySelector('.btn-stop-up')._trigger('click');
+    assert.equal(ctx.window.xmapsStops.getAll()[0].name, 'Stop (12.9760, 77.5980)');
+
+    await getEl('btn-optimize-stops')._trigger('click');
+    assert.equal(getEl('btn-optimize-stops').classList.contains('active'), true);
+
+    await getEl('route-stops-list').children[0].querySelector('.btn-stop-del')._trigger('click');
+    assert.equal(getEl('route-stops-list').children.length, 1);
+    assert.equal(getEl('btn-optimize-stops').classList.contains('hidden'), true);
+});
+
+test('multi-stop routing calculates per-leg segments, combined totals, offline A* fallback, and preserves final destination when optimizing', async () => {
+    const rt = loadAppRuntime();
+    const { NavigatorsRouter, LocalMap } = rt.ctx.window;
+    const origin = { name: 'Start', lat: 12.9716, lon: 77.5946 };
+    const farStop = { name: 'Far North', lat: 12.9890, lon: 77.5946 };
+    const nearStop = { name: 'Near Mid', lat: 12.9740, lon: 77.5946 };
+    const finalDest = { name: 'Terminal', lat: 12.9950, lon: 77.5946 };
+
+    const optimized = NavigatorsRouter.optimizeStopOrder(origin, [farStop, nearStop], finalDest);
+    assert.equal(optimized[0].name, 'Near Mid');
+    assert.equal(optimized[1].name, 'Far North');
+
+    let lastOnlineUrl = '';
+    const rtr = new NavigatorsRouter();
+    rtr.routeOnlineMultiStop = async (wps, mode) => {
+        lastOnlineUrl = wps.map(w => w.name).join('->');
+        return NavigatorsRouter.prototype.routeOnlineMultiStop.call({
+            baseUrl: 'https://router.project-osrm.org/route/v1',
+            _parseOsrmStep: rtr._parseOsrmStep.bind(rtr)
+        }, wps, mode);
+    };
+    const onlineStubRouter = new NavigatorsRouter();
+    const ui = createInteractiveDomHarness({
+        online: true,
+        fetchImpl: async (url) => {
+            if (!String(url).includes('router.project-osrm.org')) throw new Error('unexpected');
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        code: 'Ok',
+                        routes: [{
+                            distance: 2600,
+                            duration: 210,
+                            geometry: { coordinates: [[77.5946, 12.9716], [77.5946, 12.9740], [77.5946, 12.9890], [77.5946, 12.9950]] },
+                            legs: [
+                                { distance: 400, duration: 40, steps: [{ distance: 400, duration: 40, name: 'Leg1 Rd', maneuver: { type: 'depart', location: [77.5946, 12.9716] } }, { distance: 0, duration: 0, name: 'Leg1', maneuver: { type: 'arrive', location: [77.5946, 12.9740] } }] },
+                                { distance: 1500, duration: 110, steps: [{ distance: 1500, duration: 110, name: 'Leg2 Rd', maneuver: { type: 'continue', location: [77.5946, 12.9740] } }, { distance: 0, duration: 0, name: 'Leg2', maneuver: { type: 'arrive', location: [77.5946, 12.9890] } }] },
+                                { distance: 700, duration: 60, steps: [{ distance: 700, duration: 60, name: 'Leg3 Rd', maneuver: { type: 'turn', modifier: 'right', location: [77.5946, 12.9890] } }, { distance: 0, duration: 0, name: 'Terminal', maneuver: { type: 'arrive', location: [77.5946, 12.9950] } }] }
+                            ]
+                        }]
+                    };
+                }
+            };
+        }
+    });
+    ui.ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    ui.ctx.window.xmapsStops.add(farStop);
+    ui.ctx.window.xmapsStops.add(nearStop);
+    await ui.getEl('btn-dest-directions')._trigger('click');
+    await ui.getEl('btn-optimize-stops')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.equal(ui.ctx.window.xmapsStops.getAll()[0].name, 'Near Mid');
+    assert.match(ui.getEl('route-status-text').textContent, /3 legs/i);
+    assert.equal(ui.getEl('btn-start-navigation').disabled, false);
+
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    const lm = new LocalMap({
+        origin: { lat: origin.lat, lon: origin.lon },
+        bounds: [12.95, 77.57, 13.01, 77.62],
+        roads: [
+            { id: 'r1', name: 'Sec 1', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9716, 77.5946), toLocal(12.9740, 77.5946)] },
+            { id: 'r2', name: 'Sec 2', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9740, 77.5946), toLocal(12.9890, 77.5946)] },
+            { id: 'r3', name: 'Sec 3', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(12.9890, 77.5946), toLocal(12.9950, 77.5946)] }
+        ],
+        pois: []
+    });
+    const offRes = await onlineStubRouter.routeMultiStop([origin, nearStop, farStop, finalDest], lm, { mode: 'driving', forceOffline: true, isOnline: false });
+    assert.equal(offRes.success, true);
+    assert.equal(offRes.source, 'offline_astar');
+    assert.equal(offRes.legs.length, 3);
+    assert.ok(offRes.distance_m > 2000);
+});
+
+test('multi-stop navigation prevents false stop arrival on unreliable positioning, auto-advances on GPS lock, and skips stop offline', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const ui = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    const { ctx, getEl, ttsCalls, pushStep } = ui;
+    const store = new ctx.XMapsMapStore(100);
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const stop1 = { name: 'Bakery', lat: 12.9740, lon: 77.5946 };
+    const stop2 = { name: 'Library', lat: 12.9770, lon: 77.5946 };
+    const finalDest = { name: 'Station', lat: 12.9800, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_multi',
+        name: 'Metro Core',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.96, 77.58, 13.0, 77.61],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 3,
+        poiCount: 0,
+        data: {
+            origin,
+            bounds: [12.96, 77.58, 13.0, 77.61],
+            roads: [
+                { id: 'r1', name: 'First Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stop1.lat, stop1.lon)] },
+                { id: 'r2', name: 'Second Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(stop2.lat, stop2.lon)] },
+                { id: 'r3', name: 'Third Ave', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop2.lat, stop2.lon), toLocal(finalDest.lat, finalDest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await pushStep(origin.lat, origin.lon, 5, 5, 200);
+    ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    ctx.window.xmapsStops.add(stop1);
+    ctx.window.xmapsStops.add(stop2);
+    await getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.equal(getEl('btn-nav-skip-stop').classList.contains('hidden'), false);
+    assert.match(getEl('nav-stop-chip').textContent, /Stop 1\/2: Bakery/);
+
+    await pushStep(stop1.lat, stop1.lon, 5, 95, 500);
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'pending');
+
+    await pushStep(stop1.lat, stop1.lon, 5, 5, 500);
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'completed');
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().activeStopIdx, 1);
+    assert.ok(ttsCalls.some(t => t.includes('Arrived at Bakery') && t.includes('Library')));
+    assert.match(getEl('nav-stop-chip').textContent, /Stop 2\/2: Library/);
+
+    await getEl('btn-nav-skip-stop')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(ctx.window.xmapsNavControls.getStopsState().stops[1].status, 'skipped');
+    assert.equal(getEl('btn-nav-skip-stop').classList.contains('hidden'), true);
+    assert.ok(ttsCalls.some(t => t.includes('Skipped Library') && t.includes('Station')));
+});
+
+test('Multi-stop PR 5: duplicate waypoint resilience, offline reroute stop preservation, and restart recovery', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946, name: 'Origin' };
+    const stop1 = { lat: 12.9722, lon: 77.5946, name: 'Cafe' };
+    const stop2 = { lat: 12.9750, lon: 77.5946, name: 'Museum' };
+    const finalDest = { lat: 12.9780, lon: 77.5946, name: 'Terminal' };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (lat, lon) => [(lon - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (lat - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ online: false, sharedStorage, sharedIdb });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h1.ctx.XMapsMapStore(100);
+
+    const router = new h1.ctx.window.NavigatorsRouter();
+    const lm = new h1.ctx.window.LocalMap({
+        origin,
+        bounds: [12.96, 77.58, 13.0, 77.61],
+        roads: [
+            { id: 'r1', name: 'Oak Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stop1.lat, stop1.lon)] },
+            { id: 'r_off', name: 'Bypass Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon + 0.005), toLocal(stop2.lat, stop2.lon)] },
+            { id: 'r2', name: 'Elm Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop1.lat, stop1.lon), toLocal(stop2.lat, stop2.lon)] },
+            { id: 'r3', name: 'Pine Rd', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(stop2.lat, stop2.lon), toLocal(finalDest.lat, finalDest.lon)] }
+        ],
+        pois: []
+    });
+    const dupRes = await router.routeMultiStop([origin, stop1, { ...stop1 }, stop2, finalDest], lm, { forceOffline: true });
+    assert.equal(dupRes.success, true);
+    assert.equal(dupRes.routes[0].legs.length, 3);
+    assert.equal(h1.ctx.window.NavigatorsRouter.optimizeStopOrder(origin, [{ bad: true }, stop2], finalDest).length, 1);
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg-ms-persist',
+        name: 'Central Offline',
+        origin,
+        radiusMeters: 2500,
+        bbox: [12.96, 77.58, 13.0, 77.61],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 3,
+        poiCount: 0,
+        data: lm.data
+    }));
+
+    assert.equal(h1.ctx.window.xmapsStops.add({ name: 'Broken' }), false);
+    for (let i = 0; i < 8; i++) {
+        h1.ctx.window.xmapsStops.add({ lat: 12.972 + i * 0.001, lon: 77.5946, name: `S${i}` });
+    }
+    assert.equal(h1.ctx.window.xmapsStops.add({ lat: 12.999, lon: 77.5946, name: 'Overflow' }), false);
+    while (h1.ctx.window.xmapsStops.getAll().length) h1.ctx.window.xmapsStops.remove(0);
+
+    await h1.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h1.ctx.window.setDestination(finalDest.lat, finalDest.lon, finalDest.name, 'End');
+    h1.ctx.window.xmapsStops.add(stop1);
+    h1.ctx.window.xmapsStops.add(stop2);
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h1.pushStep(stop1.lat, stop1.lon, 5, 5, 5000);
+    await h1.pushStep(stop1.lat, stop1.lon, 5, 5, 500);
+    assert.equal(h1.ctx.window.xmapsNavControls.getStopsState().activeStopIdx, 1);
+    assert.equal(h1.ctx.window.xmapsStops.getRemainingWaypoints().length, 2); // Museum + Terminal
+
+    // Off-route triggers reroute while offline -> preserves remaining pending stop + finalDest
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 30000);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 30500);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 31000);
+    await h1.pushStep(stop1.lat, stop1.lon + 0.005, 5, 5, 31500);
+    await new Promise(r => setTimeout(r, 40));
+    const afterReroute = h1.ctx.window.xmapsStops.getRemainingWaypoints();
+    assert.equal(afterReroute.length, 2);
+    assert.equal(afterReroute[0].name, 'Museum');
+
+    // Restart app from shared storage & IndexedDB
+    const h2 = createInteractiveDomHarness({ online: false, sharedStorage, sharedIdb });
+    await new Promise(r => setTimeout(r, 40));
+    const restored = h2.ctx.window.xmapsNavControls.getStopsState();
+    assert.equal(restored.activeStopIdx, 1);
+    assert.equal(restored.stops.length, 2);
+    assert.equal(restored.stops[0].status, 'completed');
+    assert.equal(restored.stops[1].name, 'Museum');
+    assert.equal(h2.getEl('btn-nav-skip-stop').classList.contains('hidden'), false);
+    assert.match(h2.getEl('nav-stop-chip').textContent, /Stop 2\/2: Museum/);
 });
