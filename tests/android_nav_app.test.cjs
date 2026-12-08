@@ -232,6 +232,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/pedestrian.js',
         'engine/router.js',
         'engine/route_progress.js',
+        'engine/route_prefs.js',
         'engine/theme_manager.js',
         'device_profiler.js',
         'local_map.js',
@@ -901,7 +902,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1116,7 +1117,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1293,7 +1294,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1868,4 +1869,46 @@ test('Theme PR 5: offline zero-network switch, zero map reinit during active nav
     assert.equal(fetchCount, fetchesBeforeTheme);
     assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
     assert.equal(h.getEl('nav-maneuver-text').textContent, maneuverBefore);
+});
+
+test('Route Prefs PR 1: preference validation, persistence, and summary formatting', () => {
+    const rt = loadAppRuntime();
+    const { XMapsRoutePrefs } = rt.ctx.window;
+    const norm = v => JSON.parse(JSON.stringify(v));
+
+    assert.deepEqual(norm(XMapsRoutePrefs.normalize(null)), {
+        preference: 'fastest',
+        avoidTolls: false,
+        avoidHighways: false,
+        avoidFerries: false,
+        avoidMode: 'strict'
+    });
+    assert.deepEqual(norm(XMapsRoutePrefs.normalize({
+        preference: 'invalid',
+        avoidTolls: 1,
+        avoidHighways: 'yes',
+        avoidFerries: 0,
+        avoidMode: 'penalty'
+    })), {
+        preference: 'fastest',
+        avoidTolls: true,
+        avoidHighways: true,
+        avoidFerries: false,
+        avoidMode: 'penalty'
+    });
+
+    rt.ctx.window.localStorage.setItem('xmaps_prefs', JSON.stringify({ units: 'imperial', themeMode: 'dark' }));
+    XMapsRoutePrefs.save({ preference: 'shortest', avoidTolls: true, avoidFerries: true, avoidMode: 'strict' }, rt.ctx.window.localStorage);
+    const raw = JSON.parse(rt.ctx.window.localStorage.getItem('xmaps_prefs'));
+    assert.equal(raw.units, 'imperial');
+    assert.equal(raw.themeMode, 'dark');
+    assert.deepEqual(norm(XMapsRoutePrefs.load(rt.ctx.window.localStorage)), {
+        preference: 'shortest',
+        avoidTolls: true,
+        avoidHighways: false,
+        avoidFerries: true,
+        avoidMode: 'strict'
+    });
+    assert.equal(XMapsRoutePrefs.hasAvoidance(raw.routePrefs), true);
+    assert.equal(XMapsRoutePrefs.describeSummary(raw.routePrefs), 'Shortest · avoid tolls, ferries');
 });
