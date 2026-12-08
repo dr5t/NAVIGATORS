@@ -233,6 +233,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/router.js',
         'engine/route_progress.js',
         'engine/route_prefs.js',
+        'engine/speed_limit.js',
         'engine/theme_manager.js',
         'device_profiler.js',
         'local_map.js',
@@ -902,7 +903,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1117,7 +1118,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1303,7 +1304,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -2204,4 +2205,56 @@ test('Route Prefs PR 5: multi-stop offline avoidance reroute, walking toggle, an
     assert.equal(prefs2.avoidTolls, true);
     assert.equal(h2.getEl('pref-shortest').classList.contains('active'), true);
     assert.equal(h2.getEl('pref-avoid-highways').classList.contains('active'), true);
+});
+
+test('Speed Limit PR 1: OSM maxspeed parsing (km/h, mph, directional, conditional, missing) and Overpass separation', async () => {
+    const rt = loadAppRuntime();
+    const { XMapsSpeedLimit, XMapsMapStore } = rt.ctx.window;
+
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('50').valueKmh, 50);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('60 km/h').displayValue, 60);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('60 kph').displayUnit, 'km/h');
+    const mph = XMapsSpeedLimit.parseMaxspeed('30 mph');
+    assert.equal(mph.valid, true);
+    assert.equal(mph.displayValue, 30);
+    assert.equal(mph.displayUnit, 'mph');
+    assert.ok(Math.abs(mph.valueKmh - 48.28) < 0.05);
+
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('none').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('signals').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('40 @ (07:00-19:00)').valid, false);
+    assert.equal(XMapsSpeedLimit.parseMaxspeed('40 @ (07:00-19:00)').reason, 'conditional');
+
+    const dirMeta = XMapsSpeedLimit.parseRoadSpeedMetadata({
+        'maxspeed:forward': '70',
+        'maxspeed:backward': '30 mph'
+    });
+    assert.equal(dirMeta.legalLimit, null);
+    assert.equal(dirMeta.legalForward.valueKmh, 70);
+    assert.equal(dirMeta.legalBackward.displayUnit, 'mph');
+
+    const condMeta = XMapsSpeedLimit.parseRoadSpeedMetadata({
+        'maxspeed:conditional': '30 @ (Mo-Fr 07:00-16:00)'
+    });
+    assert.equal(condMeta.legalLimit, null);
+    assert.equal(condMeta.hasConditionalOnly, true);
+
+    const store = new XMapsMapStore(1024 * 1024);
+    rt.ctx.fetch = async () => ({
+        ok: true,
+        async json() {
+            return {
+                elements: [
+                    { type: 'way', id: 1, tags: { name: 'Unlabelled Way', highway: 'residential' }, geometry: [{ lat: 12.97, lon: 77.59 }, { lat: 12.98, lon: 77.59 }] },
+                    { type: 'way', id: 2, tags: { name: 'Signed Ave', highway: 'primary', maxspeed: '30 mph' }, geometry: [{ lat: 12.97, lon: 77.59 }, { lat: 12.98, lon: 77.59 }] }
+                ]
+            };
+        }
+    });
+    const saved = await store.downloadRegion({ id: 'reg-sl1', name: 'Test', lat: 12.975, lon: 77.59, radiusMeters: 1000 });
+    assert.equal(saved.data.roads[0].legal_speed_limit, null);
+    assert.equal(saved.data.roads[0].speed_limit, 50);
+    assert.equal(saved.data.roads[1].legal_speed_limit.displayValue, 30);
+    assert.equal(saved.data.roads[1].legal_speed_limit.displayUnit, 'mph');
 });

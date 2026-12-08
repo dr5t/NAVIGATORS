@@ -4,13 +4,18 @@
 
 
 class RoadSegment {
-    constructor(id, start, end, name = "", speed_limit = 50.0, one_way = false) {
+    constructor(id, start, end, name = "", speed_limit = 50.0, one_way = false, meta = null) {
         this.id = id;
         this.start = start; 
         this.end = end;     
         this.name = name;
         this.speed_limit = speed_limit;
         this.one_way = one_way;
+        this.maxspeed_raw = meta?.maxspeed_raw || '';
+        this.legal_speed_limit = meta?.legal_speed_limit || null;
+        this.maxspeed_forward = meta?.maxspeed_forward || null;
+        this.maxspeed_backward = meta?.maxspeed_backward || null;
+        this.maxspeed_conditional_only = Boolean(meta?.maxspeed_conditional_only);
 
         let dx = this.end[0] - this.start[0];
         let dy = this.end[1] - this.start[1];
@@ -39,7 +44,7 @@ class RoadNetwork {
 
             if (data.roads) {
                 for (let road of data.roads) {
-                    this.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way);
+                    this.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way, road);
                 }
             }
             this.buildSpatialHash();
@@ -103,7 +108,7 @@ class RoadNetwork {
         this.segments.push(segment);
     }
 
-    addRoad(points, road_id = "", name = "", speed_limit = 50.0, one_way = false) {
+    addRoad(points, road_id = "", name = "", speed_limit = 50.0, one_way = false, meta = null) {
         for (let i = 0; i < points.length - 1; i++) {
             let seg = new RoadSegment(
                 `${road_id}_${i}`,
@@ -111,7 +116,8 @@ class RoadNetwork {
                 points[i + 1],
                 name,
                 speed_limit,
-                one_way
+                one_way,
+                meta
             );
             this.addSegment(seg);
         }
@@ -206,13 +212,18 @@ class GeometricMapMatcher {
         }
 
         let confidence = Math.max(0.0, 1.0 - best_distance / this.search_radius);
+        let travel_dot = 0;
+        if (best_segment && Number.isFinite(heading)) {
+            travel_dot = Math.sin(heading) * best_segment.direction[0] + Math.cos(heading) * best_segment.direction[1];
+        }
 
         return {
             snapped_position: best_point,
             matched_segment: best_segment,
             distance_to_road: best_distance,
             confidence: confidence,
-            heading_correction: best_segment ? best_segment.heading : null
+            heading_correction: best_segment ? best_segment.heading : null,
+            travel_dot: travel_dot
         };
     }
 }
