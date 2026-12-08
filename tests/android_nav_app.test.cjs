@@ -3041,3 +3041,92 @@ test('PR5 offline regression: restart persistence, tile clear confirm, corrupted
     const afterExitCard = h2.getEl('offline-regions-list').children.find(c => c.querySelector('.region-name').textContent === 'Downtown Core');
     assert.ok(afterExitCard._html.includes('Ready'));
 });
+
+test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirty-checked DOM writes', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    const roads = [];
+    for (let i = 0; i < 25; i++) {
+        roads.push({
+            id: `perf_r_${i}`, name: `Perf Rd ${i}`, highway: 'residential', speed_limit: 40, one_way: false,
+            points: [toLocal(12.9716 + i * 0.0001, 77.5946), toLocal(12.9716 + i * 0.0001, 77.5956)]
+        });
+    }
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_perf',
+        schemaVersion: 2,
+        name: 'Perf Grid',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 4096,
+        roadCount: roads.length,
+        poiCount: 0,
+        status: 'ready',
+        data: { origin, bounds: [12.95, 77.57, 13.0, 77.63], roads, pois: [] }
+    }));
+
+    const beforePolyCount = h.polylineObjects.length;
+    h.ctx.localStorage.setItem('xmaps_test_check', '1');
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    await new Promise(r => setTimeout(r, 25));
+    const addedPolys = h.polylineObjects.length - beforePolyCount;
+    assert.ok(addedPolys <= 1, `Expected batched multi-polyline (<=1), got ${addedPolys} for ${roads.length} roads`);
+
+    let sessionRuns = 0;
+    let fakeNow = 100;
+    const engine = new h.ctx.XMapsNavEngine({});
+    engine.modelContract = {
+        window_size: 20, sample_rate_hz: 10,
+        mean: [0, 0, 0, 0, 0, 0], std: [1, 1, 1, 1, 1, 1], output_order: ['north', 'east']
+    };
+    engine.windowSize = 20;
+    engine._onnxInputBuffer = new Float32Array(20 * 6);
+    engine.session = {
+        inputNames: ['input'],
+        outputNames: ['vel'],
+        async run() {
+            sessionRuns++;
+            return { vel: { data: new Float32Array([8.0, 6.0]), dispose() {} } };
+        }
+    };
+    h.ctx.performance.now = () => fakeNow;
+    await engine.start('vehicle');
+    for (let i = 0; i < 20; i++) {
+        fakeNow += 100;
+        engine.ingestGnssFix({ lat: 12.9716 + i * 0.0001, lon: 77.5946, accuracy: 5, speed: 10, speedKnown: true, bearing: 0, bearingKnown: true });
+        engine.ingestImuSample({ ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const exploreRuns = sessionRuns;
+    assert.equal(exploreRuns, 0, 'Healthy-GNSS explore must skip unnecessary ONNX calls');
+
+    engine.setPowerProfile('nav');
+    for (let i = 0; i < 20; i++) {
+        fakeNow += 100;
+        engine.ingestGnssFix({ lat: 12.9736 + i * 0.0001, lon: 77.5946, accuracy: 5, speed: 10, speedKnown: true, bearing: 0, bearingKnown: true });
+        engine.ingestImuSample({ ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const navHealthyRuns = sessionRuns - exploreRuns;
+    assert.ok(navHealthyRuns <= 3, `Healthy-GNSS nav should warm-up throttle (<=3/20 ticks), got ${navHealthyRuns}`);
+
+    const beforeOutageRuns = sessionRuns;
+    engine.setGnssOutage(true);
+    for (let i = 0; i < 10; i++) {
+        fakeNow += 100;
+        engine.ingestImuSample({ ax: 0.3, ay: 0.2, az: 9.81, gx: 0.02, gy: 0.01, gz: 0.04, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const outageRuns = sessionRuns - beforeOutageRuns;
+    assert.equal(outageRuns, 10, 'GNSS outage must run full 10Hz ONNX dead reckoning');
+    await engine.stop();
+});
