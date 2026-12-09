@@ -1036,7 +1036,7 @@ class XMapsMapStore {
         if (!api) return [];
         const { expiredIds } = api.filterExpiredTrips(all, retentionDays, now);
         for (const id of expiredIds) {
-            await this._tx('trips', 'readwrite', s => s.delete(id)).catch(() => {});
+            await this._tx('trips', 'readwrite', s => s.delete(id));
         }
         return expiredIds;
     }

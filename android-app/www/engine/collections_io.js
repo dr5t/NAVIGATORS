@@ -66,8 +66,9 @@
     }
 
     function validateCandidate(raw, errors, idxLabel) {
-        const lat = Number(raw?.lat);
-        const lon = Number(raw?.lon);
+        const coordinate = value => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '') ? Number(value) : NaN;
+        const lat = coordinate(raw?.lat);
+        const lon = coordinate(raw?.lon);
         const name = typeof raw?.name === 'string' ? raw.name.trim().slice(0, 80) : '';
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
             errors.push(`${idxLabel}: invalid coordinates`);
@@ -114,6 +115,13 @@
     }
 
     function parseGpx(text) {
+        if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text)) throw new Error('GPX declarations are not allowed');
+        if (typeof DOMParser !== 'undefined') {
+            const doc = new DOMParser().parseFromString(text, 'application/xml');
+            if (doc.documentElement?.localName !== 'gpx' || doc.getElementsByTagName('parsererror').length) throw new Error('Invalid GPX XML');
+        } else if (!/^(?:<\?xml[^?]*\?>\s*)?<gpx\b[\s\S]*<\/gpx>\s*$/i.test(text)) {
+            throw new Error('Invalid GPX XML');
+        }
         const wptRegex = /<wpt\b([^>]*)>([\s\S]*?)<\/wpt>/gi;
         const validPlaces = [];
         const errors = [];
@@ -255,6 +263,7 @@
 
     return {
         COLLECTION_ICONS,
+        MAX_IMPORT_CHARS,
         previewPlacesImport,
         placesToGeoJson,
         placesToGpx,
