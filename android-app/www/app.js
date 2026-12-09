@@ -1698,11 +1698,13 @@
                 card.innerHTML = `
                     <div class="region-head">
                         <span class="region-name"></span>
-                        <span class="result-badge">${st.source}</span>
+                        <span class="result-badge"></span>
                     </div>
-                    <div class="region-meta">${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}</div>
+                    <div class="region-meta"><span class="ev-meta-detail"></span></div>
                     <div class="region-actions"><button class="btn-primary-sm" data-act="add-ev" type="button">Add Stop</button></div>
                 `;
+                card.querySelector('.result-badge').textContent = String(st.source || '');
+                card.querySelector('.ev-meta-detail').textContent = `${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}`;
                 card.querySelector('.region-name').textContent = st.name;
                 card.querySelector('[data-act="add-ev"]').addEventListener('click', () => {
                     if (addIntermediateStop({ name: st.name, lat: st.lat, lon: st.lon, address: `${connLabel}${kwLabel}` })) {
