@@ -4394,3 +4394,18 @@ test('Android Auto integration syncs route/maneuver/saved-places state and execu
     await new Promise(r => setTimeout(r, 30));
     assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), true);
 });
+
+test('UI & Material SVG polish: removes legacy unicode glyphs from icon controls and preserves Settings tab integration', async () => {
+    const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+    for (const glyph of ['★', '☆', '✎', '✕', '⌂', '▤', '◎', '⌖', '↑', '↓']) {
+        assert.equal(html.includes(glyph), false, `Unexpected unicode glyph ${glyph} in index.html`);
+    }
+    const h = createInteractiveDomHarness({ online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-open-settings')._trigger('click');
+    assert.equal(h.getEl('settings-modal').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('settings-modal').classList.contains('hidden'), true);
+});

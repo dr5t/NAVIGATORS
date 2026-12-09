@@ -1326,6 +1326,9 @@
         const list = $('route-stops-list');
         if (!list) return;
         list.innerHTML = '';
+        const upSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+        const dnSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>';
+        const delSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         state.stops.forEach((stop, idx) => {
             const row = document.createElement('div');
             row.className = 'route-stop-row';
@@ -1333,9 +1336,9 @@
                 <span class="stop-dot">${idx + 1}</span>
                 <button type="button" class="route-input-btn btn-stop-edit"></button>
                 <div class="route-stop-actions">
-                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">↑</button>
-                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">↓</button>
-                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">✕</button>
+                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">${upSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">${dnSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">${delSvg}</button>
                 </div>
             `;
             row.querySelector('.btn-stop-edit').textContent = stop.name;
@@ -2641,6 +2644,9 @@
         row.className = 'search-result-item';
         const isSaved = mapStore.isPlaceSaved(item.lat, item.lon);
         const allowDeleteRecent = Boolean(options.allowDeleteRecent);
+        const saveSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+        const addSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+        const closeSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         row.innerHTML = `
             <button type="button" class="saved-row-main result-main">
                 <div class="result-title"></div>
@@ -2648,8 +2654,8 @@
             </button>
             <div class="saved-row-actions">
                 <span class="result-badge"></span>
-                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? '✓' : '+'}</button>
-                ${allowDeleteRecent ? '<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">✕</button>' : ''}
+                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? saveSvg : addSvg}</button>
+                ${allowDeleteRecent ? `<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">${closeSvg}</button>` : ''}
             </div>
         `;
         row.querySelector('.result-title').textContent = item.name;
@@ -3753,6 +3759,9 @@
             return;
         }
 
+        const starSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+        const editSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+        const delSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         places.forEach(p => {
             const row = document.createElement('div');
             row.className = 'saved-row-item';
@@ -3765,9 +3774,9 @@
                 </button>
                 <div class="saved-row-actions">
                     <span class="result-badge"></span>
-                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">★</button>
-                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">✎</button>
-                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">✕</button>
+                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">${starSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">${editSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">${delSvg}</button>
                 </div>
             `;
             row.querySelector('.result-title').textContent = p.name;
@@ -4194,20 +4203,30 @@
                     $('saved-modal').classList.remove('hidden');
                     $('offline-modal').classList.add('hidden');
                     if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                 } else if (t === 'offline') {
                     $('offline-modal').classList.remove('hidden');
                     $('saved-modal').classList.add('hidden');
                     if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                     refreshOfflineModal();
                 } else if (t === 'trips') {
                     $('saved-modal').classList.add('hidden');
                     $('offline-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                     if ($('trips-modal')) $('trips-modal').classList.remove('hidden');
                     refreshTripsModal();
+                } else if (t === 'settings') {
+                    $('saved-modal').classList.add('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    syncDiagnostics(state.lastEstimate);
+                    if ($('settings-modal')) $('settings-modal').classList.remove('hidden');
                 } else {
                     $('saved-modal').classList.add('hidden');
                     $('offline-modal').classList.add('hidden');
                     if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                 }
             });
         });
@@ -4505,7 +4524,10 @@
             syncDiagnostics(state.lastEstimate);
             $('settings-modal').classList.remove('hidden');
         });
-        $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
+        $('btn-close-settings').addEventListener('click', () => {
+            $('settings-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
+        });
 
         if ($('pref-fastest')) $('pref-fastest').addEventListener('click', () => updateRoutePrefs({ preference: 'fastest' }));
         if ($('pref-shortest')) $('pref-shortest').addEventListener('click', () => updateRoutePrefs({ preference: 'shortest' }));
@@ -4731,6 +4753,7 @@
             }
             if ($('settings-modal') && !$('settings-modal').classList.contains('hidden')) {
                 $('settings-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
                 return true;
             }
             if (state.selectingOnMap) {

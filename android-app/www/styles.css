@@ -2051,3 +2051,33 @@ body.has-sheet .bottom-fabs {
     border: 1px solid var(--border);
     color: var(--text-muted);
 }
+
+.row-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+@media (min-width: 720px) {
+    .top-chrome,
+    .bottom-sheet,
+    .route-top-card,
+    .active-nav-bar,
+    .nav-maneuver-banner {
+        left: 50%;
+        right: auto;
+        width: min(560px, calc(100vw - 32px));
+        transform: translateX(-50%);
+    }
+
+    .fullscreen-modal .modal-scroll-body,
+    .modal-scroll-list,
+    .saved-anchors-row,
+    .saved-tools-bar,
+    .saved-collections-panel {
+        max-width: 680px;
+        margin-left: auto;
+        margin-right: auto;
+        width: 100%;
+    }
+}
