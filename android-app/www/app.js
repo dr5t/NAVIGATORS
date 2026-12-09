@@ -956,8 +956,12 @@
 
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
-            updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
-            if (!state.activeLocalMap || !state.activeLocalMap.contains(payload.estimated_lat, payload.estimated_lon)) {
+            if (!isHidden()) {
+                updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
+                if (!state.activeLocalMap) {
+                    loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
+                }
+            } else if (!state.activeLocalMap) {
                 loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
@@ -2065,7 +2069,7 @@
         const kmh = Math.round((speedMps || 0) * 3.6);
         const liveSpeedStr = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        const modeBadgeStr = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
+        const modeBadgeStr = state.nav?.stalePosition ? 'Uncertain' : (gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline')));
         const metricsKey = `${stepDistStr}|${remTimeStr}|${etaStr}|${remDistStr}|${liveSpeedStr}|${modeBadgeStr}`;
         if (metricsKey !== lastNavMetricsKey) {
             lastNavMetricsKey = metricsKey;

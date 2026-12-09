@@ -813,7 +813,7 @@ class NavigatorsRouter {
             return { success: false, error: 'No connected local road path between these points.' };
         }
 
-        const heuristicDivisor = prefs.preference === 'fastest' ? maxSpeedMps : 1;
+        const heuristicDivisor = prefs.preference === 'fastest' ? Math.min(36, maxSpeedMps) : 1;
         const solveAStar = (detourKeys) => {
             const openSet = new Set([startNode]);
             const cameFrom = new Map();
@@ -871,7 +871,7 @@ class NavigatorsRouter {
                         instruction: firstEdge?.roadName ? `Head on ${firstEdge.roadName}` : 'Head along the local road network',
                         type: 'depart',
                         modifier: '',
-                        roadName: firstEdge?.roadName || 'road',
+                        roadName: firstEdge?.roadName || (pathEdges.find(e => e && e.roadName)?.roadName || ''),
                         distance_m: Math.round(departDist),
                         duration_s: Math.round(departDist / departSpeed),
                         location: coords[0]
