@@ -3130,3 +3130,28 @@ test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirt
     assert.equal(outageRuns, 10, 'GNSS outage must run full 10Hz ONNX dead reckoning');
     await engine.stop();
 });
+
+test('QA fixes: back handler dismisses overlays cleanly and destination sheet hides FABs', async () => {
+    const h = createInteractiveDomHarness({ online: true });
+    await new Promise(r => setTimeout(r, 30));
+    h.getEl('layers-sheet').classList.add('hidden');
+    h.getEl('offline-confirm-bar').classList.add('hidden');
+    h.getEl('offline-rename-bar').classList.add('hidden');
+    h.getEl('saved-rename-bar').classList.add('hidden');
+    h.getEl('offline-modal').classList.add('hidden');
+    h.getEl('saved-modal').classList.add('hidden');
+    h.getEl('search-modal').classList.add('hidden');
+    h.getEl('settings-modal').classList.add('hidden');
+
+    assert.equal(h.ctx.window.__xmapsHandleBack(), false);
+
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), true);
+
+    h.ctx.window.setDestination(12.9716, 77.5946, 'QA Pin', 'Test');
+    assert.equal(h.getEl('bottom-fabs').classList.contains('hidden'), true);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('destination-sheet').classList.contains('hidden'), true);
+});

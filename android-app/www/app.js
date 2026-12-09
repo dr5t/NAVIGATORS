@@ -553,6 +553,9 @@
             center: [28.6139, 77.2090],
             zoom: 14
         });
+        if (map.attributionControl && typeof map.attributionControl.setPrefix === 'function') {
+            map.attributionControl.setPrefix('Leaflet');
+        }
         applyMapLayer('standard');
         drawOfflineCoverageOverlay();
 
@@ -1072,7 +1075,7 @@
         $('route-sheet').classList.toggle('hidden', mode !== 'route');
         $('active-nav-bar').classList.toggle('hidden', mode !== 'nav');
         $('bottom-nav').classList.toggle('hidden', mode === 'route' || mode === 'nav');
-        $('bottom-fabs').classList.toggle('hidden', mode === 'route' || mode === 'nav');
+        $('bottom-fabs').classList.toggle('hidden', mode === 'destination' || mode === 'route' || mode === 'nav');
         $('map-controls').classList.toggle('hidden', mode === 'route' || mode === 'nav');
         $('btn-nav-recenter').classList.toggle('hidden', mode !== 'nav' || state.navFollowCamera);
 
@@ -3114,6 +3117,58 @@
                 if (state.themeMode === 'auto') resolveAndApplyTheme(false);
             }
         });
+
+        window.__xmapsHandleBack = () => {
+            if ($('layers-sheet') && !$('layers-sheet').classList.contains('hidden')) {
+                $('layers-sheet').classList.add('hidden');
+                return true;
+            }
+            if ($('offline-confirm-bar') && !$('offline-confirm-bar').classList.contains('hidden')) {
+                clearOfflineConfirm();
+                return true;
+            }
+            if ($('offline-rename-bar') && !$('offline-rename-bar').classList.contains('hidden')) {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('saved-rename-bar') && !$('saved-rename-bar').classList.contains('hidden')) {
+                state.renameTargetId = null;
+                $('saved-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('offline-modal') && !$('offline-modal').classList.contains('hidden')) {
+                $('offline-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('saved-modal') && !$('saved-modal').classList.contains('hidden')) {
+                $('saved-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('search-modal') && !$('search-modal').classList.contains('hidden')) {
+                state.assignAnchorRole = null;
+                $('search-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('settings-modal') && !$('settings-modal').classList.contains('hidden')) {
+                $('settings-modal').classList.add('hidden');
+                return true;
+            }
+            if (state.selectingOnMap) {
+                state.selectingOnMap = false;
+                state.pickTarget = 'destination';
+                return true;
+            }
+            if (state.uiMode === 'route') {
+                setUiMode(state.selectedDest ? 'destination' : 'explore');
+                return true;
+            }
+            if (state.uiMode === 'destination') {
+                setUiMode('explore');
+                return true;
+            }
+            return false;
+        };
     }
 
     async function bootstrap() {

@@ -438,6 +438,7 @@ body.mode-route .leaflet-control-attribution {
 
 .route-input-btn {
     flex: 1;
+    min-width: 0;
     text-align: left;
     border: 1px solid var(--border);
     background: var(--surface);
@@ -724,8 +725,8 @@ body.has-sheet .bottom-fabs {
 
 .sheet-actions-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
-    overflow-x: auto;
     padding-bottom: 4px;
 }
 
@@ -967,7 +968,9 @@ body.has-sheet .bottom-fabs {
 }
 
 .btn-primary-pill:disabled {
-    opacity: 0.45;
+    background: #5F6368;
+    color: #FFFFFF;
+    opacity: 0.72;
     cursor: not-allowed;
 }
 
@@ -1328,10 +1331,19 @@ body.has-sheet .bottom-fabs {
 .setting-row,
 .diag-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     font-size: 13px;
+}
+
+.setting-row > span,
+.setting-row > label,
+.storage-row > span,
+.storage-row > label {
+    flex: 1 1 130px;
+    min-width: 0;
 }
 
 .border-top {
@@ -1460,6 +1472,9 @@ body.has-sheet .bottom-fabs {
     font-size: 14px;
     background: var(--bg);
     color: var(--text);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .num-input {
