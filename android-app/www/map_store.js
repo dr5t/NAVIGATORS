@@ -714,7 +714,7 @@ class XMapsMapStore {
                 });
             }
 
-            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|charging_station|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')}););out geom;`;
+            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|charging_station|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
             const resp = await fetch('https://overpass-api.de/api/interpreter', {
                 method: 'POST',
                 body: new URLSearchParams({ data: query }),
