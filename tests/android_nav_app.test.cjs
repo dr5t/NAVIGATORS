@@ -239,6 +239,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/voice_commands.js',
         'device_profiler.js',
         'local_map.js',
         'map_store.js',
@@ -1123,6 +1124,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1318,6 +1320,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -3603,4 +3606,57 @@ test('Trips PR5: end-to-end multi-stop trip recording across restart, GNSS outag
     await h2.getEl('btn-trips-confirm-yes')._trigger('click');
     await new Promise(r => setTimeout(r, 30));
     assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 0);
+});
+
+test('Voice PR1: parses English and Hindi voice commands, protects Home Depot queries, requires end confirmation, and discloses capabilities', () => {
+    const rt = loadAppRuntime();
+    const vc = rt.ctx.window.XMapsVoiceCommands;
+
+    assert.equal(vc.normalizeLanguage('hi'), 'hi-IN');
+    assert.equal(vc.normalizeLanguage('en'), 'en-IN');
+
+    assert.equal(vc.parseVoiceCommand('navigate home').action, 'home');
+    assert.equal(vc.parseVoiceCommand('घर ले चलो', { lang: 'hi-IN' }).action, 'home');
+    assert.equal(vc.parseVoiceCommand('ghar jao').action, 'home');
+    assert.equal(vc.parseVoiceCommand('go to work').action, 'work');
+    assert.equal(vc.parseVoiceCommand('दफ्तर चलो', { lang: 'hi-IN' }).action, 'work');
+
+    const shopSearch = vc.parseVoiceCommand('navigate to Home Depot');
+    assert.equal(shopSearch.action, 'search');
+    assert.equal(shopSearch.query, 'Home Depot');
+    assert.equal(shopSearch.autoNavigate, true);
+
+    const hiSearch = vc.parseVoiceCommand('इंडिया गेट ले चलो', { lang: 'hi-IN' });
+    assert.equal(hiSearch.action, 'search');
+    assert.equal(hiSearch.query, 'इंडिया गेट');
+    assert.equal(hiSearch.autoNavigate, true);
+
+    const stopCmd = vc.parseVoiceCommand('add stop Central Mall');
+    assert.equal(stopCmd.action, 'add_stop');
+    assert.equal(stopCmd.query, 'Central Mall');
+
+    const hiStop = vc.parseVoiceCommand('स्टॉप जोड़ो रेलवे स्टेशन', { lang: 'hi-IN' });
+    assert.equal(hiStop.action, 'add_stop');
+    assert.equal(hiStop.query, 'रेलवे स्टेशन');
+
+    assert.equal(vc.parseVoiceCommand('select second route').routeIndex, 1);
+    assert.equal(vc.parseVoiceCommand('दूसरा रूट चुनो').routeIndex, 1);
+    assert.equal(vc.parseVoiceCommand('start navigation').action, 'start_nav');
+    assert.equal(vc.parseVoiceCommand('recenter map').action, 'recenter');
+    assert.equal(vc.parseVoiceCommand('मेरी लोकेशन दिखाओ').action, 'recenter');
+    assert.equal(vc.parseVoiceCommand('mute voice').action, 'mute');
+    assert.equal(vc.parseVoiceCommand('आवाज बंद करो').action, 'mute');
+    assert.equal(vc.parseVoiceCommand('आवाज़ चालू करो').action, 'unmute');
+
+    const endCmd = vc.parseVoiceCommand('end navigation');
+    assert.equal(endCmd.action, 'end_nav');
+    assert.equal(endCmd.requiresConfirmation, true);
+    assert.equal(vc.parseVoiceCommand('नेविगेशन बंद करो').action, 'end_nav');
+    assert.equal(vc.parseVoiceCommand('हाँ', { hasPendingEndConfirm: true }).action, 'confirm_end');
+    assert.equal(vc.parseVoiceCommand('नहीं', { hasPendingEndConfirm: true }).action, 'cancel_end');
+    assert.equal(vc.parseVoiceCommand('   ').action, 'empty');
+
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: false, webSupported: false }).available, false);
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: true, offlineSupported: true }).offlineCapable, true);
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: false, webSupported: true, offlineSupported: false }).networkRequired, true);
 });
