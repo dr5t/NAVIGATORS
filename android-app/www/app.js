@@ -5,6 +5,7 @@
     let map = null;
     let baseLayer = null;
     let vectorGroup = null;
+    let coverageGroup = null;
     let userMarker = null;
     let destMarker = null;
     let categoryGroup = null;
@@ -51,6 +52,12 @@
         lastSpokenStep: -1,
         selectedRadius: 2000,
         dlAbortController: null,
+        activeDownloadRegionId: null,
+        showCoverageOverlay: true,
+        offlinePickCenter: null,
+        offlineRenameId: null,
+        pendingOfflineConfirm: null,
+        activeRegionId: null,
         activeLocalMap: null,
         lastFix: null,
         lastEstimate: null,
@@ -67,6 +74,18 @@
     const voice = new VoiceCoach();
     const overspeedMonitor = window.XMapsSpeedLimit ? new window.XMapsSpeedLimit.OverspeedMonitor() : null;
     let lastSpeedHudKey = '';
+    let lastCoverageKey = '';
+    let lastVectorKey = '';
+    let vectorRenderer = null;
+    let lastGnssPillKey = '';
+    let lastAiPillKey = '';
+    let lastBannerKey = '';
+    let lastDiagKey = '';
+    let lastPuckLat = NaN;
+    let lastPuckLon = NaN;
+    let lastNavStepKey = '';
+    let lastNavMetricsKey = '';
+    let lastNavProgressPct = -1;
 
     const $ = (id) => document.getElementById(id);
 
@@ -432,27 +451,99 @@
 
     function drawOfflineVectorOverlay() {
         if (!map) return;
-        if (vectorGroup) {
-            map.removeLayer(vectorGroup);
-            vectorGroup = null;
-        }
         const lm = state.activeLocalMap;
-        if (!lm || !lm.data || !Array.isArray(lm.data.roads)) return;
-        if (state.layerMode !== 'vector' && state.online) return;
-
-        const renderer = L.canvas({ padding: 0.5 });
+        const shouldShow = Boolean(lm && lm.data && Array.isArray(lm.data.roads) && lm.data.roads.length && (state.layerMode === 'vector' || !state.online));
+        if (!shouldShow) {
+            lastVectorKey = '';
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            return;
+        }
         const vectorColor = state.resolvedTheme === 'dark' ? '#4B5563' : '#5F6368';
-        const layers = lm.data.roads.map(road => {
-            return L.polyline(road.points.map(p => lm.toLatLon(p)), {
-                renderer,
-                color: vectorColor,
-                weight: 2.5,
-                opacity: 0.85
-            });
+        const key = `${state.activeRegionId || ''}:${lm.data.roads.length}:${vectorColor}:${state.layerMode}`;
+        if (key !== lastVectorKey || !vectorGroup) {
+            lastVectorKey = key;
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            if (!vectorRenderer) vectorRenderer = L.canvas({ padding: 0.5 });
+            const segments = [];
+            for (let i = 0; i < lm.data.roads.length; i++) {
+                const pts = lm.data.roads[i]?.points;
+                if (Array.isArray(pts) && pts.length >= 2) {
+                    segments.push(pts.map(p => lm.toLatLon(p)));
+                }
+            }
+            if (segments.length) {
+                const poly = L.polyline(segments, {
+                    renderer: vectorRenderer,
+                    color: vectorColor,
+                    weight: 2.5,
+                    opacity: 0.85
+                });
+                vectorGroup = L.featureGroup([poly]).addTo(map);
+            }
+        }
+        if (vectorGroup) {
+            if (state.layerMode === 'vector') vectorGroup.bringToFront();
+            else vectorGroup.bringToBack();
+        }
+    }
+
+    async function drawOfflineCoverageOverlay(regionsOverride = null) {
+        if (!map) return;
+        if (!state.showCoverageOverlay) {
+            lastCoverageKey = 'off';
+            if (coverageGroup) {
+                map.removeLayer(coverageGroup);
+                coverageGroup = null;
+            }
+            return;
+        }
+        const regions = Array.isArray(regionsOverride) ? regionsOverride : await mapStore.listRegions();
+        const key = regions.map(r => `${r.id}:${r.status || 'ready'}:${mapStore.isRegionProtected(r.id) ? 1 : 0}:${(r.bbox || []).join(',')}`).join('|');
+        if (key === lastCoverageKey && coverageGroup) return;
+        lastCoverageKey = key;
+        if (coverageGroup) {
+            map.removeLayer(coverageGroup);
+            coverageGroup = null;
+        }
+        const boxes = [];
+        regions.forEach(reg => {
+            const b = reg?.bbox;
+            if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) return;
+            const isReady = !reg.status || reg.status === 'ready';
+            const isProtected = mapStore.isRegionProtected(reg.id);
+            const color = isProtected ? '#1E8E3E' : (isReady ? '#1A73E8' : '#EA4335');
+            const opts = {
+                color,
+                weight: isProtected ? 2.5 : 2,
+                opacity: isReady ? 0.75 : 0.65,
+                fillColor: color,
+                fillOpacity: isProtected ? 0.12 : (isReady ? 0.08 : 0.04),
+                dashArray: isReady ? null : '5 5'
+            };
+            const shape = typeof L.rectangle === 'function'
+                ? L.rectangle([[b[0], b[1]], [b[2], b[3]]], opts)
+                : L.polyline([[b[0], b[1]], [b[0], b[3]], [b[2], b[3]], [b[2], b[1]], [b[0], b[1]]], opts);
+            if (shape && typeof shape.on === 'function') {
+                shape.on('click', () => {
+                    if (isReady && reg.data) {
+                        activateLocalRegion(reg, true);
+                        showToast(`Loaded ${reg.name}`);
+                    } else {
+                        showToast(`${reg.name}: ${reg.status || 'incomplete'}`);
+                    }
+                });
+            }
+            if (shape) boxes.push(shape);
         });
-        vectorGroup = L.featureGroup(layers).addTo(map);
-        if (state.layerMode === 'vector') vectorGroup.bringToFront();
-        else vectorGroup.bringToBack();
+        if (boxes.length) {
+            coverageGroup = L.featureGroup(boxes).addTo(map);
+        }
     }
 
     function initMap() {
@@ -462,7 +553,11 @@
             center: [28.6139, 77.2090],
             zoom: 14
         });
+        if (map.attributionControl && typeof map.attributionControl.setPrefix === 'function') {
+            map.attributionControl.setPrefix('Leaflet');
+        }
         applyMapLayer('standard');
+        drawOfflineCoverageOverlay();
 
         map.on('click', (e) => {
             $('layers-sheet').classList.add('hidden');
@@ -475,6 +570,12 @@
                     openRouteSelection(false);
                 } else if (state.pickTarget === 'stop') {
                     applyPickedStop({ name: `Stop (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: 'Map selection', lat, lon: lng });
+                } else if (state.pickTarget === 'offline_center') {
+                    state.pickTarget = 'destination';
+                    state.offlinePickCenter = { lat, lon: lng };
+                    $('offline-modal').classList.remove('hidden');
+                    refreshOfflineModal();
+                    showToast(`Selected center ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
                 } else {
                     setDestination(lat, lng, `Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, 'Dropped pin');
                 }
@@ -523,17 +624,24 @@
 
     function updateUserPuck(lat, lon, headingRad, gnssState, positionError) {
         if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-        const deg = Number.isFinite(headingRad) ? (headingRad * 180 / Math.PI) : 0;
+        const deg = Number.isFinite(headingRad) ? Math.round((headingRad * 180 / Math.PI) * 0.5) * 2 : 0;
         const isDr = gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED' || gnssState === 'REACQUIRING';
-        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError))) : 0;
-        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg.toFixed(1)}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
+        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError)) / 4) * 4 : 0;
+        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
 
         if (!userMarker) {
+            lastPuckLat = lat;
+            lastPuckLon = lon;
             const icon = L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] });
             userMarker = L.marker([lat, lon], { icon, zIndexOffset: 900 }).addTo(map);
+            userMarker._xmapsHtml = html;
             map.setView([lat, lon], Math.max(map.getZoom(), 16));
         } else {
-            userMarker.setLatLng([lat, lon]);
+            if (Math.abs(lat - lastPuckLat) >= 3e-6 || Math.abs(lon - lastPuckLon) >= 3e-6) {
+                lastPuckLat = lat;
+                lastPuckLon = lon;
+                userMarker.setLatLng([lat, lon]);
+            }
             if (userMarker._xmapsHtml !== html) {
                 userMarker._xmapsHtml = html;
                 userMarker.setIcon(L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] }));
@@ -542,49 +650,65 @@
     }
 
     function renderStatusBanner(gnssState, payload) {
-        const banner = $('status-banner');
-        const title = $('status-banner-title');
-        const detail = $('status-banner-detail');
-
+        let mode = 'hidden';
+        let titleText = '';
+        let detailText = '';
         if (payload && !payload.has_imu && (gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED')) {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'GNSS Unavailable — Dead Reckoning Limited';
-            detail.textContent = 'Device IMU sensors unavailable';
-            return;
-        }
-
-        if (gnssState === 'DEAD_RECKONING') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Dead Reckoning Active';
-            detail.textContent = payload?.ai_active
+            mode = 'no_imu';
+            titleText = 'GNSS Unavailable — Dead Reckoning Limited';
+            detailText = 'Device IMU sensors unavailable';
+        } else if (gnssState === 'DEAD_RECKONING') {
+            mode = payload?.ai_active ? 'dr_ai' : 'dr_ekf';
+            titleText = 'Dead Reckoning Active';
+            detailText = payload?.ai_active
                 ? 'GNSS unavailable · AI + EKF velocity fusion'
                 : 'GNSS unavailable · Inertial EKF prediction';
-            state.lastBannerState = gnssState;
-            return;
+        } else if (gnssState === 'REACQUIRING') {
+            mode = 'reacq';
+            titleText = 'Reacquiring GNSS';
+            detailText = 'Validating satellite consistency before lock';
+        } else if (gnssState === 'GNSS_DEGRADED') {
+            mode = 'degraded';
+            titleText = 'Weak GNSS Signal';
+            detailText = 'Blending GPS with inertial prediction';
         }
 
-        if (gnssState === 'REACQUIRING') {
-            banner.classList.remove('hidden');
-            banner.classList.add('reacquiring');
-            title.textContent = 'Reacquiring GNSS';
-            detail.textContent = 'Validating satellite consistency before lock';
+        const key = `${mode}|${titleText}|${detailText}`;
+        if (key !== lastBannerKey) {
+            lastBannerKey = key;
+            const banner = $('status-banner');
+            if (mode === 'hidden') {
+                banner.classList.add('hidden');
+            } else {
+                banner.classList.remove('hidden');
+                banner.classList.toggle('reacquiring', mode === 'reacq');
+                $('status-banner-title').textContent = titleText;
+                $('status-banner-detail').textContent = detailText;
+            }
+        }
+        if (mode !== 'no_imu') {
+            if (gnssState === 'NORMAL' && state.lastBannerState === 'REACQUIRING') {
+                showToast('GNSS signal restored');
+            }
             state.lastBannerState = gnssState;
-            return;
         }
+    }
 
-        if (gnssState === 'GNSS_DEGRADED') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Weak GNSS Signal';
-            detail.textContent = 'Blending GPS with inertial prediction';
-            state.lastBannerState = gnssState;
-            return;
-        }
-
-        banner.classList.add('hidden');
-        if (state.lastBannerState === 'REACQUIRING' && gnssState === 'NORMAL') {
-            showToast('GNSS signal restored');
-        }
-        state.lastBannerState = gnssState;
+    function syncDiagnostics(payload) {
+        if (!payload) return;
+        const gState = payload.gnss_state || 'STANDBY';
+        const navMode = payload.nav_mode || payload.status || 'standby';
+        const aiStr = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
+        const imuStr = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
+        const zuptStr = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const key = `${gState}|${navMode}|${aiStr}|${imuStr}|${zuptStr}`;
+        if (key === lastDiagKey) return;
+        lastDiagKey = key;
+        $('diag-gnss-state').textContent = gState;
+        $('diag-nav-mode').textContent = navMode;
+        $('diag-ai-status').textContent = aiStr;
+        $('diag-imu-status').textContent = imuStr;
+        $('diag-zupt-map').textContent = zuptStr;
     }
 
     let lastAutoThemeCheckAt = 0;
@@ -600,53 +724,65 @@
         }
         const gState = payload.gnss_state || 'STANDBY';
 
-        const pill = $('pill-gnss');
-        const pillText = $('pill-gnss-text');
-        pill.className = 'micro-pill';
+        let pillCls = 'state-standby';
+        let pillLabel = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
         if (gState === 'NORMAL') {
-            pill.classList.add('state-normal');
-            pillText.textContent = 'GPS Lock';
+            pillCls = 'state-normal';
+            pillLabel = 'GPS Lock';
         } else if (gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED') {
-            pill.classList.add('state-dr');
-            pillText.textContent = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
+            pillCls = 'state-dr';
+            pillLabel = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
         } else if (gState === 'REACQUIRING') {
-            pill.classList.add('state-reacq');
-            pillText.textContent = 'Reacquiring';
-        } else {
-            pill.classList.add('state-standby');
-            pillText.textContent = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
+            pillCls = 'state-reacq';
+            pillLabel = 'Reacquiring';
+        }
+        const gnssKey = `${pillCls}|${pillLabel}`;
+        if (gnssKey !== lastGnssPillKey) {
+            lastGnssPillKey = gnssKey;
+            const pill = $('pill-gnss');
+            pill.className = `micro-pill ${pillCls}`;
+            $('pill-gnss-text').textContent = pillLabel;
         }
 
-        const aiPill = $('pill-ai');
-        const aiText = $('pill-ai-text');
+        let aiReady = false;
+        let aiLabel = engine && engine.session ? 'AI Ready' : 'AI Fallback';
         if (payload.ai_active) {
-            aiPill.classList.add('ai-ready');
-            aiText.textContent = 'AI Active';
-        } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING') {
-            aiPill.classList.add('ai-ready');
-            aiText.textContent = payload.ai_status === 'BUFFERING'
+            aiReady = true;
+            aiLabel = 'AI Active';
+        } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING' || payload.ai_status === 'STANDBY_GNSS') {
+            aiReady = true;
+            aiLabel = payload.ai_status === 'BUFFERING'
                 ? `AI ${payload.buffered_samples || 0}/${payload.window_size || 200}`
                 : 'AI Ready';
         } else if (payload.ai_status === 'NO_IMU') {
-            aiPill.classList.remove('ai-ready');
-            aiText.textContent = 'No IMU';
-        } else {
-            aiPill.classList.remove('ai-ready');
-            aiText.textContent = engine && engine.session ? 'AI Ready' : 'AI Fallback';
+            aiLabel = 'No IMU';
+        }
+        const aiKey = `${aiReady ? 1 : 0}|${aiLabel}`;
+        if (aiKey !== lastAiPillKey) {
+            lastAiPillKey = aiKey;
+            $('pill-ai').classList.toggle('ai-ready', aiReady);
+            $('pill-ai-text').textContent = aiLabel;
         }
 
-        $('diag-gnss-state').textContent = gState;
-        $('diag-nav-mode').textContent = payload.nav_mode || payload.status || 'standby';
-        $('diag-ai-status').textContent = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
-        $('diag-imu-status').textContent = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
-        $('diag-zupt-map').textContent = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const settingsEl = $('settings-modal');
+        if (settingsEl && !settingsEl.classList.contains('hidden')) {
+            syncDiagnostics(payload);
+        }
 
         renderStatusBanner(gState, payload);
+
+        const gnssOutage = gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED' || gState === 'REACQUIRING';
+        if (engine) {
+            const desiredProfile = (state.uiMode === 'nav' || gnssOutage)
+                ? 'nav'
+                : (payload.motion_state === 'STATIONARY' && gState === 'NORMAL' ? 'idle' : 'explore');
+            engine.setPowerProfile(desiredProfile);
+        }
 
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
             updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
-            if (!state.activeLocalMap) {
+            if (!state.activeLocalMap || !state.activeLocalMap.contains(payload.estimated_lat, payload.estimated_lon)) {
                 loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
@@ -655,13 +791,48 @@
         }
     }
 
+    function syncProtectedRegions(regionsList = null) {
+        if (state.uiMode !== 'nav') {
+            mapStore.setProtectedRegions([]);
+            return [];
+        }
+        const ids = new Set();
+        if (state.activeRegionId) ids.add(state.activeRegionId);
+        const navPoints = [];
+        if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+            navPoints.push(state.lastFix);
+        }
+        if (Array.isArray(state.stops)) {
+            state.stops.slice(state.activeStopIdx || 0).forEach(s => {
+                if (s && Number.isFinite(s.lat) && Number.isFinite(s.lon)) navPoints.push(s);
+            });
+        }
+        if (state.selectedDest && Number.isFinite(state.selectedDest.lat) && Number.isFinite(state.selectedDest.lon)) {
+            navPoints.push(state.selectedDest);
+        }
+        if (Array.isArray(regionsList)) {
+            regionsList.forEach(reg => {
+                if (!reg || reg.status !== 'ready' || !Array.isArray(reg.bbox) || reg.bbox.length !== 4) return;
+                const [s, w, n, e] = reg.bbox;
+                if (navPoints.some(pt => pt.lat >= s && pt.lat <= n && pt.lon >= w && pt.lon <= e)) {
+                    ids.add(reg.id);
+                }
+            });
+        }
+        const result = Array.from(ids);
+        mapStore.setProtectedRegions(result);
+        return result;
+    }
+
     async function loadMatchingOfflineRegion(lat, lon) {
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg.data || !reg.bbox) continue;
             const [s, w, n, e] = reg.bbox;
             if (lat >= s && lat <= n && lon >= w && lon <= e) {
-                activateLocalRegion(reg, false);
+                if (state.activeRegionId !== reg.id) {
+                    activateLocalRegion(reg, false);
+                }
                 return;
             }
         }
@@ -669,8 +840,17 @@
 
     function activateLocalRegion(regionRecord, centerMap = true) {
         try {
+            if (mapStore.validateRegionRecord) {
+                const check = mapStore.validateRegionRecord(regionRecord);
+                if (!check.valid) {
+                    showToast('Offline region is incomplete or corrupted');
+                    return null;
+                }
+            }
             const lm = new LocalMap(regionRecord.data);
             state.activeLocalMap = lm;
+            state.activeRegionId = regionRecord.id || null;
+            syncProtectedRegions([regionRecord]);
             if (engine) engine.setLocalMap(lm);
             drawOfflineVectorOverlay();
             if (centerMap && map) lm.centerView(map);
@@ -687,7 +867,7 @@
         if (state.activeLocalMap && pts.every(p => state.activeLocalMap.contains(p.lat, p.lon))) {
             return state.activeLocalMap;
         }
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg?.data?.roads?.length) continue;
             try {
@@ -696,6 +876,18 @@
                     return activateLocalRegion(reg, false);
                 }
             } catch {
+            }
+        }
+        if (pts.length > 1) {
+            for (const reg of regions) {
+                if (!reg?.data?.roads?.length) continue;
+                try {
+                    const lm = new LocalMap(reg.data);
+                    if (lm.contains(pts[0].lat, pts[0].lon)) {
+                        return activateLocalRegion(reg, false);
+                    }
+                } catch {
+                }
             }
         }
         return state.activeLocalMap;
@@ -864,6 +1056,15 @@
 
     function setUiMode(mode) {
         state.uiMode = mode;
+        if (engine) {
+            engine.setPowerProfile(mode === 'nav' ? 'nav' : 'explore');
+        }
+        if (mode === 'nav') {
+            syncProtectedRegions();
+            mapStore.listRegions({ validOnly: true }).then(syncProtectedRegions).catch(() => {});
+        } else {
+            syncProtectedRegions();
+        }
         document.body.classList.remove('mode-explore', 'mode-route', 'mode-nav', 'has-sheet');
         document.body.classList.add(`mode-${mode === 'destination' ? 'explore' : mode}`);
 
@@ -874,7 +1075,7 @@
         $('route-sheet').classList.toggle('hidden', mode !== 'route');
         $('active-nav-bar').classList.toggle('hidden', mode !== 'nav');
         $('bottom-nav').classList.toggle('hidden', mode === 'route' || mode === 'nav');
-        $('bottom-fabs').classList.toggle('hidden', mode === 'route' || mode === 'nav');
+        $('bottom-fabs').classList.toggle('hidden', mode === 'destination' || mode === 'route' || mode === 'nav');
         $('map-controls').classList.toggle('hidden', mode === 'route' || mode === 'nav');
         $('btn-nav-recenter').classList.toggle('hidden', mode !== 'nav' || state.navFollowCamera);
 
@@ -1386,30 +1587,44 @@
         const steps = route.steps || [];
         const step = steps[stepIdx];
         const nextStep = steps[stepIdx + 1];
-        $('nav-step-distance').textContent = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
-        $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
-        $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
-
-        if (nextStep) {
-            $('nav-next-step-strip').classList.remove('hidden');
-            $('nav-next-step-text').textContent = nextStep.instruction;
-        } else {
-            $('nav-next-step-strip').classList.add('hidden');
+        const stepDistStr = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
+        const stepKey = `${stepIdx}:${step?.instruction || ''}:${nextStep?.instruction || ''}`;
+        if (stepKey !== lastNavStepKey) {
+            lastNavStepKey = stepKey;
+            $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
+            $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
+            if (nextStep) {
+                $('nav-next-step-strip').classList.remove('hidden');
+                $('nav-next-step-text').textContent = nextStep.instruction;
+            } else {
+                $('nav-next-step-strip').classList.add('hidden');
+            }
         }
 
-        $('nav-rem-time').textContent = formatDuration(remDur);
+        const remTimeStr = formatDuration(remDur);
         const etaDate = new Date(Date.now() + Math.max(0, remDur) * 1000);
-        const hh = String(etaDate.getHours()).padStart(2, '0');
-        const mm = String(etaDate.getMinutes()).padStart(2, '0');
-        $('nav-eta-clock').textContent = `ETA ${hh}:${mm}`;
-        $('nav-rem-dist').textContent = `${formatDistance(remDist)} left`;
+        const etaStr = `ETA ${String(etaDate.getHours()).padStart(2, '0')}:${String(etaDate.getMinutes()).padStart(2, '0')}`;
+        const remDistStr = `${formatDistance(remDist)} left`;
         const speedText = state.lastEstimate?.gnss_available && state.lastEstimate?.gnss_accuracy > 35 ? '~' : '';
         const kmh = Math.round((speedMps || 0) * 3.6);
-        $('nav-live-speed').textContent = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
-
+        const liveSpeedStr = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        $('nav-mode-badge').textContent = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
-        $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
+        const modeBadgeStr = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
+        const metricsKey = `${stepDistStr}|${remTimeStr}|${etaStr}|${remDistStr}|${liveSpeedStr}|${modeBadgeStr}`;
+        if (metricsKey !== lastNavMetricsKey) {
+            lastNavMetricsKey = metricsKey;
+            $('nav-step-distance').textContent = stepDistStr;
+            $('nav-rem-time').textContent = remTimeStr;
+            $('nav-eta-clock').textContent = etaStr;
+            $('nav-rem-dist').textContent = remDistStr;
+            $('nav-live-speed').textContent = liveSpeedStr;
+            $('nav-mode-badge').textContent = modeBadgeStr;
+        }
+        const pct = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+        if (pct !== lastNavProgressPct) {
+            lastNavProgressPct = pct;
+            $('nav-progress-fill').style.width = `${pct}%`;
+        }
         updateStopNavUi();
         updateSpeedLimitHud(speedMps, distToManeuver);
     }
@@ -1867,7 +2082,7 @@
         }
 
         const lower = trimmed.toLowerCase();
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             const lm = reg.data ? new LocalMap(reg.data) : null;
             if (!lm) continue;
@@ -2103,6 +2318,32 @@
         showToast(`${pins.length} ${cat} locations shown`);
     }
 
+    function requestOfflineConfirm({ text, confirmLabel = 'Delete', onConfirm }) {
+        state.pendingOfflineConfirm = { onConfirm };
+        const bar = $('offline-confirm-bar');
+        const msg = $('offline-confirm-text');
+        const yesBtn = $('btn-offline-confirm-yes');
+        if (msg) msg.textContent = text;
+        if (yesBtn) yesBtn.textContent = confirmLabel;
+        if (bar) bar.classList.remove('hidden');
+    }
+
+    function clearOfflineConfirm() {
+        state.pendingOfflineConfirm = null;
+        if ($('offline-confirm-bar')) $('offline-confirm-bar').classList.add('hidden');
+    }
+
+    function openOfflineRename(reg) {
+        state.offlineRenameId = reg.id;
+        const bar = $('offline-rename-bar');
+        const input = $('offline-rename-input');
+        if (input) input.value = reg.name || '';
+        if (bar) {
+            bar.classList.remove('hidden');
+            if (input && typeof input.focus === 'function') input.focus();
+        }
+    }
+
     async function refreshOfflineModal() {
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
         if (plugin) {
@@ -2117,14 +2358,42 @@
         }
 
         const usage = await mapStore.getCacheUsage();
-        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / 50 MB (${usage.tileCount} tiles)`;
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').value = String(usage.totalQuotaBytes);
+        }
+        if ($('offline-total-usage')) {
+            $('offline-total-usage').textContent = `${formatBytes(usage.totalBytes)} / ${formatBytes(usage.totalQuotaBytes)}`;
+        }
+        if ($('offline-total-bar')) {
+            const totalPct = usage.totalQuotaBytes > 0
+                ? Math.min(100, Math.round((usage.totalBytes / usage.totalQuotaBytes) * 100))
+                : 0;
+            $('offline-total-bar').style.width = `${totalPct}%`;
+        }
+        if ($('offline-storage-breakdown')) {
+            $('offline-storage-breakdown').textContent = `Regions: ${formatBytes(usage.regionBytes)} · Corridors: ${formatBytes(usage.corridorBytes)} · Tiles: ${formatBytes(usage.tileBytes)}`;
+        }
+        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / ${formatBytes(mapStore.tileLimitBytes)} (${usage.tileCount} tiles)`;
         const pct = Math.min(100, Math.round((usage.tileBytes / mapStore.tileLimitBytes) * 100));
         $('offline-tile-bar').style.width = `${pct}%`;
+
+        if ($('offline-selected-center')) {
+            $('offline-selected-center').textContent = state.offlinePickCenter
+                ? `Selected: ${state.offlinePickCenter.lat.toFixed(4)}, ${state.offlinePickCenter.lon.toFixed(4)}`
+                : 'Center: Current map view';
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').textContent = state.showCoverageOverlay ? 'Coverage: On' : 'Coverage: Off';
+            $('btn-toggle-coverage').setAttribute('aria-pressed', String(state.showCoverageOverlay));
+        }
 
         $('offline-est-size').textContent = `~${formatBytes(mapStore.estimateRegionSizeBytes(state.selectedRadius))}`;
         $('offline-net-warning').classList.toggle('hidden', state.online);
 
         const regions = await mapStore.listRegions();
+        syncProtectedRegions(regions);
+        drawOfflineCoverageOverlay(regions);
+
         const container = $('offline-regions-list');
         container.innerHTML = '';
         if (!regions.length) {
@@ -2134,37 +2403,108 @@
         regions.forEach(reg => {
             const card = document.createElement('div');
             card.className = 'region-card';
+            const status = reg.status || 'ready';
+            const isReady = status === 'ready';
+            const isProtected = isReady && mapStore.isRegionProtected(reg.id);
             const dateStr = reg.downloadedAt ? new Date(reg.downloadedAt).toLocaleDateString() : '';
+            const statusClass = isProtected ? 'protected' : status;
+            const statusLabel = isProtected
+                ? 'In Use'
+                : status === 'ready'
+                    ? 'Ready'
+                    : status === 'downloading'
+                        ? 'Downloading'
+                        : status === 'cancelled'
+                            ? 'Cancelled'
+                            : status === 'corrupted'
+                                ? 'Corrupted'
+                                : 'Failed';
+            const errHtml = !isReady && reg.error ? `<div class="region-meta">${reg.error}</div>` : '';
+            let actionsHtml = '';
+            if (isReady) {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button"${isProtected ? ' disabled' : ''}>Delete</button>
+                `;
+            } else if (status === 'downloading') {
+                actionsHtml = `<button class="btn-danger-text" data-act="cancel" type="button">Cancel</button>`;
+            } else {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="retry" type="button">Retry</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                `;
+            }
+
             card.innerHTML = `
                 <div class="region-head">
                     <span class="region-name"></span>
+                    <span class="status-pill status-${statusClass}">${statusLabel}</span>
                     <span class="result-badge">${formatBytes(reg.sizeBytes || 0)}</span>
                 </div>
-                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(0)} km · ${dateStr}</div>
-                <div class="region-actions">
-                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
-                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
-                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
-                </div>
+                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(1)} km · ${dateStr}</div>
+                ${errHtml}
+                <div class="region-actions">${actionsHtml}</div>
             `;
             card.querySelector('.region-name').textContent = reg.name;
-            card.querySelector('[data-act="load"]').addEventListener('click', () => {
-                activateLocalRegion(reg, true);
-                $('offline-modal').classList.add('hidden');
-                showToast(`Loaded ${reg.name}`);
-            });
-            card.querySelector('[data-act="update"]').addEventListener('click', () => {
-                if (!state.online) {
-                    showToast('Connect to the internet to update');
-                    return;
-                }
-                startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
-            });
-            card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
-                await mapStore.deleteRegion(reg.id);
-                refreshOfflineModal();
-                showToast('Offline region deleted');
-            });
+
+            if (isReady) {
+                card.querySelector('[data-act="load"]').addEventListener('click', () => {
+                    activateLocalRegion(reg, true);
+                    $('offline-modal').classList.add('hidden');
+                    showToast(`Loaded ${reg.name}`);
+                });
+                card.querySelector('[data-act="update"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to update');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            } else if (status === 'downloading') {
+                card.querySelector('[data-act="cancel"]').addEventListener('click', () => {
+                    mapStore.cancelDownload(reg.id);
+                    if (state.dlAbortController) state.dlAbortController.abort();
+                });
+            } else {
+                card.querySelector('[data-act="retry"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to retry');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            }
+
+            if (status !== 'downloading') {
+                card.querySelector('[data-act="rename"]').addEventListener('click', () => openOfflineRename(reg));
+                card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                    if (mapStore.isRegionProtected(reg.id)) {
+                        showToast('Cannot delete region active in navigation');
+                        return;
+                    }
+                    requestOfflineConfirm({
+                        text: `Delete offline region "${reg.name}" (${formatBytes(reg.sizeBytes || 0)})?`,
+                        confirmLabel: 'Delete',
+                        onConfirm: async () => {
+                            try {
+                                await mapStore.deleteRegion(reg.id);
+                                if (state.activeRegionId === reg.id) {
+                                    state.activeRegionId = null;
+                                    state.activeLocalMap = null;
+                                    drawOfflineVectorOverlay();
+                                }
+                                await refreshOfflineModal();
+                                showToast('Offline region deleted');
+                            } catch (err) {
+                                showToast(err.message || 'Cannot delete region');
+                            }
+                        }
+                    });
+                });
+            }
             container.appendChild(card);
         });
     }
@@ -2180,6 +2520,8 @@
         const bar = $('offline-dl-bar');
         const status = $('offline-dl-status');
         progWrap.classList.remove('hidden');
+        bar.classList.add('indeterminate');
+        bar.style.width = '40%';
         $('btn-download-region').disabled = true;
 
         try {
@@ -2189,22 +2531,33 @@
                 lat,
                 lon,
                 radiusMeters,
+                overwrite: Boolean(id),
                 signal: state.dlAbortController.signal,
-                onProgress: (pct, msg) => {
-                    bar.style.width = `${pct}%`;
+                onProgress: (pct, msg, meta) => {
+                    if (meta?.regionId) state.activeDownloadRegionId = meta.regionId;
+                    if (meta?.indeterminate || !Number.isFinite(pct)) {
+                        bar.classList.add('indeterminate');
+                        bar.style.width = '40%';
+                    } else {
+                        bar.classList.remove('indeterminate');
+                        bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+                    }
                     status.textContent = msg;
                 }
             });
             activateLocalRegion(record, false);
+            state.offlinePickCenter = null;
             showToast(`Saved ${record.name}`);
-            await refreshOfflineModal();
         } catch (err) {
             if (err.name === 'AbortError') showToast('Download cancelled');
             else showToast(err.message || 'Download failed');
         } finally {
             state.dlAbortController = null;
+            state.activeDownloadRegionId = null;
+            bar.classList.remove('indeterminate');
             progWrap.classList.add('hidden');
             $('btn-download-region').disabled = false;
+            await refreshOfflineModal();
         }
     }
 
@@ -2580,20 +2933,93 @@
         });
 
         $('btn-download-region').addEventListener('click', () => {
-            const c = map.getCenter();
+            const center = state.offlinePickCenter
+                ? { lat: state.offlinePickCenter.lat, lng: state.offlinePickCenter.lon }
+                : map.getCenter();
             const customName = $('offline-region-name').value.trim();
-            startRegionDownload(c.lat, c.lng, customName, state.selectedRadius);
+            startRegionDownload(center.lat, center.lng, customName, state.selectedRadius);
         });
         $('btn-cancel-download').addEventListener('click', () => {
+            if (state.activeDownloadRegionId) mapStore.cancelDownload(state.activeDownloadRegionId);
             if (state.dlAbortController) state.dlAbortController.abort();
         });
-        $('btn-clear-tile-cache').addEventListener('click', async () => {
-            await mapStore.clearTileCache();
-            await refreshOfflineModal();
-            showToast('Temporary tile cache cleared');
+        $('btn-clear-tile-cache').addEventListener('click', () => {
+            requestOfflineConfirm({
+                text: 'Clear all temporary cached map tiles?',
+                confirmLabel: 'Clear',
+                onConfirm: async () => {
+                    await mapStore.clearTileCache();
+                    await refreshOfflineModal();
+                    showToast('Temporary tile cache cleared');
+                }
+            });
         });
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').addEventListener('change', async (e) => {
+                const nextQuota = parseInt(e.target.value, 10);
+                if (Number.isFinite(nextQuota)) {
+                    await mapStore.setTotalQuotaBytes(nextQuota);
+                    await refreshOfflineModal();
+                    showToast(`Offline limit set to ${formatBytes(nextQuota)}`);
+                }
+            });
+        }
+        if ($('btn-select-on-map')) {
+            $('btn-select-on-map').addEventListener('click', () => {
+                state.selectingOnMap = true;
+                state.pickTarget = 'offline_center';
+                $('offline-modal').classList.add('hidden');
+                showToast('Tap map to choose offline region center');
+            });
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').addEventListener('click', async () => {
+                state.showCoverageOverlay = !state.showCoverageOverlay;
+                await refreshOfflineModal();
+            });
+        }
+        if ($('btn-offline-confirm-no')) {
+            $('btn-offline-confirm-no').addEventListener('click', clearOfflineConfirm);
+        }
+        if ($('btn-offline-confirm-yes')) {
+            $('btn-offline-confirm-yes').addEventListener('click', async () => {
+                const pending = state.pendingOfflineConfirm;
+                clearOfflineConfirm();
+                if (pending && typeof pending.onConfirm === 'function') {
+                    await pending.onConfirm();
+                }
+            });
+        }
+        if ($('btn-offline-save-rename')) {
+            $('btn-offline-save-rename').addEventListener('click', async () => {
+                if (!state.offlineRenameId) return;
+                const nextName = $('offline-rename-input').value.trim();
+                if (!nextName) {
+                    showToast('Enter a valid name');
+                    return;
+                }
+                try {
+                    const updated = await mapStore.renameRegion(state.offlineRenameId, nextName);
+                    state.offlineRenameId = null;
+                    $('offline-rename-bar').classList.add('hidden');
+                    await refreshOfflineModal();
+                    showToast(`Renamed to ${updated.name}`);
+                } catch (err) {
+                    showToast(err.message || 'Rename failed');
+                }
+            });
+        }
+        if ($('btn-offline-cancel-rename')) {
+            $('btn-offline-cancel-rename').addEventListener('click', () => {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+            });
+        }
 
-        $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
+        $('btn-open-settings').addEventListener('click', () => {
+            syncDiagnostics(state.lastEstimate);
+            $('settings-modal').classList.remove('hidden');
+        });
         $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
 
         if ($('pref-fastest')) $('pref-fastest').addEventListener('click', () => updateRoutePrefs({ preference: 'fastest' }));
@@ -2676,12 +3102,73 @@
         }
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
-                if (state.uiMode === 'nav') persistNavigation();
+                if (state.uiMode === 'nav') {
+                    persistNavigation();
+                } else if (engine) {
+                    engine.setBackgroundPaused(true);
+                    engine.setPowerProfile('idle');
+                }
             } else {
+                if (engine) {
+                    engine.setBackgroundPaused(false);
+                    engine.setPowerProfile(state.uiMode === 'nav' ? 'nav' : 'explore');
+                }
                 checkPermissionsAndCapabilities();
                 if (state.themeMode === 'auto') resolveAndApplyTheme(false);
             }
         });
+
+        window.__xmapsHandleBack = () => {
+            if ($('layers-sheet') && !$('layers-sheet').classList.contains('hidden')) {
+                $('layers-sheet').classList.add('hidden');
+                return true;
+            }
+            if ($('offline-confirm-bar') && !$('offline-confirm-bar').classList.contains('hidden')) {
+                clearOfflineConfirm();
+                return true;
+            }
+            if ($('offline-rename-bar') && !$('offline-rename-bar').classList.contains('hidden')) {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('saved-rename-bar') && !$('saved-rename-bar').classList.contains('hidden')) {
+                state.renameTargetId = null;
+                $('saved-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('offline-modal') && !$('offline-modal').classList.contains('hidden')) {
+                $('offline-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('saved-modal') && !$('saved-modal').classList.contains('hidden')) {
+                $('saved-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('search-modal') && !$('search-modal').classList.contains('hidden')) {
+                state.assignAnchorRole = null;
+                $('search-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('settings-modal') && !$('settings-modal').classList.contains('hidden')) {
+                $('settings-modal').classList.add('hidden');
+                return true;
+            }
+            if (state.selectingOnMap) {
+                state.selectingOnMap = false;
+                state.pickTarget = 'destination';
+                return true;
+            }
+            if (state.uiMode === 'route') {
+                setUiMode(state.selectedDest ? 'destination' : 'explore');
+                return true;
+            }
+            if (state.uiMode === 'destination') {
+                setUiMode('explore');
+                return true;
+            }
+            return false;
+        };
     }
 
     async function bootstrap() {
@@ -2707,16 +3194,21 @@
             plugin.addListener('networkChange', (ev) => updateNetworkBadge(ev.online));
         }
 
-        await checkPermissionsAndCapabilities();
-        await engine.initModel();
-        if (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled) await selectVoice();
+        const voiceTask = (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled)
+            ? selectVoice()
+            : Promise.resolve();
+        const [, , , regions, previous] = await Promise.all([
+            checkPermissionsAndCapabilities(),
+            engine.initModel(),
+            voiceTask,
+            mapStore.listRegions({ validOnly: true }),
+            mapStore.getNavigation('last_navigation')
+        ]);
 
-        const regions = await mapStore.listRegions();
         if (regions.length && regions[0].data) {
             activateLocalRegion(regions[0], false);
         }
 
-        const previous = await mapStore.getNavigation('last_navigation');
         const restored = await restoreNavigation(previous);
         if (!restored) {
             await releaseNavigation(previous);

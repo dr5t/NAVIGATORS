@@ -438,6 +438,7 @@ body.mode-route .leaflet-control-attribution {
 
 .route-input-btn {
     flex: 1;
+    min-width: 0;
     text-align: left;
     border: 1px solid var(--border);
     background: var(--surface);
@@ -724,8 +725,8 @@ body.has-sheet .bottom-fabs {
 
 .sheet-actions-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
-    overflow-x: auto;
     padding-bottom: 4px;
 }
 
@@ -967,7 +968,9 @@ body.has-sheet .bottom-fabs {
 }
 
 .btn-primary-pill:disabled {
-    opacity: 0.45;
+    background: #5F6368;
+    color: #FFFFFF;
+    opacity: 0.72;
     cursor: not-allowed;
 }
 
@@ -1328,10 +1331,19 @@ body.has-sheet .bottom-fabs {
 .setting-row,
 .diag-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     font-size: 13px;
+}
+
+.setting-row > span,
+.setting-row > label,
+.storage-row > span,
+.storage-row > label {
+    flex: 1 1 130px;
+    min-width: 0;
 }
 
 .border-top {
@@ -1351,6 +1363,90 @@ body.has-sheet .bottom-fabs {
     height: 100%;
     background: var(--blue);
     transition: width 0.2s ease;
+}
+
+.progress-fill.indeterminate {
+    width: 40% !important;
+    animation: xmapsIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes xmapsIndeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+}
+
+.compact-select {
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+.offline-breakdown,
+.offline-center-label {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.offline-confirm-bar {
+    background: var(--red-soft);
+    border: 1px solid var(--red);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.offline-confirm-text {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.offline-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.btn-danger-sm {
+    border: 1px solid var(--red);
+    background: var(--red);
+    color: #fff;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.status-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+}
+
+.status-pill.status-ready {
+    background: var(--green-soft);
+    color: var(--green);
+}
+
+.status-pill.status-protected {
+    background: var(--blue-soft);
+    color: var(--blue-dark);
+}
+
+.status-pill.status-downloading {
+    background: var(--amber-soft);
+    color: var(--amber);
+}
+
+.status-pill.status-failed,
+.status-pill.status-cancelled,
+.status-pill.status-corrupted {
+    background: var(--red-soft);
+    color: var(--red);
 }
 
 .dl-progress-meta {
@@ -1376,6 +1472,9 @@ body.has-sheet .bottom-fabs {
     font-size: 14px;
     background: var(--bg);
     color: var(--text);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .num-input {

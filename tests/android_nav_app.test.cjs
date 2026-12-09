@@ -196,6 +196,9 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
                 this._data = str;
             }
         },
+        TextDecoder,
+        TextEncoder,
+        Uint8Array,
         URL,
         URLSearchParams,
         AbortController,
@@ -1250,6 +1253,9 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         },
         indexedDB: sharedIdb,
         Blob: class MockBlob { constructor(p = []) { this.size = Buffer.byteLength(p.join('')); } },
+        TextDecoder,
+        TextEncoder,
+        Uint8Array,
         fetch: fetchImpl || (async () => { throw new Error('offline'); }),
         matchMedia: () => ({
             matches: currentSystemDark,
@@ -2084,6 +2090,7 @@ test('Route Prefs PR 4: route UI chips, map-polyline alternative selection, and 
     const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    h.getEl('offline-confirm-bar').classList.add('hidden');
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore(100);
     await store._tx('regions', 'readwrite', s => s.put({
@@ -2443,6 +2450,7 @@ test('Speed Limit PR 5: mph limit overspeed trigger, GNSS uncertainty suppressio
     const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    h.getEl('offline-confirm-bar').classList.add('hidden');
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore(100);
     await store._tx('regions', 'readwrite', s => s.put({
@@ -2502,4 +2510,648 @@ test('Speed Limit PR 5: mph limit overspeed trigger, GNSS uncertainty suppressio
     await new Promise(r => setTimeout(r, 30));
     await h.pushStep(12.9720, 77.5946, 1.4, 5, 1000);
     assert.equal(h.getEl('nav-speed-limit-badge').classList.contains('hidden'), true);
+});
+
+test('PR1 offline storage quota persistence, comprehensive accounting, and legacy schema migration', async () => {
+    const sharedStorage = new Map([
+        ['xmaps_prefs', JSON.stringify({ themeMode: 'dark', overspeedToleranceKmh: 7 })]
+    ]);
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store = new h.ctx.XMapsMapStore();
+
+    assert.equal(store.getTotalQuotaBytes(), 250 * 1024 * 1024);
+    const updatedQuota = await store.setTotalQuotaBytes(500 * 1024 * 1024);
+    assert.equal(updatedQuota, 500 * 1024 * 1024);
+    assert.equal(store.getTotalQuotaBytes(), 500 * 1024 * 1024);
+    const clampedLow = await store.setTotalQuotaBytes(1024);
+    assert.equal(clampedLow, 32 * 1024 * 1024);
+    const prefsAfter = JSON.parse(sharedStorage.get('xmaps_prefs'));
+    assert.equal(prefsAfter.themeMode, 'dark');
+    assert.equal(prefsAfter.overspeedToleranceKmh, 7);
+    await store.setTotalQuotaBytes(100 * 1024 * 1024);
+
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'legacy_v1_valid',
+        name: 'Old Town',
+        origin: { lat: 12.97, lon: 77.59 },
+        radiusMeters: 1500,
+        data: {
+            origin: { lat: 12.97, lon: 77.59 },
+            roads: [
+                { id: 'r1', name: 'MG Road', speed_limit: 50, points: [[0, 0], [120, 0]] },
+                { id: 'r2', name: 'Tag Road', maxspeed_raw: '60', speed_limit: 60, route: 'ferry', toll: 'yes', points: [[0, 0], [0, 90]] }
+            ]
+        }
+    }));
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'legacy_v1_corrupt',
+        name: 'Broken Area',
+        origin: { lat: 12.98, lon: 77.60 },
+        radiusMeters: 1000,
+        data: { origin: { lat: 12.98, lon: 77.60 }, roads: [] }
+    }));
+
+    await store.putCorridor('corridor_main', { roads: [{ id: 'c1', points: [[0, 0], [10, 10]] }] });
+    await store.saveActiveRoute({ dest: { lat: 12.975, lon: 77.595 }, coords: [[12.97, 77.59], [12.975, 77.595]] });
+
+    const allRegions = await store.listRegions();
+    assert.equal(allRegions.length, 2);
+    const validOnly = await store.listRegions({ validOnly: true });
+    assert.equal(validOnly.length, 1);
+    assert.equal(validOnly[0].id, 'legacy_v1_valid');
+    assert.equal(validOnly[0].schemaVersion, 2);
+    assert.equal(validOnly[0].status, 'ready');
+    assert.equal(validOnly[0].bbox.length, 4);
+    assert.equal(validOnly[0].data.roads[0].legal_speed_limit, null);
+    assert.equal(validOnly[0].data.roads[1].legal_speed_limit.valueKmh, 60);
+    assert.equal(validOnly[0].data.roads[1].ferry, true);
+    assert.equal(validOnly[0].data.roads[1].toll, 'yes');
+
+    const corruptRec = allRegions.find(r => r.id === 'legacy_v1_corrupt');
+    assert.equal(corruptRec.status, 'corrupted');
+    assert.equal(corruptRec.integrityError, 'empty_roads');
+
+    const usage = await store.getCacheUsage();
+    assert.equal(usage.regionCount, 2);
+    assert.equal(usage.readyRegionCount, 1);
+    assert.equal(usage.corridorCount, 1);
+    assert.equal(usage.routeCount, 1);
+    assert.ok(usage.regionBytes > 0 && usage.corridorBytes > 0 && usage.routeBytes > 0);
+    assert.equal(usage.totalBytes, usage.tileBytes + usage.regionBytes + usage.corridorBytes + usage.routeBytes);
+    assert.equal(usage.totalQuotaBytes, 100 * 1024 * 1024);
+    assert.equal(usage.remainingQuotaBytes, usage.totalQuotaBytes - usage.totalBytes);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store2 = new h2.ctx.XMapsMapStore();
+    assert.equal(store2.getTotalQuotaBytes(), 100 * 1024 * 1024);
+    const persistedRegions = await store2.listRegions();
+    assert.equal(persistedRegions.find(r => r.id === 'legacy_v1_valid').schemaVersion, 2);
+});
+
+test('PR2 download lifecycle: measurable vs indeterminate progress, cancel, retry, overlap & quota guards', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    let fetchMode = 'stream-sized';
+    const sampleOverpass = JSON.stringify({
+        elements: [{
+            type: 'way',
+            id: 101,
+            tags: { name: 'Lifecycle Way', highway: 'primary', maxspeed: '50' },
+            geometry: [{ lat: 12.9716, lon: 77.5946 }, { lat: 12.9736, lon: 77.5946 }]
+        }]
+    });
+
+    const mockFetch = async (url, opts = {}) => {
+        if (fetchMode === 'network-fail') {
+            return { ok: false, status: 503 };
+        }
+        if (fetchMode === 'cancel-midway') {
+            const bytes = new TextEncoder().encode(sampleOverpass);
+            const half = Math.floor(bytes.length / 2);
+            let step = 0;
+            return {
+                ok: true,
+                headers: { get: () => String(bytes.length) },
+                body: {
+                    getReader: () => ({
+                        cancel() {},
+                        async read() {
+                            if (opts.signal?.aborted) {
+                                const e = new Error('aborted');
+                                e.name = 'AbortError';
+                                throw e;
+                            }
+                            if (step === 0) {
+                                step++;
+                                return { done: false, value: bytes.slice(0, half) };
+                            }
+                            await new Promise(r => setTimeout(r, 40));
+                            if (opts.signal?.aborted) {
+                                const e = new Error('aborted');
+                                e.name = 'AbortError';
+                                throw e;
+                            }
+                            if (step === 1) {
+                                step++;
+                                return { done: false, value: bytes.slice(half) };
+                            }
+                            return { done: true };
+                        }
+                    })
+                }
+            };
+        }
+        const bytes = new TextEncoder().encode(sampleOverpass);
+        const includeLength = fetchMode === 'stream-sized';
+        let sent = false;
+        return {
+            ok: true,
+            headers: { get: (k) => (includeLength && k.toLowerCase() === 'content-length' ? String(bytes.length) : null) },
+            body: {
+                getReader: () => ({
+                    cancel() {},
+                    async read() {
+                        if (!sent) {
+                            sent = true;
+                            return { done: false, value: bytes };
+                        }
+                        return { done: true };
+                    }
+                })
+            }
+        };
+    };
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, fetchImpl: mockFetch });
+    const store = new h.ctx.XMapsMapStore();
+
+    const sizedEvents = [];
+    const saved = await store.downloadRegion({
+        name: 'Central Hub',
+        lat: 12.9716,
+        lon: 77.5946,
+        radiusMeters: 1000,
+        onProgress: (pct, msg, meta) => sizedEvents.push({ pct, msg, meta })
+    });
+    assert.equal(saved.status, 'ready');
+    assert.equal(saved.schemaVersion, 2);
+    assert.ok(sizedEvents.some(e => e.meta && e.meta.indeterminate === false && Number.isFinite(e.pct)));
+
+    await assert.rejects(
+        () => store.downloadRegion({ name: 'Overlap Dup', lat: 12.9720, lon: 77.5948, radiusMeters: 1000 }),
+        /overlaps existing region/i
+    );
+
+    fetchMode = 'network-fail';
+    await assert.rejects(
+        () => store.downloadRegion({ id: saved.id, name: saved.name, lat: 12.9716, lon: 77.5946, radiusMeters: 1000 }),
+        /503/
+    );
+    const preserved = await store.getRegion(saved.id);
+    assert.equal(preserved.status, 'ready');
+    assert.equal(preserved.roadCount, 1);
+
+    await store.setTotalQuotaBytes(32 * 1024 * 1024);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_quota_filler',
+        schemaVersion: 2,
+        name: 'Huge Seeded Area',
+        origin: { lat: 14.0, lon: 78.0 },
+        radiusMeters: 2000,
+        bbox: [13.98, 77.98, 14.02, 78.02],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 31 * 1024 * 1024,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: { origin: { lat: 14.0, lon: 78.0 }, bounds: [13.98, 77.98, 14.02, 78.02], roads: [{ id: 'f1', name: 'F', points: [[0, 0], [10, 0]] }], pois: [] }
+    }));
+    await assert.rejects(
+        () => store.downloadRegion({ name: 'Quota Too Big', lat: 13.5, lon: 78.0, radiusMeters: 2000 }),
+        /Offline storage limit exceeded/i
+    );
+    await store.deleteRegion('reg_quota_filler');
+    await store.setTotalQuotaBytes(100 * 1024 * 1024);
+
+    fetchMode = 'cancel-midway';
+    const cancelCtrl = new AbortController();
+    const cancelPromise = store.downloadRegion({
+        id: 'reg_cancel_test',
+        name: 'South Zone',
+        lat: 12.85,
+        lon: 77.55,
+        radiusMeters: 1000,
+        signal: cancelCtrl.signal
+    });
+    setTimeout(() => store.cancelDownload('reg_cancel_test'), 10);
+    await assert.rejects(() => cancelPromise);
+
+    const allAfterCancel = await store.listRegions();
+    const cancelledRec = allAfterCancel.find(r => r.id === 'reg_cancel_test');
+    assert.equal(cancelledRec.status, 'cancelled');
+    assert.equal((await store.listRegions({ validOnly: true })).some(r => r.id === 'reg_cancel_test'), false);
+
+    fetchMode = 'stream-indeterminate';
+    const indetEvents = [];
+    const retried = await store.retryRegionDownload('reg_cancel_test', {
+        onProgress: (pct, msg, meta) => indetEvents.push({ pct, msg, meta })
+    });
+    assert.equal(retried.status, 'ready');
+    assert.ok(indetEvents.some(e => e.meta && e.meta.indeterminate === true && e.pct === null));
+
+    const renamed = await store.renameRegion('reg_cancel_test', 'South Zone Updated');
+    assert.equal(renamed.name, 'South Zone Updated');
+    assert.equal((await store.getRegion('reg_cancel_test')).name, 'South Zone Updated');
+});
+
+test('PR3 offline manager UI: quota selector, map center pick, coverage toggle, rename, retry, and delete confirmation', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const sampleOverpass = JSON.stringify({
+        elements: [{
+            type: 'way',
+            id: 505,
+            tags: { name: 'UI Parkway', highway: 'primary', maxspeed: '40' },
+            geometry: [{ lat: 12.91, lon: 77.61 }, { lat: 12.92, lon: 77.61 }]
+        }]
+    });
+    const fetchImpl = async () => ({
+        ok: true,
+        headers: { get: () => String(Buffer.byteLength(sampleOverpass)) },
+        body: {
+            getReader: () => {
+                let done = false;
+                return {
+                    cancel() {},
+                    async read() {
+                        if (!done) {
+                            done = true;
+                            return { done: false, value: new TextEncoder().encode(sampleOverpass) };
+                        }
+                        return { done: true };
+                    }
+                };
+            }
+        }
+    });
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: true, fetchImpl });
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'failed_reg_1',
+        schemaVersion: 2,
+        name: 'Failed Sector',
+        origin: { lat: 12.95, lon: 77.58 },
+        radiusMeters: 1000,
+        bbox: [12.94, 77.57, 12.96, 77.59],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 0,
+        roadCount: 0,
+        poiCount: 0,
+        status: 'failed',
+        error: 'Timed out',
+        data: null
+    }));
+
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    h.getEl('offline-quota-select').value = String(500 * 1024 * 1024);
+    await h.getEl('offline-quota-select')._trigger('change', { target: h.getEl('offline-quota-select') });
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(h.getEl('offline-total-usage').textContent.includes('500.0 MB'));
+    assert.ok(h.getEl('offline-storage-breakdown').textContent.includes('Regions:'));
+
+    const cards = h.getEl('offline-regions-list').children;
+    assert.equal(cards.length, 1);
+    assert.ok(cards[0]._html.includes('Failed'));
+    assert.ok(cards[0]._html.includes('Retry'));
+
+    await cards[0].querySelector('[data-act="rename"]')._trigger('click');
+    assert.equal(h.getEl('offline-rename-bar').classList.contains('hidden'), false);
+    h.getEl('offline-rename-input').value = 'East Valley Retry';
+    await h.getEl('btn-offline-save-rename')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.getRegion('failed_reg_1')).name, 'East Valley Retry');
+
+    await h.getEl('btn-select-on-map')._trigger('click');
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), true);
+    for (const fn of (h.mapHandlers.click || [])) await fn({ latlng: { lat: 12.915, lng: 77.615 } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('offline-selected-center').textContent.includes('12.9150, 77.6150'));
+
+    h.getEl('offline-region-name').value = 'South Hub';
+    await h.getEl('btn-download-region')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    const cardsAfterDl = h.getEl('offline-regions-list').children;
+    assert.equal(cardsAfterDl.length, 2);
+    const southCard = cardsAfterDl.find(c => c.querySelector('.region-name').textContent === 'South Hub');
+    assert.ok(southCard);
+
+    await southCard.querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), false);
+    assert.equal((await store.listRegions()).length, 2);
+    await h.getEl('btn-offline-confirm-no')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), true);
+    assert.equal((await store.listRegions()).length, 2);
+
+    await southCard.querySelector('[data-act="delete"]')._trigger('click');
+    await h.getEl('btn-offline-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store.listRegions()).length, 1);
+
+    const covBtn = h.getEl('btn-toggle-coverage');
+    await covBtn._trigger('click');
+    assert.equal(covBtn.textContent, 'Coverage: Off');
+    await covBtn._trigger('click');
+    assert.equal(covBtn.textContent, 'Coverage: On');
+});
+
+test('PR4 active navigation region protection, corrupt region exclusion, and multi-region switching', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const mkRegion = (id, name, lat0, lon0, speedKmh, status = 'ready') => {
+        const toLocal = (la, lo) => [(lo - lon0) * scale * Math.cos(lat0 * Math.PI / 180), (la - lat0) * scale];
+        return {
+            id,
+            schemaVersion: 2,
+            name,
+            origin: { lat: lat0, lon: lon0 },
+            radiusMeters: 2000,
+            bbox: [lat0 - 0.015, lon0 - 0.015, lat0 + 0.015, lon0 + 0.015],
+            downloadedAt: new Date().toISOString(),
+            sizeBytes: 4096,
+            roadCount: 1,
+            poiCount: 0,
+            status,
+            data: status === 'ready' ? {
+                origin: { lat: lat0, lon: lon0 },
+                bounds: [lat0 - 0.015, lon0 - 0.015, lat0 + 0.015, lon0 + 0.015],
+                roads: [{
+                    id: `${id}_rd1`,
+                    name: `${name} Ave`,
+                    highway: 'primary',
+                    speed_limit: speedKmh,
+                    one_way: false,
+                    toll: 'yes',
+                    ferry: false,
+                    legal_speed_limit: null,
+                    maxspeed_raw: String(speedKmh),
+                    points: [toLocal(lat0 - 0.005, lon0), toLocal(lat0, lon0)]
+                }, {
+                    id: `${id}_rd2`,
+                    name: `${name} Ave`,
+                    highway: 'primary',
+                    speed_limit: speedKmh,
+                    one_way: false,
+                    toll: 'yes',
+                    ferry: false,
+                    legal_speed_limit: null,
+                    maxspeed_raw: String(speedKmh),
+                    points: [toLocal(lat0, lon0), toLocal(lat0 + 0.005, lon0)]
+                }],
+                pois: []
+            } : null
+        };
+    };
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    h.getEl('offline-confirm-bar').classList.add('hidden');
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put(mkRegion('reg_north_bad', 'Broken North', 12.9716, 77.5946, 50, 'failed')));
+    await store._tx('regions', 'readwrite', s => s.put(mkRegion('reg_south', 'Zone A', 12.9716, 77.5946, 40, 'ready')));
+    await store._tx('regions', 'readwrite', s => s.put(mkRegion('reg_north', 'Zone B', 13.0200, 77.5946, 60, 'ready')));
+
+    await h.pushStep(12.9716, 77.5946, 8, 5, 200);
+    await new Promise(r => setTimeout(r, 25));
+
+    h.ctx.window.setDestination(12.9750, 77.5946, 'Zone A End', 'Local');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const cardsInNav = h.getEl('offline-regions-list').children;
+    const zoneACard = cardsInNav.find(c => c.querySelector('.region-name').textContent === 'Zone A');
+    assert.ok(zoneACard._html.includes('In Use'));
+    await zoneACard.querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), true);
+    assert.ok((await store.listRegions()).some(r => r.id === 'reg_south'));
+
+    await h.pushStep(13.0200, 77.5946, 10, 5, 2000);
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const cardsAfterExit = h.getEl('offline-regions-list').children;
+    const zoneAAfter = cardsAfterExit.find(c => c.querySelector('.region-name').textContent === 'Zone A');
+    assert.ok(zoneAAfter._html.includes('Ready'));
+    await zoneAAfter.querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('offline-confirm-bar').classList.contains('hidden'), false);
+    await h.getEl('btn-offline-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store.listRegions()).some(r => r.id === 'reg_south'), false);
+});
+
+test('PR5 offline regression: restart persistence, tile clear confirm, corrupted search exclusion, and outage protection', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store1 = new h1.ctx.XMapsMapStore();
+    await store1.putTile('16/100/200', new h1.ctx.Blob(['tiledata']));
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_valid_1',
+        schemaVersion: 2,
+        name: 'Downtown Core',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 3072,
+        roadCount: 2,
+        poiCount: 1,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                {
+                    id: 'd1', name: 'Liberty Way', highway: 'primary', speed_limit: 50, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('50'),
+                    points: [toLocal(12.9716, 77.5946), toLocal(12.9730, 77.5946)]
+                },
+                {
+                    id: 'd2', name: 'Freedom St', highway: 'primary', speed_limit: 50, one_way: false,
+                    legal_speed_limit: h1.ctx.XMapsSpeedLimit.parseMaxspeed('50'),
+                    points: [toLocal(12.9730, 77.5946), toLocal(12.9750, 77.5946)]
+                }
+            ],
+            pois: [{ id: 'p1', name: 'SafeClinic', category: 'hospital', lat: 12.974, lon: 77.595 }]
+        }
+    }));
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_corrupt_1',
+        name: 'Corrupt Clinic Zone',
+        origin: { lat: 12.9716, lon: 77.5946 },
+        radiusMeters: 1000,
+        bbox: [12.96, 77.58, 12.98, 77.60],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 512,
+        status: 'corrupted',
+        data: { origin, bounds: [12.96, 77.58, 12.98, 77.60], roads: [], pois: [{ id: 'pbad', name: 'BadPOI', category: 'fuel', lat: 12.972, lon: 77.595 }] }
+    }));
+
+    await h1.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    h1.getEl('offline-quota-select').value = String(500 * 1024 * 1024);
+    await h1.getEl('offline-quota-select')._trigger('change', { target: h1.getEl('offline-quota-select') });
+    await h1.getEl('btn-clear-tile-cache')._trigger('click');
+    assert.equal(h1.getEl('offline-confirm-bar').classList.contains('hidden'), false);
+    assert.equal((await store1.getCacheUsage()).tileCount, 1);
+    await h1.getEl('btn-offline-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store1.getCacheUsage()).tileCount, 0);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 30));
+    const store2 = new h2.ctx.XMapsMapStore();
+    assert.equal(store2.getTotalQuotaBytes(), 500 * 1024 * 1024);
+
+    h2.getEl('search-input').value = 'BadPOI';
+    await h2.getEl('search-input')._trigger('input', { target: h2.getEl('search-input') });
+    await new Promise(r => setTimeout(r, 320));
+    assert.equal(h2.getEl('search-results-list').children.some(c => c.querySelector('.result-title').textContent.includes('BadPOI')), false);
+
+    h2.getEl('search-input').value = 'SafeClinic';
+    await h2.getEl('search-input')._trigger('input', { target: h2.getEl('search-input') });
+    await new Promise(r => setTimeout(r, 320));
+    assert.ok(h2.getEl('search-results-list').children.some(c => c.querySelector('.result-title').textContent.includes('SafeClinic')));
+
+    await h2.pushStep(12.9716, 77.5946, 10, 5, 200);
+    h2.ctx.window.setDestination(12.9750, 77.5946, 'End Point', 'Offline');
+    await h2.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h2.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h2.pushStep(12.9720, 77.5946, 0, null, 2000);
+
+    await h2.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const downtownCard = h2.getEl('offline-regions-list').children.find(c => c.querySelector('.region-name').textContent === 'Downtown Core');
+    assert.ok(downtownCard._html.includes('In Use'));
+
+    await h2.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h2.getEl('btn-offline-shortcut')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    const afterExitCard = h2.getEl('offline-regions-list').children.find(c => c.querySelector('.region-name').textContent === 'Downtown Core');
+    assert.ok(afterExitCard._html.includes('Ready'));
+});
+
+test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirty-checked DOM writes', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    const roads = [];
+    for (let i = 0; i < 25; i++) {
+        roads.push({
+            id: `perf_r_${i}`, name: `Perf Rd ${i}`, highway: 'residential', speed_limit: 40, one_way: false,
+            points: [toLocal(12.9716 + i * 0.0001, 77.5946), toLocal(12.9716 + i * 0.0001, 77.5956)]
+        });
+    }
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_perf',
+        schemaVersion: 2,
+        name: 'Perf Grid',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 4096,
+        roadCount: roads.length,
+        poiCount: 0,
+        status: 'ready',
+        data: { origin, bounds: [12.95, 77.57, 13.0, 77.63], roads, pois: [] }
+    }));
+
+    const beforePolyCount = h.polylineObjects.length;
+    h.ctx.localStorage.setItem('xmaps_test_check', '1');
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    await new Promise(r => setTimeout(r, 25));
+    const addedPolys = h.polylineObjects.length - beforePolyCount;
+    assert.ok(addedPolys <= 1, `Expected batched multi-polyline (<=1), got ${addedPolys} for ${roads.length} roads`);
+
+    let sessionRuns = 0;
+    let fakeNow = 100;
+    const engine = new h.ctx.XMapsNavEngine({});
+    engine.modelContract = {
+        window_size: 20, sample_rate_hz: 10,
+        mean: [0, 0, 0, 0, 0, 0], std: [1, 1, 1, 1, 1, 1], output_order: ['north', 'east']
+    };
+    engine.windowSize = 20;
+    engine._onnxInputBuffer = new Float32Array(20 * 6);
+    engine.session = {
+        inputNames: ['input'],
+        outputNames: ['vel'],
+        async run() {
+            sessionRuns++;
+            return { vel: { data: new Float32Array([8.0, 6.0]), dispose() {} } };
+        }
+    };
+    h.ctx.performance.now = () => fakeNow;
+    await engine.start('vehicle');
+    for (let i = 0; i < 20; i++) {
+        fakeNow += 100;
+        engine.ingestGnssFix({ lat: 12.9716 + i * 0.0001, lon: 77.5946, accuracy: 5, speed: 10, speedKnown: true, bearing: 0, bearingKnown: true });
+        engine.ingestImuSample({ ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const exploreRuns = sessionRuns;
+    assert.equal(exploreRuns, 0, 'Healthy-GNSS explore must skip unnecessary ONNX calls');
+
+    engine.setPowerProfile('nav');
+    for (let i = 0; i < 20; i++) {
+        fakeNow += 100;
+        engine.ingestGnssFix({ lat: 12.9736 + i * 0.0001, lon: 77.5946, accuracy: 5, speed: 10, speedKnown: true, bearing: 0, bearingKnown: true });
+        engine.ingestImuSample({ ax: 0.2, ay: 0.1, az: 9.81, gx: 0.01, gy: 0.01, gz: 0.02, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const navHealthyRuns = sessionRuns - exploreRuns;
+    assert.ok(navHealthyRuns <= 3, `Healthy-GNSS nav should warm-up throttle (<=3/20 ticks), got ${navHealthyRuns}`);
+
+    const beforeOutageRuns = sessionRuns;
+    engine.setGnssOutage(true);
+    for (let i = 0; i < 10; i++) {
+        fakeNow += 100;
+        engine.ingestImuSample({ ax: 0.3, ay: 0.2, az: 9.81, gx: 0.02, gy: 0.01, gz: 0.04, hasAccel: true, hasGyro: true });
+        await engine.runInferenceLoop();
+    }
+    const outageRuns = sessionRuns - beforeOutageRuns;
+    assert.equal(outageRuns, 10, 'GNSS outage must run full 10Hz ONNX dead reckoning');
+    await engine.stop();
+});
+
+test('QA fixes: back handler dismisses overlays cleanly and destination sheet hides FABs', async () => {
+    const h = createInteractiveDomHarness({ online: true });
+    await new Promise(r => setTimeout(r, 30));
+    h.getEl('layers-sheet').classList.add('hidden');
+    h.getEl('offline-confirm-bar').classList.add('hidden');
+    h.getEl('offline-rename-bar').classList.add('hidden');
+    h.getEl('saved-rename-bar').classList.add('hidden');
+    h.getEl('offline-modal').classList.add('hidden');
+    h.getEl('saved-modal').classList.add('hidden');
+    h.getEl('search-modal').classList.add('hidden');
+    h.getEl('settings-modal').classList.add('hidden');
+
+    assert.equal(h.ctx.window.__xmapsHandleBack(), false);
+
+    await h.getEl('btn-offline-shortcut')._trigger('click');
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('offline-modal').classList.contains('hidden'), true);
+
+    h.ctx.window.setDestination(12.9716, 77.5946, 'QA Pin', 'Test');
+    assert.equal(h.getEl('bottom-fabs').classList.contains('hidden'), true);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('destination-sheet').classList.contains('hidden'), true);
 });
