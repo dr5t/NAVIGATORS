@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "1.2.2"
+    "@neondatabase/serverless": "1.2.2",
+    "@vercel/analytics": "^1.4.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.2"
