@@ -34,6 +34,7 @@ android-app/android/capacitor-cordova-android-plugins/build/
 *.class
 *.jks
 *.keystore
+.venv-test/
 runs/
 checkpoints/
 checkpoints_candidate/
