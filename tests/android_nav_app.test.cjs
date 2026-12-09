@@ -3660,3 +3660,61 @@ test('Voice PR1: parses English and Hindi voice commands, protects Home Depot qu
     assert.equal(vc.describeSpeechCapability({ nativeSupported: true, offlineSupported: true }).offlineCapable, true);
     assert.equal(vc.describeSpeechCapability({ nativeSupported: false, webSupported: true, offlineSupported: false }).networkRequired, true);
 });
+
+test('Voice PR2: speech controller handles mic permissions, single-shot native start, offline preference, and clean stop without fabricating results', async () => {
+    const rt = loadAppRuntime();
+    const { createSpeechController } = rt.ctx.window.XMapsVoiceCommands;
+
+    let errMsg = '';
+    const unavail = createSpeechController({ onError: (m) => { errMsg = m; } });
+    const unavailRes = await unavail.start('en-IN');
+    assert.equal(unavailRes.started, false);
+    assert.equal(unavailRes.reason, 'unavailable');
+    assert.ok(errMsg.includes('Use typed commands'));
+
+    let granted = false;
+    const events = {};
+    const startedArgs = [];
+    let stopCalls = 0;
+    const mockSpeechPlugin = {
+        async getCapabilities() { return { available: true, onDeviceSupported: true, permissionGranted: granted }; },
+        async checkMicPermission() { return { granted }; },
+        async requestMicPermission() { return { granted }; },
+        async startListening(opts) { startedArgs.push(opts); },
+        async stopListening() { stopCalls++; },
+        addListener(name, fn) { events[name] = fn; return { remove: () => {} }; }
+    };
+
+    const partials = [];
+    const results = [];
+    const ctrl = createSpeechController({
+        nativePlugin: mockSpeechPlugin,
+        onPartial: t => partials.push(t),
+        onResult: t => results.push(t),
+        onError: m => { errMsg = m; }
+    });
+
+    const cap = await ctrl.getCapabilities();
+    assert.equal(cap.offlineCapable, true);
+
+    const deniedRes = await ctrl.start('hi-IN');
+    assert.equal(deniedRes.started, false);
+    assert.equal(deniedRes.reason, 'permission_denied');
+    assert.equal(errMsg, 'Microphone permission denied');
+
+    granted = true;
+    const okRes = await ctrl.start('hi-IN');
+    assert.equal(okRes.started, true);
+    assert.equal(startedArgs[0].lang, 'hi-IN');
+    assert.equal(startedArgs[0].preferOffline, true);
+    assert.equal(ctrl.isListening(), true);
+
+    events.speechPartial({ text: 'घर' });
+    events.speechResult({ text: 'घर ले चलो' });
+    assert.deepEqual(partials, ['घर']);
+    assert.deepEqual(results, ['घर ले चलो']);
+    assert.equal(ctrl.isListening(), false);
+
+    await ctrl.stop();
+    assert.equal(stopCalls, 1);
+});

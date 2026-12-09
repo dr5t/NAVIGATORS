@@ -206,12 +206,155 @@
         };
     }
 
+    function createSpeechController({ nativePlugin = null, webRecognitionCtor = null, onState = null, onPartial = null, onResult = null, onError = null } = {}) {
+        let listening = false;
+        let webRec = null;
+        let listenersBound = false;
+
+        function bindNative() {
+            if (!nativePlugin || listenersBound || typeof nativePlugin.addListener !== 'function') return;
+            listenersBound = true;
+            nativePlugin.addListener('speechState', (ev) => {
+                listening = Boolean(ev && ev.listening);
+                if (onState) onState({ listening });
+            });
+            nativePlugin.addListener('speechPartial', (ev) => {
+                if (ev && ev.text && onPartial) onPartial(ev.text);
+            });
+            nativePlugin.addListener('speechResult', (ev) => {
+                listening = false;
+                if (onState) onState({ listening: false });
+                if (onResult) onResult(String(ev?.text || ''));
+            });
+            nativePlugin.addListener('speechError', (ev) => {
+                listening = false;
+                if (onState) onState({ listening: false });
+                if (onError) onError(String(ev?.message || 'Speech recognition failed'), ev?.code);
+            });
+        }
+
+        async function getCapabilities() {
+            if (nativePlugin && typeof nativePlugin.getCapabilities === 'function') {
+                const cap = await nativePlugin.getCapabilities().catch(() => null);
+                if (cap) {
+                    return describeSpeechCapability({
+                        nativeSupported: Boolean(cap.available),
+                        offlineSupported: Boolean(cap.onDeviceSupported),
+                        webSupported: Boolean(webRecognitionCtor)
+                    });
+                }
+            }
+            return describeSpeechCapability({
+                nativeSupported: false,
+                offlineSupported: false,
+                webSupported: Boolean(webRecognitionCtor)
+            });
+        }
+
+        async function start(lang = 'en-IN') {
+            const safeLang = normalizeLanguage(lang);
+            if (listening) return { started: true };
+            if (nativePlugin && typeof nativePlugin.startListening === 'function') {
+                bindNative();
+                if (typeof nativePlugin.checkMicPermission === 'function') {
+                    const chk = await nativePlugin.checkMicPermission().catch(() => ({ granted: false }));
+                    if (!chk?.granted) {
+                        const req = typeof nativePlugin.requestMicPermission === 'function'
+                            ? await nativePlugin.requestMicPermission().catch(() => ({ granted: false }))
+                            : { granted: false };
+                        if (!req?.granted) {
+                            if (onError) onError('Microphone permission denied');
+                            return { started: false, reason: 'permission_denied' };
+                        }
+                    }
+                }
+                try {
+                    listening = true;
+                    if (onState) onState({ listening: true });
+                    await nativePlugin.startListening({ lang: safeLang, preferOffline: true });
+                    return { started: true, backend: 'native' };
+                } catch (err) {
+                    listening = false;
+                    if (onState) onState({ listening: false });
+                    if (onError) onError(err?.message || 'Speech unavailable');
+                    return { started: false, reason: err?.message || 'start_failed' };
+                }
+            }
+
+            if (typeof webRecognitionCtor === 'function') {
+                try {
+                    const rec = new webRecognitionCtor();
+                    rec.lang = safeLang;
+                    rec.continuous = false;
+                    rec.interimResults = true;
+                    rec.maxAlternatives = 1;
+                    rec.onresult = (e) => {
+                        const res = e?.results?.[0];
+                        if (!res) return;
+                        const transcript = res[0]?.transcript || '';
+                        if (res.isFinal) {
+                            listening = false;
+                            if (onState) onState({ listening: false });
+                            if (onResult) onResult(transcript);
+                        } else if (transcript && onPartial) {
+                            onPartial(transcript);
+                        }
+                    };
+                    rec.onerror = (e) => {
+                        listening = false;
+                        if (onState) onState({ listening: false });
+                        if (onError) onError(e?.error || 'Speech recognition failed');
+                    };
+                    rec.onend = () => {
+                        if (listening) {
+                            listening = false;
+                            if (onState) onState({ listening: false });
+                        }
+                    };
+                    webRec = rec;
+                    listening = true;
+                    if (onState) onState({ listening: true });
+                    rec.start();
+                    return { started: true, backend: 'web' };
+                } catch (err) {
+                    listening = false;
+                    if (onState) onState({ listening: false });
+                    if (onError) onError(err?.message || 'Speech unavailable');
+                    return { started: false, reason: 'web_start_failed' };
+                }
+            }
+
+            if (onError) onError('Voice recognition unavailable on this device. Use typed commands.');
+            return { started: false, reason: 'unavailable' };
+        }
+
+        async function stop() {
+            listening = false;
+            if (onState) onState({ listening: false });
+            if (nativePlugin && typeof nativePlugin.stopListening === 'function') {
+                await nativePlugin.stopListening().catch(() => {});
+            }
+            if (webRec && typeof webRec.stop === 'function') {
+                try { webRec.stop(); } catch {}
+                webRec = null;
+            }
+        }
+
+        return {
+            start,
+            stop,
+            getCapabilities,
+            isListening: () => listening
+        };
+    }
+
     return {
         VOICE_PREF_KEY,
         SUPPORTED_LANGUAGES,
         normalizeLanguage,
         normalizeVoicePrefs,
         parseVoiceCommand,
-        describeSpeechCapability
+        describeSpeechCapability,
+        createSpeechController
     };
 });
