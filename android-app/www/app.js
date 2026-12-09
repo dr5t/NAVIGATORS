@@ -1698,11 +1698,13 @@
                 card.innerHTML = `
                     <div class="region-head">
                         <span class="region-name"></span>
-                        <span class="result-badge">${st.source}</span>
+                        <span class="result-badge"></span>
                     </div>
-                    <div class="region-meta">${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}</div>
+                    <div class="region-meta"><span class="ev-meta-detail"></span></div>
                     <div class="region-actions"><button class="btn-primary-sm" data-act="add-ev" type="button">Add Stop</button></div>
                 `;
+                card.querySelector('.result-badge').textContent = String(st.source || '');
+                card.querySelector('.ev-meta-detail').textContent = `${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}`;
                 card.querySelector('.region-name').textContent = st.name;
                 card.querySelector('[data-act="add-ev"]').addEventListener('click', () => {
                     if (addIntermediateStop({ name: st.name, lat: st.lat, lon: st.lon, address: `${connLabel}${kwLabel}` })) {
@@ -2368,7 +2370,7 @@
             activeRoute: activeIdx >= 0 ? activeIdx : 0,
             appearance: nav.appearance,
             corridor: nav.corridor,
-            tripSession: state.tripSession
+            tripSession: mapStore.getTripSettings().recordingEnabled ? state.tripSession : null
         };
     }
 
@@ -4328,7 +4330,7 @@
         if ($('setting-trip-recording')) {
             $('setting-trip-recording').addEventListener('change', (e) => {
                 const next = mapStore.setTripSettings({ recordingEnabled: Boolean(e.target.checked) });
-                if (!next.recordingEnabled && state.tripSession) {
+                if (!next.recordingEnabled) {
                     state.tripSession = null;
                     persistNavigation().catch(() => {});
                 }
@@ -4338,9 +4340,11 @@
         if ($('setting-trip-retention')) {
             $('setting-trip-retention').addEventListener('change', async (e) => {
                 const next = mapStore.setTripSettings({ retentionDays: Number(e.target.value) });
-                const pruned = await mapStore.pruneExpiredTrips();
-                await refreshTripsModal();
-                showToast(pruned > 0 ? `Retention updated (${pruned} expired trip(s) removed)` : `Retention set to ${next.retentionDays || 'Unlimited'} days`);
+                try {
+                    const pruned = await mapStore.pruneExpiredTrips();
+                    await refreshTripsModal();
+                    showToast(pruned.length > 0 ? `Retention updated (${pruned.length} expired trip(s) removed)` : `Retention set to ${next.retentionDays || 'Unlimited'} days`);
+                } catch { showToast('Unable to remove expired trips; please retry.'); }
             });
         }
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
@@ -4381,6 +4385,7 @@
                 const file = e.target?.files?.[0];
                 if (!file) return;
                 try {
+                    if (file.size > window.XMapsCollectionsIo.MAX_IMPORT_CHARS) throw new Error('Import file is too large');
                     const text = await file.text();
                     previewPlacesImportText(text, file.name);
                 } catch (err) {
