@@ -11,6 +11,7 @@
     let categoryGroup = null;
     let routeLines = [];
     let stopMarkers = [];
+    let tripRouteGroup = null;
 
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -60,6 +61,12 @@
         activeRegionId: null,
         activeLocalMap: null,
         tripSession: null,
+        tripPeriod: 'daily',
+        tripQuery: '',
+        tripDateFilter: 'all',
+        expandedTripId: null,
+        pendingTripsConfirm: null,
+        cachedTrips: [],
         lastFix: null,
         lastEstimate: null,
         lastBannerState: 'STANDBY',
@@ -1429,6 +1436,7 @@
     }
 
     function startTripSession() {
+        clearRecordedTripLayer();
         const th = window.XMapsTripHistory;
         if (!th || !mapStore.getTripSettings().recordingEnabled) {
             state.tripSession = null;
@@ -2558,6 +2566,203 @@
         });
     }
 
+    function formatSpeedDisplay(mps) {
+        if (!Number.isFinite(mps) || mps < 0) return '--';
+        if (state.units === 'imperial') return `${(mps * 2.23694).toFixed(1)} mph`;
+        return `${(mps * 3.6).toFixed(1)} km/h`;
+    }
+
+    function clearRecordedTripLayer() {
+        if (tripRouteGroup && map) {
+            map.removeLayer(tripRouteGroup);
+            tripRouteGroup = null;
+        }
+        if ($('btn-clear-trip-overlay')) $('btn-clear-trip-overlay').classList.add('hidden');
+    }
+
+    function setActiveBottomTab(tabName) {
+        state.activeTab = tabName;
+        document.querySelectorAll('.bottom-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+    }
+
+    function viewRecordedTripOnMap(trip) {
+        clearRecordedTripLayer();
+        const pts = Array.isArray(trip?.trackPoints) ? trip.trackPoints : [];
+        if (pts.length < 2 || !map) {
+            showToast('No recorded track points for this trip');
+            return;
+        }
+        const layers = [];
+        const boundsPts = [];
+        let segCoords = [];
+        let segGnss = pts[0][3] === 1;
+        const flushSegment = () => {
+            if (segCoords.length < 2) return;
+            layers.push(L.polyline(segCoords, segGnss
+                ? { color: '#1A73E8', weight: 6, opacity: 0.92 }
+                : { color: '#F59E0B', weight: 5, opacity: 0.92, dashArray: '6 6' }
+            ));
+        };
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (!Array.isArray(p) || p.length < 2) continue;
+            const ll = [p[0], p[1]];
+            boundsPts.push(ll);
+            const isGnss = p[3] === 1;
+            if (!segCoords.length) {
+                segCoords = [ll];
+                segGnss = isGnss;
+            } else if (isGnss === segGnss) {
+                segCoords.push(ll);
+            } else {
+                segCoords.push(ll);
+                flushSegment();
+                segCoords = [ll];
+                segGnss = isGnss;
+            }
+        }
+        flushSegment();
+        if (!layers.length) {
+            showToast('No recorded track points for this trip');
+            return;
+        }
+        tripRouteGroup = L.featureGroup(layers).addTo(map);
+        if (boundsPts.length >= 2) {
+            map.fitBounds(L.latLngBounds(boundsPts), { padding: [70, 120] });
+        }
+        if ($('btn-clear-trip-overlay')) $('btn-clear-trip-overlay').classList.remove('hidden');
+        if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+        setActiveBottomTab('explore');
+        const fromName = trip.origin?.name || 'Origin';
+        const toName = trip.destination?.name || 'Destination';
+        showToast(`Recorded track: ${fromName} → ${toName}`);
+    }
+
+    function requestTripsConfirm({ text, confirmLabel = 'Delete', onConfirm }) {
+        state.pendingTripsConfirm = { onConfirm };
+        if ($('trips-confirm-text')) $('trips-confirm-text').textContent = text;
+        if ($('btn-trips-confirm-yes')) $('btn-trips-confirm-yes').textContent = confirmLabel;
+        if ($('trips-confirm-bar')) $('trips-confirm-bar').classList.remove('hidden');
+    }
+
+    function clearTripsConfirm() {
+        state.pendingTripsConfirm = null;
+        if ($('trips-confirm-bar')) $('trips-confirm-bar').classList.add('hidden');
+    }
+
+    function renderTripAnalytics(trips) {
+        const grid = $('trips-stats-grid');
+        if (!grid || !window.XMapsTripHistory) return;
+        const stats = window.XMapsTripHistory.computeAnalytics(trips, state.tripPeriod);
+        grid.innerHTML = '';
+        const items = [
+            { label: 'Trips', val: `${stats.tripCount} (${stats.completedCount} done)` },
+            { label: 'Travelled', val: stats.tripCount ? formatDistance(stats.totalDistanceMeters) : '0 m' },
+            { label: 'GNSS / Dead Reckoning', val: `${stats.gnssDistanceMeters > 0 ? formatDistance(stats.gnssDistanceMeters) : '0 m'} · ${stats.drDistanceMeters > 0 ? formatDistance(stats.drDistanceMeters) : '0 m'}` },
+            { label: 'Duration / Outage', val: `${stats.totalDurationSec > 0 ? formatDuration(stats.totalDurationSec) : '0 min'} · ${stats.outageDurationSec > 0 ? `${Math.round(stats.outageDurationSec)}s` : '0s'}` },
+            { label: 'Avg Speed', val: formatSpeedDisplay(stats.avgSpeedMps) },
+            { label: 'Max Reliable', val: formatSpeedDisplay(stats.maxReliableSpeedMps) }
+        ];
+        items.forEach(item => {
+            const tile = document.createElement('div');
+            tile.className = 'trip-stat-tile';
+            tile.innerHTML = `<span class="trip-stat-label"></span><span class="trip-stat-val"></span>`;
+            tile.querySelector('.trip-stat-label').textContent = item.label;
+            tile.querySelector('.trip-stat-val').textContent = item.val;
+            grid.appendChild(tile);
+        });
+    }
+
+    function renderTripsList(trips) {
+        const container = $('trips-list');
+        if (!container || !window.XMapsTripHistory) return;
+        const filtered = window.XMapsTripHistory.filterTrips(trips, {
+            query: state.tripQuery,
+            dateFilter: state.tripDateFilter
+        });
+        container.innerHTML = '';
+        if (!filtered.length) {
+            const empty = document.createElement('div');
+            empty.className = 'empty-state';
+            empty.textContent = trips.length ? 'No trips match current search or date filter.' : 'No recorded trips yet.';
+            container.appendChild(empty);
+            return;
+        }
+        filtered.forEach(trip => {
+            const card = document.createElement('div');
+            card.className = 'region-card';
+            const fromName = trip.origin?.name || 'Origin';
+            const toName = trip.destination?.name || 'Destination';
+            const isExpanded = state.expandedTripId === trip.id;
+            const dateLabel = new Date(trip.startedAt || trip.endedAt).toLocaleString();
+            const stopsList = Array.isArray(trip.stops) ? trip.stops.map(s => s.name).filter(Boolean) : [];
+            const modeLabel = trip.mode === 'walking' ? 'Walking' : 'Driving';
+            const statusLabel = trip.status === 'completed' ? 'Completed' : 'Ended';
+            const hasTrack = Array.isArray(trip.trackPoints) && trip.trackPoints.length >= 2;
+
+            card.innerHTML = `
+                <div class="region-head">
+                    <span class="region-name"></span>
+                    <span class="status-pill ${trip.status === 'completed' ? 'status-ready' : 'status-downloading'}">${statusLabel}</span>
+                    <span class="result-badge">${modeLabel}</span>
+                </div>
+                <div class="region-meta">${dateLabel} · ${formatDistance(trip.actualDistanceMeters)} · ${trip.durationSec > 0 ? formatDuration(trip.durationSec) : '0 min'}</div>
+                <div class="trip-detail-box ${isExpanded ? '' : 'hidden'}">
+                    <div class="trip-det-stops"></div>
+                    <div class="trip-det-gnss">GNSS: ${trip.gnssDistanceMeters > 0 ? formatDistance(trip.gnssDistanceMeters) : '0 m'} · DR: ${trip.drDistanceMeters > 0 ? formatDistance(trip.drDistanceMeters) : '0 m'} · Outage: ${Math.round(trip.outageDurationSec || 0)}s</div>
+                    <div class="trip-det-speed">Avg: ${formatSpeedDisplay(trip.avgSpeedMps)} · Max reliable: ${formatSpeedDisplay(trip.maxReliableSpeedMps)}</div>
+                </div>
+                <div class="region-actions">
+                    <button class="btn-outline-sm" data-act="details" type="button">${isExpanded ? 'Hide Summary' : 'Summary'}</button>
+                    <button class="btn-primary-sm" data-act="map" type="button"${hasTrack ? '' : ' disabled'}>Route</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                </div>
+            `;
+            card.querySelector('.region-name').textContent = `${fromName} → ${toName}`;
+            card.querySelector('.trip-det-stops').textContent = stopsList.length
+                ? `Stops (${stopsList.length}): ${stopsList.join(' → ')}`
+                : 'Stops: Direct route';
+
+            card.querySelector('[data-act="details"]').addEventListener('click', () => {
+                state.expandedTripId = isExpanded ? null : trip.id;
+                renderTripsList(state.cachedTrips);
+            });
+            card.querySelector('[data-act="map"]').addEventListener('click', () => viewRecordedTripOnMap(trip));
+            card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                requestTripsConfirm({
+                    text: `Delete trip "${fromName} → ${toName}"?`,
+                    confirmLabel: 'Delete',
+                    onConfirm: async () => {
+                        await mapStore.deleteTrip(trip.id);
+                        if (state.expandedTripId === trip.id) state.expandedTripId = null;
+                        await refreshTripsModal();
+                        showToast('Trip deleted');
+                    }
+                });
+            });
+            container.appendChild(card);
+        });
+    }
+
+    async function refreshTripsModal() {
+        const settings = mapStore.getTripSettings();
+        if ($('setting-trip-recording')) $('setting-trip-recording').checked = settings.recordingEnabled;
+        if ($('setting-trip-retention')) $('setting-trip-retention').value = String(settings.retentionDays);
+        const trips = await mapStore.listTrips();
+        state.cachedTrips = trips;
+        renderTripAnalytics(trips);
+        renderTripsList(trips);
+    }
+
+    window.xmapsTrips = {
+        refresh: refreshTripsModal,
+        list: () => mapStore.listTrips(),
+        getAnalytics: (period) => window.XMapsTripHistory
+            ? window.XMapsTripHistory.computeAnalytics(state.cachedTrips, period || state.tripPeriod)
+            : null,
+        clearOverlay: clearRecordedTripLayer
+    };
+
     async function startRegionDownload(lat, lon, name, radiusMeters, id = null) {
         if (!state.online) {
             showToast('Offline: internet required to download region');
@@ -2919,15 +3124,26 @@
             tab.addEventListener('click', () => {
                 const t = tab.dataset.tab;
                 document.querySelectorAll('.bottom-tab').forEach(b => b.classList.toggle('active', b === tab));
+                state.activeTab = t;
                 if (t === 'saved') {
                     renderSavedModal();
                     $('saved-modal').classList.remove('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
                 } else if (t === 'offline') {
                     $('offline-modal').classList.remove('hidden');
+                    $('saved-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
                     refreshOfflineModal();
+                } else if (t === 'trips') {
+                    $('saved-modal').classList.add('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.remove('hidden');
+                    refreshTripsModal();
                 } else {
                     $('saved-modal').classList.add('hidden');
                     $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
                 }
             });
         });
@@ -2936,12 +3152,79 @@
             $('offline-modal').classList.remove('hidden');
             refreshOfflineModal();
         });
-        $('btn-close-offline').addEventListener('click', () => $('offline-modal').classList.add('hidden'));
+        $('btn-close-offline').addEventListener('click', () => {
+            $('offline-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
+        });
         $('btn-close-saved').addEventListener('click', () => {
             state.renameTargetId = null;
             if ($('saved-rename-bar')) $('saved-rename-bar').classList.add('hidden');
             $('saved-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
         });
+        if ($('btn-close-trips')) {
+            $('btn-close-trips').addEventListener('click', () => {
+                $('trips-modal').classList.add('hidden');
+                clearTripsConfirm();
+                setActiveBottomTab('explore');
+            });
+        }
+        document.querySelectorAll('.trip-period-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.tripPeriod = btn.dataset.period || 'daily';
+                document.querySelectorAll('.trip-period-btn').forEach(b => b.classList.toggle('active', b === btn));
+                renderTripAnalytics(state.cachedTrips);
+            });
+        });
+        if ($('trip-search-input')) {
+            $('trip-search-input').addEventListener('input', (e) => {
+                state.tripQuery = e.target.value || '';
+                renderTripsList(state.cachedTrips);
+            });
+        }
+        if ($('trip-date-filter')) {
+            $('trip-date-filter').addEventListener('change', (e) => {
+                state.tripDateFilter = e.target.value || 'all';
+                renderTripsList(state.cachedTrips);
+            });
+        }
+        if ($('btn-clear-trip-overlay')) {
+            $('btn-clear-trip-overlay').addEventListener('click', () => {
+                clearRecordedTripLayer();
+                showToast('Recorded route track hidden');
+            });
+        }
+        if ($('btn-clear-trips')) {
+            $('btn-clear-trips').addEventListener('click', () => {
+                if (!state.cachedTrips.length) {
+                    showToast('No recorded trips to clear');
+                    return;
+                }
+                requestTripsConfirm({
+                    text: `Clear all ${state.cachedTrips.length} recorded trips?`,
+                    confirmLabel: 'Clear All',
+                    onConfirm: async () => {
+                        await mapStore.clearTrips();
+                        clearRecordedTripLayer();
+                        state.expandedTripId = null;
+                        await refreshTripsModal();
+                        showToast('Trip history cleared');
+                    }
+                });
+            });
+        }
+        if ($('btn-trips-confirm-no')) {
+            $('btn-trips-confirm-no').addEventListener('click', clearTripsConfirm);
+        }
+        if ($('btn-trips-confirm-yes')) {
+            $('btn-trips-confirm-yes').addEventListener('click', async () => {
+                const pending = state.pendingTripsConfirm;
+                clearTripsConfirm();
+                if (pending && typeof pending.onConfirm === 'function') {
+                    await pending.onConfirm();
+                }
+            });
+        }
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
             btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
         });
@@ -3186,12 +3469,23 @@
                 $('saved-rename-bar').classList.add('hidden');
                 return true;
             }
+            if ($('trips-confirm-bar') && !$('trips-confirm-bar').classList.contains('hidden')) {
+                clearTripsConfirm();
+                return true;
+            }
+            if ($('trips-modal') && !$('trips-modal').classList.contains('hidden')) {
+                $('trips-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
+                return true;
+            }
             if ($('offline-modal') && !$('offline-modal').classList.contains('hidden')) {
                 $('offline-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
                 return true;
             }
             if ($('saved-modal') && !$('saved-modal').classList.contains('hidden')) {
                 $('saved-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
                 return true;
             }
             if ($('search-modal') && !$('search-modal').classList.contains('hidden')) {

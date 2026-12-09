@@ -56,8 +56,12 @@
 
     function normalizeTripRecord(raw) {
         if (!raw || typeof raw !== 'object') return null;
-        const endedMs = Date.parse(raw.endedAt || '') || Date.now();
-        const startedMs = Date.parse(raw.startedAt || '') || endedMs;
+        const endedMs = (typeof raw.endedAt === 'number' && Number.isFinite(raw.endedAt))
+            ? raw.endedAt
+            : (Date.parse(raw.endedAt || '') || Date.now());
+        const startedMs = (typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt))
+            ? raw.startedAt
+            : (Date.parse(raw.startedAt || '') || endedMs);
         const safeStartMs = Math.min(startedMs, endedMs);
         const gnssDistanceMeters = nonNeg(raw.gnssDistanceMeters, 0);
         const drDistanceMeters = nonNeg(raw.drDistanceMeters, 0);

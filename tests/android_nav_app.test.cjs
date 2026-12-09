@@ -806,7 +806,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
             marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {} }),
             divIcon: () => ({}),
             canvas: () => ({}),
-            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            featureGroup: (items = []) => ({ addTo() { (items || []).forEach(it => { if (it && it.color) polylineObjects.push(it); }); return this; }, bringToBack() {}, bringToFront() {} }),
             latLngBounds: (c) => c
         };
 
@@ -1207,6 +1207,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const savedTabRec = mk('saved-tab-rec'); savedTabRec.dataset.savedFilter = 'recent';
     const bottomSaved = mk('bottom-saved'); bottomSaved.dataset.tab = 'saved';
     const bottomExplore = mk('bottom-explore'); bottomExplore.dataset.tab = 'explore';
+    const bottomTrips = mk('bottom-trips'); bottomTrips.dataset.tab = 'trips';
+    const tripPeriodDaily = mk('trip-period-daily'); tripPeriodDaily.dataset.period = 'daily';
+    const tripPeriodWeekly = mk('trip-period-weekly'); tripPeriodWeekly.dataset.period = 'weekly';
+    const tripPeriodMonthly = mk('trip-period-monthly'); tripPeriodMonthly.dataset.period = 'monthly';
+    const tripPeriodLifetime = mk('trip-period-lifetime'); tripPeriodLifetime.dataset.period = 'lifetime';
     const modeDrive = getEl('mode-drive-btn'); modeDrive.dataset.mode = 'driving';
     const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
     const themeAuto = getEl('theme-opt-auto'); themeAuto.dataset.themeMode = 'auto';
@@ -1238,7 +1243,8 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             getElementById: getEl,
             querySelectorAll: (sel) => {
                 if (sel === '.saved-tab-btn') return [savedTabAll, savedTabFav, savedTabRec];
-                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved];
+                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved, bottomTrips];
+                if (sel === '.trip-period-btn') return [tripPeriodDaily, tripPeriodWeekly, tripPeriodMonthly, tripPeriodLifetime];
                 if (sel === '.mode-tab') return [modeDrive, modeWalk];
                 if (sel === '.theme-option') return [themeAuto, themeLight, themeDark];
                 return [];
@@ -1300,7 +1306,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             },
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
             marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {}, on() {} }),
-            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            featureGroup: (items = []) => ({ addTo() { (items || []).forEach(it => { if (it && it.color) polylineObjects.push(it); }); return this; }, bringToBack() {}, bringToFront() {} }),
             divIcon: () => ({}), canvas: () => ({}), latLngBounds: c => c
         },
         ort: { env: { wasm: {} }, InferenceSession: { create: async () => ({ run: async () => ({}) }) }, Tensor: class {} },
@@ -1332,7 +1338,8 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         for (const fn of [...intervalFns]) await fn();
     }
     return {
-        ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep,
+        ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, bottomTrips,
+        tripPeriodDaily, tripPeriodWeekly, tripPeriodMonthly, tripPeriodLifetime, ttsCalls, mapHandlers, pushStep,
         sharedStorage, sharedIdb, systemUiCalls, polylineStyles, polylineObjects, getMapInitCount: () => mapInitCount,
         triggerSystemDark: (d) => { currentSystemDark = Boolean(d); mediaListeners.forEach(fn => fn({ matches: currentSystemDark })); }
     };
@@ -3058,6 +3065,8 @@ test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirt
     }
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
     await store._tx('regions', 'readwrite', s => s.put({
@@ -3139,6 +3148,8 @@ test('QA fixes: back handler dismisses overlays cleanly and destination sheet hi
     h.getEl('offline-confirm-bar').classList.add('hidden');
     h.getEl('offline-rename-bar').classList.add('hidden');
     h.getEl('saved-rename-bar').classList.add('hidden');
+    h.getEl('trips-confirm-bar').classList.add('hidden');
+    h.getEl('trips-modal').classList.add('hidden');
     h.getEl('offline-modal').classList.add('hidden');
     h.getEl('saved-modal').classList.add('hidden');
     h.getEl('search-modal').classList.add('hidden');
@@ -3250,6 +3261,8 @@ test('Trips PR2: live telemetry recording separates GNSS vs DR distance, outage 
     const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
     await store._tx('regions', 'readwrite', s => s.put({
@@ -3308,4 +3321,108 @@ test('Trips PR2: live telemetry recording separates GNSS vs DR distance, outage 
     await h.getEl('btn-exit-navigation')._trigger('click');
     await new Promise(r => setTimeout(r, 30));
     assert.equal((await store.listTrips()).length, 1);
+});
+
+test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summaries, plots GNSS/DR track on map, and handles deletion/Back', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    const now = Date.now();
+    await store.saveTrip({
+        id: 'trip_today',
+        startedAt: now - 3600000,
+        endedAt: now - 3300000,
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home Base', lat: 12.9716, lon: 77.5946 },
+        destination: { name: 'Tech Park', lat: 12.9800, lon: 77.6100 },
+        stops: [{ name: 'Fuel Stop', lat: 12.9750, lon: 77.6000 }],
+        actualDistanceMeters: 2400,
+        gnssDistanceMeters: 1800,
+        drDistanceMeters: 600,
+        durationSec: 300,
+        outageDurationSec: 45,
+        avgSpeedMps: 8,
+        maxReliableSpeedMps: 14,
+        trackPoints: [
+            [12.9716, 77.5946, now - 3600000, 1],
+            [12.9750, 77.6000, now - 3450000, 1],
+            [12.9775, 77.6050, now - 3380000, 0],
+            [12.9800, 77.6100, now - 3300000, 0]
+        ]
+    });
+    await store.saveTrip({
+        id: 'trip_old_walk',
+        startedAt: now - 15 * 86400000,
+        endedAt: now - 15 * 86400000 + 600000,
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Park Gate', lat: 12.9600, lon: 77.5800 },
+        destination: { name: 'Library', lat: 12.9650, lon: 77.5850 },
+        stops: [],
+        actualDistanceMeters: 750,
+        gnssDistanceMeters: 750,
+        drDistanceMeters: 0,
+        durationSec: 600,
+        outageDurationSec: 0,
+        avgSpeedMps: 1.25,
+        maxReliableSpeedMps: null,
+        trackPoints: [[12.9600, 77.5800, now - 15 * 86400000, 1], [12.9650, 77.5850, now - 15 * 86400000 + 600000, 1]]
+    });
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), false);
+    assert.equal(h.getEl('trips-stats-grid').children.length, 6);
+    assert.equal(h.getEl('trips-stats-grid').children[0].querySelector('.trip-stat-val').textContent, '1 (1 done)');
+    assert.equal(h.getEl('trips-list').children.length, 2);
+
+    await h.tripPeriodMonthly._trigger('click');
+    assert.equal(h.getEl('trips-stats-grid').children[0].querySelector('.trip-stat-val').textContent, '2 (1 done)');
+
+    h.getEl('trip-search-input').value = 'Fuel';
+    await h.getEl('trip-search-input')._trigger('input', { target: { value: 'Fuel' } });
+    assert.equal(h.getEl('trips-list').children.length, 1);
+
+    h.getEl('trip-search-input').value = '';
+    await h.getEl('trip-search-input')._trigger('input', { target: { value: '' } });
+    h.getEl('trip-date-filter').value = 'today';
+    await h.getEl('trip-date-filter')._trigger('change', { target: { value: 'today' } });
+    assert.equal(h.getEl('trips-list').children.length, 1);
+
+    h.getEl('trip-date-filter').value = 'all';
+    await h.getEl('trip-date-filter')._trigger('change', { target: { value: 'all' } });
+    const secondCard = h.getEl('trips-list').children[1];
+    await secondCard.querySelector('[data-act="details"]')._trigger('click');
+    const expandedHtml = h.getEl('trips-list').children[1].innerHTML;
+    assert.ok(expandedHtml.includes('Hide Summary'));
+    assert.ok(!expandedHtml.includes('trip-detail-box hidden'));
+    assert.ok(expandedHtml.includes('Max reliable: --'));
+
+    const beforePolylines = h.polylineObjects.length;
+    await h.getEl('trips-list').children[0].querySelector('[data-act="map"]')._trigger('click');
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), true);
+    assert.equal(h.getEl('btn-clear-trip-overlay').classList.contains('hidden'), false);
+    const addedPolylines = h.polylineObjects.slice(beforePolylines);
+    assert.equal(addedPolylines.length, 2);
+    assert.deepEqual(addedPolylines.map(p => p.color), ['#1A73E8', '#F59E0B']);
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('trips-list').children[1].querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('trips-confirm-bar').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('trips-confirm-bar').classList.contains('hidden'), true);
+    assert.equal((await store.listTrips()).length, 2);
+
+    await h.getEl('trips-list').children[1].querySelector('[data-act="delete"]')._trigger('click');
+    await h.getEl('btn-trips-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.listTrips()).length, 1);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), true);
 });

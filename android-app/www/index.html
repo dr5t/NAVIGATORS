@@ -231,6 +231,10 @@
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>Offline</span>
             </button>
+            <button class="bottom-tab" data-tab="trips" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H13a3 3 0 0 0 3-3V9.5"/></svg>
+                <span>Trips</span>
+            </button>
         </nav>
 
         <div id="search-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Search destinations">
@@ -370,6 +374,71 @@
 
                 <div class="section-heading">Downloaded Regions</div>
                 <div id="offline-regions-list" class="regions-list"></div>
+            </div>
+        </div>
+
+        <div id="trips-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Trip History and Analytics">
+            <div class="modal-header-bar">
+                <button id="btn-close-trips" class="icon-circle-btn" aria-label="Back" type="button">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Trip History & Analytics</h2>
+            </div>
+            <div class="modal-scroll-body">
+                <div class="card-block">
+                    <div class="setting-row">
+                        <label for="setting-trip-recording">Record Navigation Trips</label>
+                        <input id="setting-trip-recording" type="checkbox" aria-label="Record Navigation Trips" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-trip-retention">History Retention</label>
+                        <select id="setting-trip-retention" class="select-input compact-select">
+                            <option value="7">7 Days</option>
+                            <option value="30">30 Days</option>
+                            <option value="90" selected>90 Days</option>
+                            <option value="365">1 Year</option>
+                            <option value="0">Unlimited</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="trips-confirm-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="trips-confirm-text" class="offline-confirm-text">Confirm action?</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-trips-confirm-no" class="btn-outline-sm" type="button">Cancel</button>
+                        <button id="btn-trips-confirm-yes" class="btn-danger-sm" type="button">Delete</button>
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <div class="trip-period-row" role="tablist" aria-label="Analytics period">
+                        <button class="trip-period-btn active" data-period="daily" type="button">Daily</button>
+                        <button class="trip-period-btn" data-period="weekly" type="button">Weekly</button>
+                        <button class="trip-period-btn" data-period="monthly" type="button">Monthly</button>
+                        <button class="trip-period-btn" data-period="lifetime" type="button">Lifetime</button>
+                    </div>
+                    <div id="trips-stats-grid" class="trips-stats-grid"></div>
+                </div>
+
+                <div class="card-block">
+                    <div class="trip-filter-row">
+                        <input id="trip-search-input" class="text-input" type="text" placeholder="Search origin, destination, stop" aria-label="Search recorded trips">
+                        <select id="trip-date-filter" class="select-input compact-select" aria-label="Filter trips by date">
+                            <option value="all">All Time</option>
+                            <option value="today">Today</option>
+                            <option value="week">Last 7 Days</option>
+                            <option value="month">Last 30 Days</option>
+                        </select>
+                    </div>
+                    <div class="trip-toolbar-actions">
+                        <button id="btn-export-trips-csv" class="btn-outline-sm" type="button">Export CSV</button>
+                        <button id="btn-clear-trip-overlay" class="btn-outline-sm hidden" type="button">Hide Map Track</button>
+                        <button id="btn-clear-trips" class="btn-outline-sm" type="button">Clear History</button>
+                    </div>
+                </div>
+
+                <div class="section-heading">Recorded Trips</div>
+                <div id="trips-list" class="regions-list"></div>
             </div>
         </div>
 

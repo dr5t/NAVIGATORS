@@ -1447,8 +1447,9 @@ body.has-sheet .bottom-fabs {
     background: var(--red);
     color: #fff;
     border-radius: 10px;
-    padding: 6px 12px;
-    font-size: 12px;
+    padding: 8px 14px;
+    min-height: 48px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
 }
@@ -1825,4 +1826,84 @@ body.has-sheet .bottom-fabs {
     text-align: center;
     color: var(--text-muted);
     font-size: 14px;
+}
+
+.setting-row input[type="checkbox"] {
+    min-width: 24px;
+    min-height: 24px;
+    margin: 12px 0;
+    cursor: pointer;
+}
+
+.trip-period-row,
+.trip-filter-row,
+.trip-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.trip-filter-row .text-input {
+    flex: 1 1 170px;
+}
+
+.trip-period-btn {
+    flex: 1 1 70px;
+    min-height: 48px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 8px 6px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.trip-period-btn.active {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue-dark);
+    font-weight: 600;
+}
+
+.trips-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.trip-stat-tile {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.trip-stat-label {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.trip-stat-val {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    word-break: break-word;
+}
+
+.trip-detail-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--text);
 }
