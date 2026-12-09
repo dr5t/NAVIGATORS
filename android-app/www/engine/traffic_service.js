@@ -67,7 +67,12 @@
         const sep = cfg.endpointUrl.includes('?') ? '&' : '?';
         const url = `${cfg.endpointUrl}${sep}bbox=${minLat.toFixed(5)},${minLon.toFixed(5)},${maxLat.toFixed(5)},${maxLon.toFixed(5)}`;
         const headers = cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {};
-        const resp = await fetch(url, { headers, signal });
+        const controller = signal ? null : new AbortController();
+        const activeSignal = signal || controller.signal;
+        const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+        const resp = await fetch(url, { headers, signal: activeSignal }).finally(() => {
+            if (timer !== null) clearTimeout(timer);
+        });
         if (!resp || !resp.ok) {
             return {
                 available: false,

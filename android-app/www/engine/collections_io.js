@@ -6,6 +6,7 @@
     }
 })(typeof self !== 'undefined' ? self : this, function () {
     const COLLECTION_ICONS = ['bookmark', 'food', 'cafe', 'nature', 'travel', 'shopping', 'medical', 'work', 'star'];
+    const MAX_IMPORT_CHARS = 5 * 1024 * 1024;
 
     function coordKey(lat, lon) {
         return `${Number(lat).toFixed(5)},${Number(lon).toFixed(5)}`;
@@ -171,6 +172,7 @@
     function previewPlacesImport(text, filenameHint = '', existingPlaces = []) {
         const raw = String(text || '').trim();
         if (!raw) throw new Error('Selected file is empty');
+        if (raw.length > MAX_IMPORT_CHARS) throw new Error('Import file is too large');
         const hint = String(filenameHint || '').toLowerCase();
         let parsed;
         if (hint.endsWith('.geojson') || hint.endsWith('.json') || raw.startsWith('{')) {
