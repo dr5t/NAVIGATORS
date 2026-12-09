@@ -633,7 +633,7 @@
             lastPuckLat = lat;
             lastPuckLon = lon;
             const icon = L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] });
-            userMarker = L.marker([lat, lon], { icon, zIndexOffset: 900 }).addTo(map);
+            userMarker = L.marker([lat, lon], { icon, interactive: false, zIndexOffset: 900 }).addTo(map);
             userMarker._xmapsHtml = html;
             map.setView([lat, lon], Math.max(map.getZoom(), 16));
         } else {

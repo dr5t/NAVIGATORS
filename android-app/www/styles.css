@@ -127,25 +127,28 @@ body.mode-route .leaflet-control-attribution {
 
 .search-pill {
     pointer-events: auto;
-    height: 50px;
+    min-height: 54px;
     background: var(--bg);
-    border-radius: 26px;
+    border-radius: 28px;
     box-shadow: var(--shadow);
     display: flex;
     align-items: center;
-    padding: 0 8px 0 10px;
-    gap: 8px;
+    padding: 3px 6px;
+    gap: 4px;
 }
 
 .pill-brand-btn {
     border: none;
     background: transparent;
-    padding: 4px;
+    padding: 6px;
+    min-width: 48px;
+    min-height: 48px;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: 50%;
     cursor: pointer;
+    flex-shrink: 0;
 }
 
 .brand-logo {
@@ -157,8 +160,11 @@ body.mode-route .leaflet-control-attribution {
 
 .search-trigger {
     flex: 1;
+    min-height: 48px;
     border: none;
     background: transparent;
+    display: flex;
+    align-items: center;
     text-align: left;
     font-size: 16px;
     color: var(--text-muted);
@@ -176,8 +182,10 @@ body.mode-route .leaflet-control-attribution {
 
 .pill-icon-btn,
 .icon-circle-btn {
-    width: 38px;
-    height: 38px;
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
     border: none;
     background: transparent;
     border-radius: 50%;
@@ -213,9 +221,14 @@ body.mode-route .leaflet-control-attribution {
     color: var(--text);
     font-size: 13px;
     font-weight: 500;
-    padding: 7px 14px;
-    border-radius: 18px;
+    min-height: 48px;
+    min-width: 48px;
+    padding: 10px 16px;
+    border-radius: 24px;
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.14);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     white-space: nowrap;
     cursor: pointer;
 }
@@ -410,14 +423,14 @@ body.mode-route .leaflet-control-attribution {
 .route-stop-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex-shrink: 0;
 }
 
 .route-stop-actions .mini-icon-btn {
-    width: 30px;
-    height: 30px;
-    font-size: 12px;
+    width: 48px;
+    height: 48px;
+    font-size: 14px;
 }
 
 .point-dot {
@@ -599,8 +612,10 @@ body.has-sheet .bottom-fabs {
 }
 
 .map-fab-round {
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
     border-radius: 50%;
     border: none;
     background: var(--bg);
@@ -769,10 +784,14 @@ body.has-sheet .bottom-fabs {
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-muted);
-    border-radius: 16px;
-    padding: 5px 10px;
+    border-radius: 24px;
+    min-height: 48px;
+    padding: 10px 14px;
     font-size: 12px;
     font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
 }
 
@@ -997,8 +1016,12 @@ body.has-sheet .bottom-fabs {
     color: #FFFFFF;
     font-size: 12px;
     font-weight: 600;
-    padding: 8px 14px;
-    border-radius: 18px;
+    min-height: 48px;
+    padding: 10px 16px;
+    border-radius: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
 }
 
@@ -1008,8 +1031,12 @@ body.has-sheet .bottom-fabs {
     color: var(--text);
     font-size: 12px;
     font-weight: 600;
-    padding: 7px 12px;
-    border-radius: 16px;
+    min-height: 48px;
+    padding: 10px 14px;
+    border-radius: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
 }
 
@@ -1226,8 +1253,12 @@ body.has-sheet .bottom-fabs {
     color: var(--text-muted);
     font-size: 13px;
     font-weight: 600;
-    padding: 6px 14px;
-    border-radius: 18px;
+    min-height: 48px;
+    padding: 10px 16px;
+    border-radius: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
 }
 
@@ -1264,6 +1295,7 @@ body.has-sheet .bottom-fabs {
 .saved-row-main {
     flex: 1;
     min-width: 0;
+    min-height: 48px;
     border: none;
     background: transparent;
     padding: 4px 0;
@@ -1274,13 +1306,15 @@ body.has-sheet .bottom-fabs {
 .saved-row-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-shrink: 0;
 }
 
 .mini-icon-btn {
-    width: 36px;
-    height: 36px;
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
     border-radius: 50%;
     border: 1px solid var(--border);
     background: var(--surface);
@@ -1492,10 +1526,14 @@ body.has-sheet .bottom-fabs {
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--text);
-    border-radius: 16px;
-    padding: 8px 0;
+    border-radius: 24px;
+    min-height: 48px;
+    padding: 10px 0;
     font-size: 13px;
     font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
 }
 
