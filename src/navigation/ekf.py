@@ -103,13 +103,18 @@ class ExtendedKalmanFilter:
 
         self.innovation_history: List[float] = []
         self.last_trust_metric = None
+        self.adaptive_noise_params = None
 
     def _build_process_noise(self) -> np.ndarray:
         """Construct the process noise covariance matrix Q."""
+        params = self.adaptive_noise_params
+        scale_pos = params.process_noise_scale_pos if params else 1.0
+        scale_vel = params.process_noise_scale_vel if params else 1.0
+        scale_att = params.process_noise_scale_att if params else 1.0
         Q = np.zeros((self.STATE_DIM, self.STATE_DIM), dtype=np.float64)
-        Q[self.POS, self.POS] = np.eye(3) * (self.q_pos * (self.dt ** 2))
-        Q[self.VEL, self.VEL] = np.eye(3) * (self.q_vel * self.dt)
-        Q[self.ORI, self.ORI] = np.eye(3) * (self.q_ori * self.dt)
+        Q[self.POS, self.POS] = np.eye(3) * (self.q_pos * (self.dt ** 2) * scale_pos)
+        Q[self.VEL, self.VEL] = np.eye(3) * (self.q_vel * self.dt * scale_vel)
+        Q[self.ORI, self.ORI] = np.eye(3) * (self.q_ori * self.dt * scale_att)
         Q[self.ABIAS, self.ABIAS] = np.eye(3) * (self.q_abias * self.dt)
         Q[self.GBIAS, self.GBIAS] = np.eye(3) * (self.q_gbias * self.dt)
         return Q
@@ -258,6 +263,8 @@ class ExtendedKalmanFilter:
         R_pos = np.eye(3, dtype=np.float64) * (self.r_gnss_pos ** 2)
         if trust_metric is not None and hasattr(trust_metric, "position_variance_scale"):
             R_pos = R_pos * float(trust_metric.position_variance_scale)
+        else:
+            R_pos = R_pos * self.adaptive_measurement_scale()[0]
 
 
 
@@ -375,6 +382,14 @@ class ExtendedKalmanFilter:
     def apply_adaptive_noise(self, noise_params: Any):
         if noise_params is not None:
             self.adaptive_noise_params = noise_params
+
+    def adaptive_measurement_scale(self) -> Tuple[float, float]:
+        params = self.adaptive_noise_params
+        if params is None:
+            return 1.0, 1.0
+        pos = max(1e-3, float(params.measurement_noise_scale_gnss_pos))
+        vel = max(1e-3, float(params.measurement_noise_scale_gnss_vel))
+        return pos, vel
 
     def update_map_constraint(
         self,

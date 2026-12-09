@@ -34,6 +34,7 @@ android-app/android/capacitor-cordova-android-plugins/build/
 *.class
 *.jks
 *.keystore
+.venv-test/
 runs/
 checkpoints/
 checkpoints_candidate/
@@ -44,3 +45,5 @@ android-app/www/norm_stats.json
 data/phone_recordings/
 data/IO-VNBD/
 Important Documents/
+
+keystore.properties

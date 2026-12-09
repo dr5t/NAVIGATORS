@@ -41,12 +41,29 @@ class ExtendedKalmanFilter {
         this.mode = 'gnss_ins';
         this.reacquisition_steps = 0;
         this.consecutive_good_gnss = 0;
+        this.adaptive = { pos: 1.0, vel: 1.0, qPos: 1.0, qVel: 1.0 };
+    }
+
+    applyAdaptiveNoise(trust, drMode = false) {
+        const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : 1.0));
+        let pos = 1.0, vel = 1.0;
+        if (trust === 'trusted') { pos = 1.0; vel = 1.0; }
+        else if (trust === 'degraded') { pos = 5.0; vel = 2.5; }
+        else if (trust === 'suspicious') { pos = 50.0; vel = 50.0; }
+        else if (trust === 'unusable') { pos = 1e4; vel = 1e4; }
+        this.adaptive = {
+            pos: clamp(pos, 1.0, 1e4),
+            vel: clamp(vel, 1.0, 1e4),
+            qPos: clamp(drMode ? 2.0 : 1.0, 0.1, 4.0),
+            qVel: clamp(drMode ? 1.5 : 1.0, 0.1, 2.0)
+        };
     }
 
     _buildProcessNoise() {
+        const adaptive = this.adaptive || { qPos: 1.0, qVel: 1.0 };
         let Q = Matrix.zeros(this.STATE_DIM, this.STATE_DIM);
-        for(let i=0; i<3; i++) Q[i][i] = this.q_pos * this.dt * this.dt;
-        for(let i=3; i<6; i++) Q[i][i] = this.q_vel * this.dt;
+        for(let i=0; i<3; i++) Q[i][i] = this.q_pos * this.dt * this.dt * adaptive.qPos;
+        for(let i=3; i<6; i++) Q[i][i] = this.q_vel * this.dt * adaptive.qVel;
         for(let i=6; i<9; i++) Q[i][i] = this.q_ori * this.dt;
         for(let i=9; i<12; i++) Q[i][i] = this.q_abias * this.dt;
         for(let i=12; i<15; i++) Q[i][i] = this.q_gbias * this.dt;
@@ -247,7 +264,7 @@ class ExtendedKalmanFilter {
         H_pos[0][0] = 1; H_pos[1][1] = 1; H_pos[2][2] = 1;
 
         let R_pos = Matrix.eye(3);
-        let r2 = this.r_gnss_pos * this.r_gnss_pos;
+        let r2 = this.r_gnss_pos * this.r_gnss_pos * (this.adaptive ? this.adaptive.pos : 1.0);
         
         let ramp = 1.0;
         if (this.mode === 'reacq') {
@@ -284,7 +301,7 @@ class ExtendedKalmanFilter {
             H_v[0][3] = 1; H_v[1][4] = 1; H_v[2][5] = 1;
             
             let R_v = Matrix.eye(3);
-            let rv2 = this.r_gnss_vel * this.r_gnss_vel;
+            let rv2 = this.r_gnss_vel * this.r_gnss_vel * (this.adaptive ? this.adaptive.vel : 1.0);
             for(let i=0; i<3; i++) R_v[i][i] = rv2;
 
             let z_v = [[gnss_vel[0]], [gnss_vel[1]], [0]];

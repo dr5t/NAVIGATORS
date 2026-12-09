@@ -85,27 +85,41 @@ class VehicleMotionDetector {
     }
 
     update(accel, gyro, speed, dt = 0.1) {
-        this.accelBuffer.push([...accel]);
-        this.gyroBuffer.push([...gyro]);
+        this.accelBuffer.push([accel[0], accel[1], accel[2]]);
+        this.gyroBuffer.push([gyro[0], gyro[1], gyro[2]]);
         if (this.accelBuffer.length > this.windowSize) {
             this.accelBuffer.shift();
             this.gyroBuffer.shift();
         }
-        if (this.accelBuffer.length < 5) {
+        const n = this.accelBuffer.length;
+        if (n < 5) {
             this.isStationary = false;
             this.motionState = 'UNKNOWN';
             this.motionReason = 'insufficient data';
             return false;
         }
 
-        const accelMags = this.accelBuffer.map(a => Math.hypot(a[0], a[1], a[2]));
-        const accelMean = accelMags.reduce((a, b) => a + b, 0) / accelMags.length;
-        const accelVar = accelMags.reduce((acc, val) => acc + Math.pow(val - accelMean, 2), 0) / accelMags.length;
-        const latestAccelMag = accelMags[accelMags.length - 1];
+        let accelSum = 0;
+        let maxGyro = 0;
+        let latestAccelMag = 0;
+        for (let i = 0; i < n; i++) {
+            const a = this.accelBuffer[i];
+            const am = Math.hypot(a[0], a[1], a[2]);
+            accelSum += am;
+            if (i === n - 1) latestAccelMag = am;
+            const g = this.gyroBuffer[i];
+            const gm = Math.hypot(g[0], g[1], g[2]);
+            if (gm > maxGyro) maxGyro = gm;
+        }
+        const accelMean = accelSum / n;
+        let varSum = 0;
+        for (let i = 0; i < n; i++) {
+            const a = this.accelBuffer[i];
+            const diff = Math.hypot(a[0], a[1], a[2]) - accelMean;
+            varSum += diff * diff;
+        }
+        const accelVar = varSum / n;
         const dynamicAccel = Math.abs(latestAccelMag - this.gravity);
-
-        const gyroMags = this.gyroBuffer.map(g => Math.hypot(g[0], g[1], g[2]));
-        const maxGyro = Math.max(...gyroMags);
 
         const hasGnssSpeed = (speed !== null && speed !== undefined && Number.isFinite(speed));
         if (hasGnssSpeed) {
@@ -230,6 +244,20 @@ class XMapsNavEngine {
         this.bgInferences = 0;
         this.lastBgInferenceAt = 0;
         this.lastNativeStepAt = 0;
+        this.powerProfile = 'explore';
+        this.backgroundPaused = false;
+        this._loopTick = 0;
+        this._aiWarmTick = 0;
+        this._cachedAiVelocity = null;
+        this._onnxInputBuffer = null;
+        this._onnxFeeds = {};
+        this._normMean = [0, 0, 0, 0, 0, 0];
+        this._normInvStd = [1, 1, 1, 1, 1, 1];
+        this._imuPair = [0, 0, 0, 0, 0, 0];
+        this._roadNetworkRev = 0;
+        this._lastMatch = null;
+        this._lastMatchPos = [0, 0];
+        this._lastMatchRev = -1;
 
         if (typeof ort !== 'undefined') {
             ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', document.baseURI).href;
@@ -264,10 +292,12 @@ class XMapsNavEngine {
     setLocalMap(localMap) {
         const currentGeo = this.initialized ? this.toLatLon(this.ekf.getPosition()) : null;
         this.localMap = localMap;
+        this._roadNetworkRev++;
+        this._lastMatch = null;
         this.roadNetwork.segments = [];
         if (localMap && localMap.data && Array.isArray(localMap.data.roads)) {
             for (const road of localMap.data.roads) {
-                this.roadNetwork.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way);
+                this.roadNetwork.addRoad(road.points, road.id, road.name, road.speed_limit, road.one_way, road);
             }
             this.roadNetwork.buildSpatialHash();
             this.setOriginAnchor(localMap.data.origin.lat, localMap.data.origin.lon);
@@ -292,19 +322,27 @@ class XMapsNavEngine {
 
         this.modelLoading = true;
         try {
-            const contractResp = await fetch('./model.contract.json');
+            const [contractResp, modelResp] = await Promise.all([
+                fetch('./model.contract.json'),
+                fetch('./model.onnx')
+            ]);
             if (!contractResp.ok) throw new Error('Model contract missing');
-            const contract = await contractResp.json();
+            if (!modelResp.ok) throw new Error('Failed to load model.onnx');
+            const [contract, modelArrayBuf] = await Promise.all([
+                contractResp.json(),
+                modelResp.arrayBuffer()
+            ]);
             if (contract.mean?.length !== 6 || contract.std?.length !== 6 ||
                 !contract.mean.every(Number.isFinite) || !contract.std.every(v => Number.isFinite(v) && v > 0)) {
                 throw new Error('Invalid model normalization contract');
             }
             this.modelContract = contract;
             this.windowSize = contract.window_size;
+            this._normMean = contract.mean.slice(0, 6);
+            this._normInvStd = contract.std.slice(0, 6).map(v => 1.0 / v);
+            this._onnxInputBuffer = new Float32Array(this.windowSize * 6);
 
-            const modelResp = await fetch('./model.onnx');
-            if (!modelResp.ok) throw new Error('Failed to load model.onnx');
-            const modelBytes = new Uint8Array(await modelResp.arrayBuffer());
+            const modelBytes = new Uint8Array(modelArrayBuf);
 
             let external = null;
             if (contract.external_data) {
@@ -371,6 +409,9 @@ class XMapsNavEngine {
         this.gnssStateMachine = new GnssStateMachine();
         this.motionDetector.reset();
         this.aligner.reset();
+        if (this.navigationMode !== 'walking' && typeof localStorage !== 'undefined') {
+            this.aligner.restoreProfile(localStorage);
+        }
         this.imuFilter = new CausalIMUFilter(false);
         this.sensorBuffer = [];
         this.sensorTimes = [];
@@ -417,6 +458,12 @@ class XMapsNavEngine {
             try { await this.nativePlugin.stopSensors(); } catch (e) {}
         }
         this._stopWebFallbackListeners();
+        this.sensorBuffer = [];
+        this.sensorTimes = [];
+        this._cachedAiVelocity = null;
+        this._lastMatch = null;
+        this._onnxFeeds = {};
+        this.motionDetector.reset();
         this._emit('update', {
             status: 'stopped',
             gnss_state: 'STANDBY'
@@ -505,6 +552,13 @@ class XMapsNavEngine {
         this.lastMotionTime = now;
         this.currentAccel = [sample.ax || 0, sample.ay || 0, sample.az || 0];
         this.currentGyro = [sample.gx || 0, sample.gy || 0, sample.gz || 0];
+        if (this.powerProfile === 'idle') {
+            const dynA = Math.abs(Math.hypot(this.currentAccel[0], this.currentAccel[1], this.currentAccel[2]) - 9.81);
+            const gMag = Math.hypot(this.currentGyro[0], this.currentGyro[1], this.currentGyro[2]);
+            if (dynA > 0.35 || gMag > 0.1) {
+                this.setPowerProfile('explore');
+            }
+        }
         if (sample.hasAccel === false) this.hasAccelerometer = false;
         if (sample.hasGyro === false) this.hasGyroscope = false;
         if (Number.isFinite(sample.headingRad)) {
@@ -554,6 +608,7 @@ class XMapsNavEngine {
     setGnssOutage(disabled) {
         this.gnssOutageForced = Boolean(disabled);
         if (this.gnssOutageForced) {
+            if (this.powerProfile === 'idle') this.setPowerProfile('explore');
             this.currentGnss = null;
             this.lastGnssTime = -Infinity;
             this.walker?.loseGps();
@@ -565,8 +620,27 @@ class XMapsNavEngine {
         }
     }
 
+    setPowerProfile(profile) {
+        const normalized = profile === 'nav' || profile === 'idle' ? profile : 'explore';
+        if (this.powerProfile === normalized) return normalized;
+        this.powerProfile = normalized;
+        if (this.nativePlugin && typeof this.nativePlugin.setPowerProfile === 'function') {
+            this.nativePlugin.setPowerProfile({ profile: normalized }).catch(() => {});
+        }
+        return normalized;
+    }
+
+    setBackgroundPaused(paused) {
+        this.backgroundPaused = Boolean(paused);
+    }
+
     async runInferenceLoop() {
         if (!this.isCapturing || this.inferenceRunning) return;
+        if (this.backgroundPaused && this.powerProfile !== 'nav') return;
+        this._loopTick++;
+        if (this.powerProfile === 'idle' && !this.gnssOutageForced && !this.walker && (this._loopTick % 3 !== 0)) {
+            return;
+        }
         this.inferenceRunning = true;
         try {
             if (this.walker) {
@@ -593,10 +667,17 @@ class XMapsNavEngine {
         const speed = hasGoodGNSS ? gnss.speed : null;
 
         if (hasImu) {
-            this.aligner.feed(this.currentAccel, hasGoodGNSS && gnss.speedKnown ? gnss.speed : -1, currentTime);
+            const wasAligned = this.aligner.isAligned;
+            const locked = this.aligner.feed(this.currentAccel, hasGoodGNSS && gnss.speedKnown ? gnss.speed : -1, currentTime);
+            if (locked && !wasAligned && this.navigationMode !== 'walking' && typeof localStorage !== 'undefined') {
+                this.aligner.saveProfile(localStorage);
+            }
             const alignedAccel = this.aligner.rotate(this.currentAccel);
             const alignedGyro = this.aligner.rotate(this.currentGyro);
-            const filteredIMU = this.imuFilter.step([...alignedAccel, ...alignedGyro], dt);
+            const pair = this._imuPair;
+            pair[0] = alignedAccel[0]; pair[1] = alignedAccel[1]; pair[2] = alignedAccel[2];
+            pair[3] = alignedGyro[0]; pair[4] = alignedGyro[1]; pair[5] = alignedGyro[2];
+            const filteredIMU = this.imuFilter.step(pair, dt);
 
             this.sensorBuffer.push(filteredIMU);
             this.sensorTimes.push(currentTime);
@@ -642,6 +723,7 @@ class XMapsNavEngine {
             let aiStatus = 'INACTIVE';
             const expectedRate = this.modelContract?.sample_rate_hz || 10;
             const rateMatches = Math.abs(this.observedEffectiveRate / expectedRate - 1) <= 0.3;
+            const steadyHealthyGnss = hasGoodGNSS && !this.gnssOutageForced && gnssState === 'NORMAL' && gnss.accuracy <= 15;
 
             if (!this.session) {
                 aiStatus = 'MODEL_UNAVAILABLE';
@@ -649,25 +731,45 @@ class XMapsNavEngine {
                 aiStatus = 'BUFFERING';
             } else if (this.zuptActive) {
                 aiStatus = 'STATIONARY_GATED';
+                this._cachedAiVelocity = null;
             } else if (!rateMatches) {
                 aiStatus = 'RATE_MISMATCH';
+            } else if (steadyHealthyGnss && this.powerProfile !== 'nav') {
+                aiStatus = 'STANDBY_GNSS';
+                this._cachedAiVelocity = null;
+            } else if (steadyHealthyGnss && this._cachedAiVelocity && (++this._aiWarmTick % 10 !== 0)) {
+                aiVelocity = this._cachedAiVelocity;
+                aiStatus = 'ACTIVE';
             } else {
                 try {
-                    const flatData = new Float32Array(this.windowSize * 6);
+                    const neededLen = this.windowSize * 6;
+                    if (!this._onnxInputBuffer || this._onnxInputBuffer.length !== neededLen) {
+                        this._onnxInputBuffer = new Float32Array(neededLen);
+                    }
+                    const flatData = this._onnxInputBuffer;
+                    const mean = this.modelContract?.mean || this._normMean;
+                    const invStd = this._normInvStd;
+                    const invReady = invStd && invStd.length === 6 && this.modelContract?.std?.length === 6;
                     for (let i = 0; i < this.windowSize; i++) {
+                        const row = this.sensorBuffer[i];
+                        const base = i * 6;
                         for (let j = 0; j < 6; j++) {
-                            flatData[i * 6 + j] = (this.sensorBuffer[i][j] - (this.modelContract?.mean[j] || 0)) / (this.modelContract?.std[j] || 1);
+                            const scale = invReady ? invStd[j] : (1.0 / (this.modelContract?.std[j] || 1));
+                            flatData[base + j] = (row[j] - (mean[j] || 0)) * scale;
                         }
                     }
                     const tensor = new ort.Tensor('float32', flatData, [1, this.windowSize, 6]);
-                    const feeds = {};
-                    feeds[this.session.inputNames[0]] = tensor;
-                    const results = await this.session.run(feeds);
-                    const v = results[this.session.outputNames[0]].data;
-                    if (v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1])) {
+                    const inName = this.session.inputNames[0];
+                    const outName = this.session.outputNames[0];
+                    this._onnxFeeds[inName] = tensor;
+                    const results = await this.session.run(this._onnxFeeds);
+                    const outTensor = results?.[outName];
+                    const v = outTensor?.data;
+                    if (v && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1])) {
                         const vNorth = this.modelContract?.output_order?.[0] === 'north' ? v[0] : v[1];
                         const vEast = this.modelContract?.output_order?.[0] === 'north' ? v[1] : v[0];
                         aiVelocity = [vEast, vNorth];
+                        this._cachedAiVelocity = aiVelocity;
                         aiStatus = 'ACTIVE';
                         if (typeof document !== 'undefined' && document.hidden === true) {
                             this.bgInferences++;
@@ -677,6 +779,8 @@ class XMapsNavEngine {
                             this.ekf._updateAiVelocity(aiVelocity);
                         }
                     }
+                    if (typeof tensor.dispose === 'function') tensor.dispose();
+                    if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
                 } catch (e) {
                     aiStatus = 'ERROR';
                 }
@@ -687,6 +791,8 @@ class XMapsNavEngine {
                 this.gnssAvailable = true;
                 this.drDuration = 0;
                 this.drDistanceTraveled = 0;
+                const trust = gnss.accuracy <= 10 ? 'trusted' : (gnss.accuracy <= 25 ? 'degraded' : 'suspicious');
+                this.ekf.applyAdaptiveNoise(trust, false);
                 const posENU = this.toENU(gnss.lat, gnss.lon);
                 const vE = gnss.speed * Math.sin(gnss.heading);
                 const vN = gnss.speed * Math.cos(gnss.heading);
@@ -699,6 +805,7 @@ class XMapsNavEngine {
             } else {
                 this.gnssAvailable = false;
                 this.drDuration = (this.drDuration || 0) + dt;
+                this.ekf.applyAdaptiveNoise('unusable', true);
                 this.ekf.setGnssDenied();
                 const vel = this.ekf.getVelocity();
                 this.drDistanceTraveled = (this.drDistanceTraveled || 0) + Math.hypot(vel[0], vel[1]) * dt;
@@ -713,12 +820,25 @@ class XMapsNavEngine {
             let matched = false;
             let matchConfidence = 0;
             let lateralOffset = null;
+            let matchedSegment = null;
+            let travelDot = 0;
             if (this.roadNetwork.segments.length > 0) {
-                const match = this.mapMatcher.match(pos, heading);
+                const canReuseMatch = this._lastMatch && this._lastMatchRev === this._roadNetworkRev
+                    && (this.zuptActive || (speed !== null && speed < 0.3))
+                    && Math.hypot(pos[0] - this._lastMatchPos[0], pos[1] - this._lastMatchPos[1]) < 0.5;
+                const match = canReuseMatch ? this._lastMatch : this.mapMatcher.match(pos, heading);
+                if (!canReuseMatch) {
+                    this._lastMatch = match;
+                    this._lastMatchPos[0] = pos[0];
+                    this._lastMatchPos[1] = pos[1];
+                    this._lastMatchRev = this._roadNetworkRev;
+                }
                 matchConfidence = match.confidence;
                 if (match.confidence > 0.8) {
                     matched = true;
-                    lateralOffset = typeof match.distance === 'number' ? match.distance : null;
+                    matchedSegment = match.matched_segment || null;
+                    travelDot = Number.isFinite(match.travel_dot) ? match.travel_dot : 0;
+                    lateralOffset = typeof match.distance_to_road === 'number' ? match.distance_to_road : null;
                     if (this.ekf.mode === 'dr') {
                         this.ekf.x[0][0] = 0.9 * this.ekf.x[0][0] + 0.1 * match.snapped_position[0];
                         this.ekf.x[1][0] = 0.9 * this.ekf.x[1][0] + 0.1 * match.snapped_position[1];
@@ -731,6 +851,14 @@ class XMapsNavEngine {
             const [estLat, estLon] = this.toLatLon(pos);
             const speedMps = Math.hypot(vel[0], vel[1]);
             const posErr = Math.sqrt(Math.max(0, this.ekf.P[0][0] + this.ekf.P[1][1]));
+            const slApi = typeof XMapsSpeedLimit !== 'undefined' ? XMapsSpeedLimit : null;
+            const matchedLegalLimit = (matched && matchedSegment && slApi)
+                ? slApi.resolveSegmentLimit(matchedSegment, travelDot)
+                : null;
+            const gnssSpeedReady = Boolean(gnssAccepted && Number.isFinite(gnss?.speed) && gnss.speed >= 0 && gnss.accuracy <= 25);
+            const fusedDrSpeedReady = Boolean(this.ekf.mode === 'dr' && hasImu && (Boolean(aiVelocity) || this.zuptActive) && posErr <= 25);
+            const speedConfident = Boolean(!this.walking && (gnssSpeedReady || fusedDrSpeedReady));
+            const limitConfident = Boolean(matched && matchConfidence >= 0.8 && posErr <= 25 && matchedLegalLimit?.valid && gnssState !== 'REACQUIRING');
 
             this._emit('update', {
                 status: 'active',
@@ -753,6 +881,10 @@ class XMapsNavEngine {
                 map_matched: matched,
                 map_match_confidence: matchConfidence,
                 lateral_offset: lateralOffset,
+                matched_road_name: matchedSegment ? matchedSegment.name : '',
+                matched_legal_limit: matchedLegalLimit,
+                speed_confident: speedConfident,
+                limit_confident: limitConfident,
                 has_imu: hasImu,
                 gnss_accuracy: gnssAccepted ? gnss.accuracy : null,
                 dr_distance: gnssAccepted ? 0 : (this.drDistanceTraveled || 0),
@@ -765,6 +897,26 @@ class XMapsNavEngine {
             if (!this.localMap && !this.initialized) this.setOriginAnchor(gnss.lat, gnss.lon);
             this.initialized = true;
             this.gnssAvailable = true;
+            let matchedSegment = null;
+            let matched = false;
+            let matchConfidence = 0;
+            let travelDot = 0;
+            if (this.roadNetwork.segments.length > 0 && this.localMap) {
+                const pos = this.localMap.toENU(gnss.lat, gnss.lon);
+                const match = this.mapMatcher.match(pos, gnss.headingKnown ? gnss.heading : null);
+                matchConfidence = match.confidence;
+                if (match.confidence > 0.8) {
+                    matched = true;
+                    matchedSegment = match.matched_segment || null;
+                    travelDot = Number.isFinite(match.travel_dot) ? match.travel_dot : 0;
+                }
+            }
+            const slApi = typeof XMapsSpeedLimit !== 'undefined' ? XMapsSpeedLimit : null;
+            const matchedLegalLimit = (matched && matchedSegment && slApi)
+                ? slApi.resolveSegmentLimit(matchedSegment, travelDot)
+                : null;
+            const speedConfident = Boolean(Number.isFinite(gnss.speed) && gnss.speed >= 0 && gnss.accuracy <= 25);
+            const limitConfident = Boolean(matched && matchConfidence >= 0.8 && gnss.accuracy <= 25 && matchedLegalLimit?.valid && gnssState !== 'REACQUIRING');
             this._emit('update', {
                 status: 'active',
                 walking: false,
@@ -778,6 +930,12 @@ class XMapsNavEngine {
                 position_error: gnss.accuracy,
                 zupt_active: false,
                 nhc_active: false,
+                map_matched: matched,
+                map_match_confidence: matchConfidence,
+                matched_road_name: matchedSegment ? matchedSegment.name : '',
+                matched_legal_limit: matchedLegalLimit,
+                speed_confident: speedConfident,
+                limit_confident: limitConfident,
                 ai_status: 'NO_IMU',
                 ai_active: false,
                 has_imu: false,

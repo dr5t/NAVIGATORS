@@ -5,20 +5,31 @@
     let map = null;
     let baseLayer = null;
     let vectorGroup = null;
+    let coverageGroup = null;
     let userMarker = null;
     let destMarker = null;
     let categoryGroup = null;
     let routeLines = [];
     let stopMarkers = [];
+    let tripRouteGroup = null;
+    let trafficGroup = null;
+    let speechController = null;
 
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
         layerMode: 'standard',
+        themeMode: 'auto',
+        resolvedTheme: 'light',
+        themeReason: 'system',
         activeTab: 'explore',
         uiMode: 'explore',
         pickTarget: 'destination',
         assignAnchorRole: null,
         savedFilter: 'all',
+        savedSearchQuery: '',
+        savedSortBy: 'recent',
+        activeCollectionId: null,
+        pendingImportPreview: null,
         renameTargetId: null,
         selectingOnMap: false,
         navFollowCamera: true,
@@ -26,6 +37,22 @@
         units: 'metric',
         stepLength: 0.7,
         navMode: 'driving',
+        routePrefs: window.XMapsRoutePrefs
+            ? window.XMapsRoutePrefs.normalize(null)
+            : { preference: 'fastest', avoidTolls: false, avoidHighways: false, avoidFerries: false, avoidMode: 'strict' },
+        speedPrefs: window.XMapsSpeedLimit
+            ? window.XMapsSpeedLimit.normalizeSpeedPrefs(null)
+            : { enabled: true, audioAlert: true, toleranceKmh: 5 },
+        vehicleProfile: window.XMapsVehicleEnergy
+            ? window.XMapsVehicleEnergy.normalizeVehicleProfile(null)
+            : { fuelType: 'petrol', currency: 'INR', fuelPricePerUnit: 105, efficiencyKmPerUnit: 15, batteryCapacityKwh: 40, currentSocPct: 80, minArrivalSocPct: 15, connectorType: 'any' },
+        trafficConfig: window.XMapsTrafficService
+            ? window.XMapsTrafficService.normalizeTrafficConfig(null)
+            : { enabled: false, endpointUrl: '', apiKey: '' },
+        fasterRouteCandidate: null,
+        lastNavSpeechAt: -Infinity,
+        routeCalcSeq: 0,
+        routeWarnings: [],
         selectedDest: null,
         selectedOrigin: null,
         stops: [],
@@ -39,7 +66,25 @@
         lastSpokenStep: -1,
         selectedRadius: 2000,
         dlAbortController: null,
+        activeDownloadRegionId: null,
+        showCoverageOverlay: true,
+        offlinePickCenter: null,
+        offlineRenameId: null,
+        pendingOfflineConfirm: null,
+        activeRegionId: null,
         activeLocalMap: null,
+        tripSession: null,
+        tripPeriod: 'daily',
+        tripQuery: '',
+        tripDateFilter: 'all',
+        expandedTripId: null,
+        pendingTripsConfirm: null,
+        cachedTrips: [],
+        voiceLang: 'en-IN',
+        appLangPref: 'auto',
+        appLang: 'en',
+        ttsVoices: [],
+        pendingVoiceEndConfirm: false,
         lastFix: null,
         lastEstimate: null,
         lastBannerState: 'STANDBY',
@@ -58,8 +103,228 @@
     const VOICE_PREF_KEY = 'xmaps_voice_pref';
     const voicePrefs = loadVoicePrefs();
     const voice = new VoiceCoach();
+    const overspeedMonitor = window.XMapsSpeedLimit ? new window.XMapsSpeedLimit.OverspeedMonitor() : null;
+    let lastSpeedHudKey = '';
+    let lastCoverageKey = '';
+    let lastVectorKey = '';
+    let vectorRenderer = null;
+    let lastGnssPillKey = '';
+    let lastAiPillKey = '';
+    let lastBannerKey = '';
+    let lastDiagKey = '';
+    let lastPuckLat = NaN;
+    let lastPuckLon = NaN;
+    let lastNavStepKey = '';
+    let lastNavMetricsKey = '';
+    let lastNavProgressPct = -1;
 
     const $ = (id) => document.getElementById(id);
+
+    function getSystemPrefersDark() {
+        try {
+            return typeof window.matchMedia === 'function'
+                ? Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches)
+                : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function getThemeCoordinates() {
+        if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+            return state.lastFix;
+        }
+        return { lat: null, lon: null };
+    }
+
+    let lastSyncedThemeMode = '';
+    function syncThemeControls() {
+        if (lastSyncedThemeMode === state.themeMode) return;
+        lastSyncedThemeMode = state.themeMode;
+        const sel = $('setting-theme');
+        if (sel) sel.value = state.themeMode;
+        if (typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('.theme-option').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.themeMode === state.themeMode);
+            });
+        }
+    }
+
+    function resolveAndApplyTheme(force = false) {
+        const coords = getThemeCoordinates();
+        const themeApi = window.XMapsTheme;
+        const sysDark = getSystemPrefersDark();
+        const result = themeApi
+            ? themeApi.resolveTheme({
+                mode: state.themeMode,
+                now: new Date(),
+                lat: coords.lat,
+                lon: coords.lon,
+                systemPrefersDark: sysDark
+            })
+            : {
+                mode: state.themeMode === 'dark' || state.themeMode === 'light' ? state.themeMode : 'auto',
+                resolved: state.themeMode === 'dark' ? 'dark' : 'light',
+                reason: state.themeMode === 'auto' ? 'system' : 'manual'
+            };
+        const changed = force || state.resolvedTheme !== result.resolved;
+        state.themeMode = result.mode;
+        state.resolvedTheme = result.resolved;
+        state.themeReason = result.reason;
+        if (changed) {
+            const isDark = result.resolved === 'dark';
+            const rootEl = document.documentElement;
+            if (rootEl && rootEl.dataset) rootEl.dataset.theme = result.resolved;
+            const meta = $('meta-theme-color');
+            if (meta && typeof meta.setAttribute === 'function') {
+                meta.setAttribute('content', isDark ? '#15191E' : '#FFFFFF');
+            }
+            if (window.XMapsSystemUi && typeof window.XMapsSystemUi.setDarkTheme === 'function') {
+                try { window.XMapsSystemUi.setDarkTheme(isDark); } catch (e) {}
+            }
+            updateRoutePolylineColors();
+            if (vectorGroup) drawOfflineVectorOverlay();
+        }
+        syncThemeControls();
+        return result;
+    }
+
+    function updateRoutePolylineColors() {
+        const isDark = state.resolvedTheme === 'dark';
+        routeLines.forEach((line, idx) => {
+            if (!line || typeof line.setStyle !== 'function') return;
+            const selected = idx === state.selectedRouteIdx;
+            line.setStyle({
+                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6'),
+                weight: selected ? 6 : 4,
+                opacity: selected ? 0.92 : 0.7
+            });
+            if (selected && typeof line.bringToFront === 'function') line.bringToFront();
+        });
+    }
+
+    function setThemeMode(mode) {
+        const themeApi = window.XMapsTheme;
+        state.themeMode = themeApi ? themeApi.normalizeMode(mode) : (['auto', 'light', 'dark'].includes(mode) ? mode : 'auto');
+        saveSettings();
+        return resolveAndApplyTheme(true);
+    }
+
+    window.xmapsTheme = {
+        setMode: setThemeMode,
+        getState: () => ({ mode: state.themeMode, resolved: state.resolvedTheme, reason: state.themeReason })
+    };
+
+    function syncRoutePrefControls() {
+        const p = state.routePrefs;
+        const setToggle = (id, active) => {
+            const el = $(id);
+            if (!el) return;
+            el.classList.toggle('active', Boolean(active));
+            if (typeof el.setAttribute === 'function') el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        };
+        setToggle('pref-fastest', p.preference === 'fastest');
+        setToggle('pref-shortest', p.preference === 'shortest');
+        setToggle('pref-avoid-tolls', p.avoidTolls);
+        setToggle('pref-avoid-highways', p.avoidHighways);
+        setToggle('pref-avoid-ferries', p.avoidFerries);
+        setToggle('pref-avoid-strict', p.avoidMode === 'strict');
+        const strictBtn = $('pref-avoid-strict');
+        if (strictBtn) strictBtn.textContent = p.avoidMode === 'strict' ? 'Strict Avoid' : 'Prefer Avoid';
+        const isWalking = state.navMode === 'walking';
+        if ($('pref-avoid-tolls')) $('pref-avoid-tolls').disabled = isWalking;
+        if ($('pref-avoid-highways')) $('pref-avoid-highways').disabled = isWalking;
+    }
+
+    function updateRoutePrefs(patch, recalculate = true) {
+        const next = { ...state.routePrefs, ...(patch || {}) };
+        state.routePrefs = window.XMapsRoutePrefs
+            ? window.XMapsRoutePrefs.normalize(next)
+            : {
+                preference: next.preference === 'shortest' ? 'shortest' : 'fastest',
+                avoidTolls: Boolean(next.avoidTolls),
+                avoidHighways: Boolean(next.avoidHighways),
+                avoidFerries: Boolean(next.avoidFerries),
+                avoidMode: next.avoidMode === 'penalty' ? 'penalty' : 'strict'
+            };
+        saveSettings();
+        syncRoutePrefControls();
+        if (recalculate && state.uiMode === 'route' && state.selectedDest && getCurrentOrigin()) {
+            computeRoutes();
+        }
+        return state.routePrefs;
+    }
+
+    window.xmapsRoutePrefs = {
+        get: () => ({ ...state.routePrefs }),
+        set: (patch, recalc = true) => updateRoutePrefs(patch, recalc)
+    };
+
+    function syncSpeedPrefControls() {
+        const sp = state.speedPrefs;
+        if ($('setting-overspeed-visual')) $('setting-overspeed-visual').checked = Boolean(sp.enabled);
+        if ($('setting-overspeed-audio')) $('setting-overspeed-audio').checked = Boolean(sp.audioAlert);
+        if ($('setting-overspeed-tolerance')) $('setting-overspeed-tolerance').value = String(sp.toleranceKmh);
+    }
+
+    function updateSpeedPrefs(patch) {
+        const next = { ...state.speedPrefs, ...(patch || {}) };
+        state.speedPrefs = window.XMapsSpeedLimit
+            ? window.XMapsSpeedLimit.normalizeSpeedPrefs(next)
+            : { enabled: next.enabled !== false, audioAlert: next.audioAlert !== false, toleranceKmh: Number(next.toleranceKmh) || 5 };
+        saveSettings();
+        syncSpeedPrefControls();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
+        return state.speedPrefs;
+    }
+
+    function updateSpeedLimitHud(speedMps, distToManeuver) {
+        const badge = $('nav-speed-limit-badge');
+        const valEl = $('nav-speed-limit-val');
+        const unitEl = $('nav-speed-limit-unit');
+        if (!badge || !valEl || !unitEl) return;
+
+        const payload = state.lastEstimate
+            ? { ...state.lastEstimate, speed: Number.isFinite(speedMps) ? speedMps : state.lastEstimate.speed }
+            : null;
+        const slApi = window.XMapsSpeedLimit;
+        const telemetry = slApi
+            ? slApi.resolveActiveTelemetry({ enginePayload: payload, navMode: state.navMode, units: state.units })
+            : { isVehicle: state.navMode !== 'walking', limitStatus: 'unavailable', limitValid: false, limitDisplayValue: '--', limitDisplayUnit: state.units === 'imperial' ? 'mph' : 'km/h' };
+
+        const nowMs = Date.now();
+        const alert = overspeedMonitor
+            ? overspeedMonitor.evaluate({
+                telemetry,
+                prefs: state.speedPrefs,
+                nowMs,
+                muted: !state.voiceEnabled,
+                distToManeuver,
+                lastNavSpeechAt: state.lastNavSpeechAt
+            })
+            : { visualWarning: false, speakText: null };
+
+        const hideSign = !telemetry.isVehicle;
+        const unavailable = !telemetry.limitValid;
+        const key = `${hideSign ? 1 : 0}|${telemetry.limitDisplayValue}|${telemetry.limitDisplayUnit}|${unavailable ? 1 : 0}|${alert.visualWarning ? 1 : 0}`;
+        if (key !== lastSpeedHudKey) {
+            lastSpeedHudKey = key;
+            badge.classList.toggle('hidden', hideSign);
+            badge.classList.toggle('unavailable', unavailable);
+            badge.classList.toggle('overspeed', Boolean(alert.visualWarning));
+            valEl.textContent = telemetry.limitDisplayValue;
+            unitEl.textContent = telemetry.limitDisplayUnit;
+        }
+        if (alert.speakText) {
+            speakText(alert.speakText);
+        }
+    }
+
+    window.xmapsSpeedHud = {
+        getPrefs: () => ({ ...state.speedPrefs }),
+        setPrefs: updateSpeedPrefs
+    };
 
     function loadSettings() {
         try {
@@ -67,21 +332,153 @@
             if (raw.units === 'imperial' || raw.units === 'metric') state.units = raw.units;
             if (typeof raw.voiceEnabled === 'boolean') state.voiceEnabled = raw.voiceEnabled;
             if (Number.isFinite(raw.stepLength)) state.stepLength = Math.min(1.1, Math.max(0.4, raw.stepLength));
+            if (raw.themeMode !== undefined) {
+                state.themeMode = window.XMapsTheme
+                    ? window.XMapsTheme.normalizeMode(raw.themeMode)
+                    : (['auto', 'light', 'dark'].includes(raw.themeMode) ? raw.themeMode : 'auto');
+            }
+            if (raw.routePrefs) {
+                state.routePrefs = window.XMapsRoutePrefs
+                    ? window.XMapsRoutePrefs.normalize(raw.routePrefs)
+                    : { ...state.routePrefs, ...raw.routePrefs };
+            }
+            if (raw.speedPrefs) {
+                state.speedPrefs = window.XMapsSpeedLimit
+                    ? window.XMapsSpeedLimit.normalizeSpeedPrefs(raw.speedPrefs)
+                    : { ...state.speedPrefs, ...raw.speedPrefs };
+            }
+            if (raw.vehicleProfile && window.XMapsVehicleEnergy) {
+                state.vehicleProfile = window.XMapsVehicleEnergy.normalizeVehicleProfile(raw.vehicleProfile);
+            }
+            if (raw.trafficConfig && window.XMapsTrafficService) {
+                state.trafficConfig = window.XMapsTrafficService.normalizeTrafficConfig(raw.trafficConfig);
+            }
+            if (raw.voiceLang && window.XMapsVoiceCommands) {
+                state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(raw.voiceLang);
+            }
+            if (raw.appLangPref && window.XMapsI18n) {
+                state.appLangPref = window.XMapsI18n.normalizePreference(raw.appLangPref);
+            }
         } catch (e) {
+        }
+        state.appLang = window.XMapsI18n
+            ? window.XMapsI18n.resolveUiLanguage(state.appLangPref)
+            : 'en';
+        if ($('setting-app-lang')) $('setting-app-lang').value = state.appLangPref;
+        if (!rawLoadedHasVoiceLang(state.appLangPref) && window.XMapsI18n) {
+            state.voiceLang = window.XMapsI18n.toBcp47(state.appLang);
         }
         $('setting-units').value = state.units;
         $('setting-voice').checked = state.voiceEnabled;
         $('setting-step-length').value = state.stepLength.toFixed(2);
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if (window.XMapsI18n && typeof document !== 'undefined') {
+            window.XMapsI18n.applyTranslations(document, state.appLang);
+        }
         updateVoiceIcons();
+        syncRoutePrefControls();
+        syncSpeedPrefControls();
+        syncVehicleProfileControls();
+        syncTrafficControls();
+        resolveAndApplyTheme(true);
+    }
+
+    function rawLoadedHasVoiceLang(pref) {
+        try {
+            const raw = JSON.parse(localStorage.getItem('xmaps_prefs') || '{}');
+            return Boolean(raw.voiceLang) && pref === 'auto';
+        } catch {
+            return false;
+        }
     }
 
     function saveSettings() {
         localStorage.setItem('xmaps_prefs', JSON.stringify({
             units: state.units,
             voiceEnabled: state.voiceEnabled,
-            stepLength: state.stepLength
+            stepLength: state.stepLength,
+            themeMode: state.themeMode,
+            routePrefs: state.routePrefs,
+            speedPrefs: state.speedPrefs,
+            vehicleProfile: state.vehicleProfile,
+            trafficConfig: state.trafficConfig,
+            voiceLang: state.voiceLang,
+            appLangPref: state.appLangPref
         }));
     }
+
+    function syncTrafficControls() {
+        const tc = state.trafficConfig || { enabled: false, endpointUrl: '', apiKey: '' };
+        if ($('setting-traffic-enabled')) $('setting-traffic-enabled').checked = Boolean(tc.enabled);
+        if ($('setting-traffic-endpoint')) $('setting-traffic-endpoint').value = tc.endpointUrl || '';
+        if ($('setting-traffic-apikey')) $('setting-traffic-apikey').value = tc.apiKey || '';
+    }
+
+    function updateTrafficConfig(patch = {}) {
+        const ts = window.XMapsTrafficService;
+        const merged = { ...(state.trafficConfig || {}), ...(patch || {}) };
+        state.trafficConfig = ts ? ts.normalizeTrafficConfig(merged) : merged;
+        syncTrafficControls();
+        saveSettings();
+        if (state.uiMode === 'route' && state.routes.length) refreshTrafficForRoutes();
+    }
+
+    function syncVehicleProfileControls() {
+        const p = state.vehicleProfile;
+        if (!p) return;
+        if ($('setting-fuel-type')) $('setting-fuel-type').value = p.fuelType;
+        if ($('setting-currency')) $('setting-currency').value = p.currency;
+        if ($('setting-efficiency')) $('setting-efficiency').value = String(p.efficiencyKmPerUnit);
+        if ($('setting-fuel-price')) $('setting-fuel-price').value = String(p.fuelPricePerUnit);
+        if ($('setting-ev-battery')) $('setting-ev-battery').value = String(p.batteryCapacityKwh);
+        if ($('setting-ev-soc')) $('setting-ev-soc').value = String(p.currentSocPct);
+        if ($('setting-ev-min-soc')) $('setting-ev-min-soc').value = String(p.minArrivalSocPct);
+        if ($('setting-ev-connector')) $('setting-ev-connector').value = p.connectorType;
+        if ($('ev-profile-fields')) $('ev-profile-fields').classList.toggle('hidden', p.fuelType !== 'electric');
+    }
+
+    function updateVehicleProfile(patch = {}) {
+        const ve = window.XMapsVehicleEnergy;
+        const prevType = state.vehicleProfile?.fuelType;
+        const merged = { ...(state.vehicleProfile || {}), ...(patch || {}) };
+        if (patch && patch.fuelType && patch.fuelType !== prevType && ve) {
+            if (patch.fuelPricePerUnit === undefined) merged.fuelPricePerUnit = ve.DEFAULT_PRICES[patch.fuelType];
+            if (patch.efficiencyKmPerUnit === undefined) merged.efficiencyKmPerUnit = ve.DEFAULT_EFFICIENCY[patch.fuelType];
+        }
+        state.vehicleProfile = ve ? ve.normalizeVehicleProfile(merged) : merged;
+        syncVehicleProfileControls();
+        saveSettings();
+        if (state.uiMode === 'route' && state.routes.length) {
+            renderRouteEnergySummary();
+        }
+    }
+
+    async function applyAppLanguage(pref, persist = true) {
+        const i18n = window.XMapsI18n;
+        state.appLangPref = i18n ? i18n.normalizePreference(pref) : (pref || 'auto');
+        state.appLang = i18n ? i18n.resolveUiLanguage(state.appLangPref) : (state.appLangPref === 'hi' ? 'hi' : 'en');
+        state.voiceLang = i18n ? i18n.toBcp47(state.appLang) : (state.appLang === 'hi' ? 'hi-IN' : 'en-IN');
+        if ($('setting-app-lang')) $('setting-app-lang').value = state.appLangPref;
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if (i18n && typeof document !== 'undefined') i18n.applyTranslations(document, state.appLang);
+        lastNavStepKey = '';
+        if (persist) saveSettings();
+        if (window.Capacitor?.Plugins?.XMapsTts) await selectVoice(true);
+    }
+
+    window.xmapsI18n = {
+        setLanguage: (pref) => applyAppLanguage(pref, true),
+        getLanguage: () => ({ pref: state.appLangPref, resolved: state.appLang }),
+        t: (key, params) => (window.XMapsI18n ? window.XMapsI18n.t(key, params, state.appLang) : key),
+        listVoices: () => [...state.ttsVoices],
+        previewTts: () => {
+            const phrase = window.XMapsI18n
+                ? window.XMapsI18n.t('voice_preview_phrase', {}, state.appLang)
+                : 'X MAPS voice guidance ready';
+            speakText(phrase, true);
+            return phrase;
+        }
+    };
 
     function showToast(msg, ms = 2600) {
         $('toast').textContent = msg;
@@ -154,7 +551,7 @@
                         return;
                     }
                     if (!state.online) {
-                        tile.style.background = '#E8ECEF';
+                        tile.style.background = state.resolvedTheme === 'dark' ? '#101418' : '#E8ECEF';
                         done(null, tile);
                         return;
                     }
@@ -168,7 +565,7 @@
                         tile.onerror = () => { URL.revokeObjectURL(objUrl); done(null, tile); };
                         tile.src = objUrl;
                     } catch (e) {
-                        tile.style.background = '#E8ECEF';
+                        tile.style.background = state.resolvedTheme === 'dark' ? '#101418' : '#E8ECEF';
                         done(null, tile);
                     }
                 });
@@ -196,26 +593,99 @@
 
     function drawOfflineVectorOverlay() {
         if (!map) return;
-        if (vectorGroup) {
-            map.removeLayer(vectorGroup);
-            vectorGroup = null;
-        }
         const lm = state.activeLocalMap;
-        if (!lm || !lm.data || !Array.isArray(lm.data.roads)) return;
-        if (state.layerMode !== 'vector' && state.online) return;
+        const shouldShow = Boolean(lm && lm.data && Array.isArray(lm.data.roads) && lm.data.roads.length && (state.layerMode === 'vector' || !state.online));
+        if (!shouldShow) {
+            lastVectorKey = '';
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            return;
+        }
+        const vectorColor = state.resolvedTheme === 'dark' ? '#4B5563' : '#5F6368';
+        const key = `${state.activeRegionId || ''}:${lm.data.roads.length}:${vectorColor}:${state.layerMode}`;
+        if (key !== lastVectorKey || !vectorGroup) {
+            lastVectorKey = key;
+            if (vectorGroup) {
+                map.removeLayer(vectorGroup);
+                vectorGroup = null;
+            }
+            if (!vectorRenderer) vectorRenderer = L.canvas({ padding: 0.5 });
+            const segments = [];
+            for (let i = 0; i < lm.data.roads.length; i++) {
+                const pts = lm.data.roads[i]?.points;
+                if (Array.isArray(pts) && pts.length >= 2) {
+                    segments.push(pts.map(p => lm.toLatLon(p)));
+                }
+            }
+            if (segments.length) {
+                const poly = L.polyline(segments, {
+                    renderer: vectorRenderer,
+                    color: vectorColor,
+                    weight: 2.5,
+                    opacity: 0.85
+                });
+                vectorGroup = L.featureGroup([poly]).addTo(map);
+            }
+        }
+        if (vectorGroup) {
+            if (state.layerMode === 'vector') vectorGroup.bringToFront();
+            else vectorGroup.bringToBack();
+        }
+    }
 
-        const renderer = L.canvas({ padding: 0.5 });
-        const layers = lm.data.roads.map(road => {
-            return L.polyline(road.points.map(p => lm.toLatLon(p)), {
-                renderer,
-                color: '#5F6368',
-                weight: 2.5,
-                opacity: 0.85
-            });
+    async function drawOfflineCoverageOverlay(regionsOverride = null) {
+        if (!map) return;
+        if (!state.showCoverageOverlay) {
+            lastCoverageKey = 'off';
+            if (coverageGroup) {
+                map.removeLayer(coverageGroup);
+                coverageGroup = null;
+            }
+            return;
+        }
+        const regions = Array.isArray(regionsOverride) ? regionsOverride : await mapStore.listRegions();
+        const key = regions.map(r => `${r.id}:${r.status || 'ready'}:${mapStore.isRegionProtected(r.id) ? 1 : 0}:${(r.bbox || []).join(',')}`).join('|');
+        if (key === lastCoverageKey && coverageGroup) return;
+        lastCoverageKey = key;
+        if (coverageGroup) {
+            map.removeLayer(coverageGroup);
+            coverageGroup = null;
+        }
+        const boxes = [];
+        regions.forEach(reg => {
+            const b = reg?.bbox;
+            if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) return;
+            const isReady = !reg.status || reg.status === 'ready';
+            const isProtected = mapStore.isRegionProtected(reg.id);
+            const color = isProtected ? '#1E8E3E' : (isReady ? '#1A73E8' : '#EA4335');
+            const opts = {
+                color,
+                weight: isProtected ? 2.5 : 2,
+                opacity: isReady ? 0.75 : 0.65,
+                fillColor: color,
+                fillOpacity: isProtected ? 0.12 : (isReady ? 0.08 : 0.04),
+                dashArray: isReady ? null : '5 5'
+            };
+            const shape = typeof L.rectangle === 'function'
+                ? L.rectangle([[b[0], b[1]], [b[2], b[3]]], opts)
+                : L.polyline([[b[0], b[1]], [b[0], b[3]], [b[2], b[3]], [b[2], b[1]], [b[0], b[1]]], opts);
+            if (shape && typeof shape.on === 'function') {
+                shape.on('click', () => {
+                    if (isReady && reg.data) {
+                        activateLocalRegion(reg, true);
+                        showToast(`Loaded ${reg.name}`);
+                    } else {
+                        showToast(`${reg.name}: ${reg.status || 'incomplete'}`);
+                    }
+                });
+            }
+            if (shape) boxes.push(shape);
         });
-        vectorGroup = L.featureGroup(layers).addTo(map);
-        if (state.layerMode === 'vector') vectorGroup.bringToFront();
-        else vectorGroup.bringToBack();
+        if (boxes.length) {
+            coverageGroup = L.featureGroup(boxes).addTo(map);
+        }
     }
 
     function initMap() {
@@ -225,7 +695,11 @@
             center: [28.6139, 77.2090],
             zoom: 14
         });
+        if (map.attributionControl && typeof map.attributionControl.setPrefix === 'function') {
+            map.attributionControl.setPrefix('Leaflet');
+        }
         applyMapLayer('standard');
+        drawOfflineCoverageOverlay();
 
         map.on('click', (e) => {
             $('layers-sheet').classList.add('hidden');
@@ -238,6 +712,12 @@
                     openRouteSelection(false);
                 } else if (state.pickTarget === 'stop') {
                     applyPickedStop({ name: `Stop (${lat.toFixed(4)}, ${lng.toFixed(4)})`, address: 'Map selection', lat, lon: lng });
+                } else if (state.pickTarget === 'offline_center') {
+                    state.pickTarget = 'destination';
+                    state.offlinePickCenter = { lat, lon: lng };
+                    $('offline-modal').classList.remove('hidden');
+                    refreshOfflineModal();
+                    showToast(`Selected center ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
                 } else {
                     setDestination(lat, lng, `Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, 'Dropped pin');
                 }
@@ -286,17 +766,24 @@
 
     function updateUserPuck(lat, lon, headingRad, gnssState, positionError) {
         if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-        const deg = Number.isFinite(headingRad) ? (headingRad * 180 / Math.PI) : 0;
+        const deg = Number.isFinite(headingRad) ? Math.round((headingRad * 180 / Math.PI) * 0.5) * 2 : 0;
         const isDr = gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED' || gnssState === 'REACQUIRING';
-        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError))) : 0;
-        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg.toFixed(1)}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
+        const accuracy = Number.isFinite(positionError) ? Math.round(Math.min(500, Math.max(8, positionError)) / 4) * 4 : 0;
+        const html = `<div class="user-puck-wrap"><div class="user-puck-dot ${isDr ? 'dr' : ''}" style="transform:rotate(${deg}deg)"><div class="user-puck-heading"></div></div>${isDr ? `<div class="user-puck-uncertainty" style="width:${accuracy}px;height:${accuracy}px"></div><div class="user-puck-uncertainty-label">±${accuracy} m</div>` : ''}</div>`;
 
         if (!userMarker) {
+            lastPuckLat = lat;
+            lastPuckLon = lon;
             const icon = L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] });
-            userMarker = L.marker([lat, lon], { icon, zIndexOffset: 900 }).addTo(map);
+            userMarker = L.marker([lat, lon], { icon, interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(map);
+            userMarker._xmapsHtml = html;
             map.setView([lat, lon], Math.max(map.getZoom(), 16));
         } else {
-            userMarker.setLatLng([lat, lon]);
+            if (Math.abs(lat - lastPuckLat) >= 3e-6 || Math.abs(lon - lastPuckLon) >= 3e-6) {
+                lastPuckLat = lat;
+                lastPuckLon = lon;
+                userMarker.setLatLng([lat, lon]);
+            }
             if (userMarker._xmapsHtml !== html) {
                 userMarker._xmapsHtml = html;
                 userMarker.setIcon(L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] }));
@@ -305,49 +792,65 @@
     }
 
     function renderStatusBanner(gnssState, payload) {
-        const banner = $('status-banner');
-        const title = $('status-banner-title');
-        const detail = $('status-banner-detail');
-
+        let mode = 'hidden';
+        let titleText = '';
+        let detailText = '';
         if (payload && !payload.has_imu && (gnssState === 'DEAD_RECKONING' || gnssState === 'GNSS_DEGRADED')) {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'GNSS Unavailable — Dead Reckoning Limited';
-            detail.textContent = 'Device IMU sensors unavailable';
-            return;
-        }
-
-        if (gnssState === 'DEAD_RECKONING') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Dead Reckoning Active';
-            detail.textContent = payload?.ai_active
+            mode = 'no_imu';
+            titleText = 'GNSS Unavailable — Dead Reckoning Limited';
+            detailText = 'Device IMU sensors unavailable';
+        } else if (gnssState === 'DEAD_RECKONING') {
+            mode = payload?.ai_active ? 'dr_ai' : 'dr_ekf';
+            titleText = 'Dead Reckoning Active';
+            detailText = payload?.ai_active
                 ? 'GNSS unavailable · AI + EKF velocity fusion'
                 : 'GNSS unavailable · Inertial EKF prediction';
-            state.lastBannerState = gnssState;
-            return;
+        } else if (gnssState === 'REACQUIRING') {
+            mode = 'reacq';
+            titleText = 'Reacquiring GNSS';
+            detailText = 'Validating satellite consistency before lock';
+        } else if (gnssState === 'GNSS_DEGRADED') {
+            mode = 'degraded';
+            titleText = 'Weak GNSS Signal';
+            detailText = 'Blending GPS with inertial prediction';
         }
 
-        if (gnssState === 'REACQUIRING') {
-            banner.classList.remove('hidden');
-            banner.classList.add('reacquiring');
-            title.textContent = 'Reacquiring GNSS';
-            detail.textContent = 'Validating satellite consistency before lock';
+        const key = `${mode}|${titleText}|${detailText}`;
+        if (key !== lastBannerKey) {
+            lastBannerKey = key;
+            const banner = $('status-banner');
+            if (mode === 'hidden') {
+                banner.classList.add('hidden');
+            } else {
+                banner.classList.remove('hidden');
+                banner.classList.toggle('reacquiring', mode === 'reacq');
+                $('status-banner-title').textContent = titleText;
+                $('status-banner-detail').textContent = detailText;
+            }
+        }
+        if (mode !== 'no_imu') {
+            if (gnssState === 'NORMAL' && state.lastBannerState === 'REACQUIRING') {
+                showToast('GNSS signal restored');
+            }
             state.lastBannerState = gnssState;
-            return;
         }
+    }
 
-        if (gnssState === 'GNSS_DEGRADED') {
-            banner.classList.remove('hidden', 'reacquiring');
-            title.textContent = 'Weak GNSS Signal';
-            detail.textContent = 'Blending GPS with inertial prediction';
-            state.lastBannerState = gnssState;
-            return;
-        }
-
-        banner.classList.add('hidden');
-        if (state.lastBannerState === 'REACQUIRING' && gnssState === 'NORMAL') {
-            showToast('GNSS signal restored');
-        }
-        state.lastBannerState = gnssState;
+    function syncDiagnostics(payload) {
+        if (!payload) return;
+        const gState = payload.gnss_state || 'STANDBY';
+        const navMode = payload.nav_mode || payload.status || 'standby';
+        const aiStr = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
+        const imuStr = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
+        const zuptStr = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const key = `${gState}|${navMode}|${aiStr}|${imuStr}|${zuptStr}`;
+        if (key === lastDiagKey) return;
+        lastDiagKey = key;
+        $('diag-gnss-state').textContent = gState;
+        $('diag-nav-mode').textContent = navMode;
+        $('diag-ai-status').textContent = aiStr;
+        $('diag-imu-status').textContent = imuStr;
+        $('diag-zupt-map').textContent = zuptStr;
     }
 
     function formatPositioningLabel(payload) {
@@ -383,70 +886,82 @@
         }).catch(() => {});
     }
 
+    let lastAutoThemeCheckAt = 0;
     function handleEngineUpdate(payload) {
         if (!payload) return;
         state.lastEstimate = payload;
-        if (state.nav && state.nav.stalePosition && payload.status === 'active' &&
-            Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
-            state.nav.stalePosition = false;
-            state.nav.interrupted = false;
+        if (state.themeMode === 'auto') {
+            const nowMs = Date.now();
+            if (nowMs - lastAutoThemeCheckAt >= 30000) {
+                lastAutoThemeCheckAt = nowMs;
+                resolveAndApplyTheme(false);
+            }
         }
         const gState = payload.gnss_state || 'STANDBY';
 
-        if (!isHidden()) {
+        let pillCls = 'state-standby';
+        let pillLabel = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
+        if (gState === 'NORMAL') {
+            pillCls = 'state-normal';
+            pillLabel = 'GPS Lock';
+        } else if (gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED') {
+            pillCls = 'state-dr';
+            pillLabel = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
+        } else if (gState === 'REACQUIRING') {
+            pillCls = 'state-reacq';
+            pillLabel = 'Reacquiring';
+        }
+        const gnssKey = `${pillCls}|${pillLabel}`;
+        if (gnssKey !== lastGnssPillKey) {
+            lastGnssPillKey = gnssKey;
             const pill = $('pill-gnss');
-            const pillText = $('pill-gnss-text');
-            pill.className = 'micro-pill';
-            if (gState === 'NORMAL') {
-                pill.classList.add('state-normal');
-                pillText.textContent = 'GPS Lock';
-            } else if (gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED') {
-                pill.classList.add('state-dr');
-                pillText.textContent = gState === 'DEAD_RECKONING' ? 'Dead Reckoning' : 'Weak GPS';
-            } else if (gState === 'REACQUIRING') {
-                pill.classList.add('state-reacq');
-                pillText.textContent = 'Reacquiring';
-            } else {
-                pill.classList.add('state-standby');
-                pillText.textContent = payload.status === 'waiting_for_gnss' ? 'Searching GPS' : 'GPS Standby';
-            }
+            pill.className = `micro-pill ${pillCls}`;
+            $('pill-gnss-text').textContent = pillLabel;
+        }
 
-            const aiPill = $('pill-ai');
-            const aiText = $('pill-ai-text');
-            if (payload.ai_active) {
-                aiPill.classList.add('ai-ready');
-                aiText.textContent = 'AI Active';
-            } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING') {
-                aiPill.classList.add('ai-ready');
-                aiText.textContent = payload.ai_status === 'BUFFERING'
-                    ? `AI ${payload.buffered_samples || 0}/${payload.window_size || 200}`
-                    : 'AI Ready';
-            } else if (payload.ai_status === 'NO_IMU') {
-                aiPill.classList.remove('ai-ready');
-                aiText.textContent = 'No IMU';
-            } else {
-                aiPill.classList.remove('ai-ready');
-                aiText.textContent = engine && engine.session ? 'AI Ready' : 'AI Fallback';
-            }
+        let aiReady = false;
+        let aiLabel = engine && engine.session ? 'AI Ready' : 'AI Fallback';
+        if (payload.ai_active) {
+            aiReady = true;
+            aiLabel = 'AI Active';
+        } else if (payload.ai_status === 'ONNX_READY' || payload.ai_status === 'BUFFERING' || payload.ai_status === 'STANDBY_GNSS') {
+            aiReady = true;
+            aiLabel = payload.ai_status === 'BUFFERING'
+                ? `AI ${payload.buffered_samples || 0}/${payload.window_size || 200}`
+                : 'AI Ready';
+        } else if (payload.ai_status === 'NO_IMU') {
+            aiLabel = 'No IMU';
+        }
+        const aiKey = `${aiReady ? 1 : 0}|${aiLabel}`;
+        if (aiKey !== lastAiPillKey) {
+            lastAiPillKey = aiKey;
+            $('pill-ai').classList.toggle('ai-ready', aiReady);
+            $('pill-ai-text').textContent = aiLabel;
+        }
 
-            $('diag-gnss-state').textContent = gState;
-            $('diag-nav-mode').textContent = payload.nav_mode || payload.status || 'standby';
-            $('diag-ai-status').textContent = payload.ai_status || (engine?.session ? 'READY' : 'FALLBACK');
-            $('diag-imu-status').textContent = payload.has_imu === false ? 'Missing / Denied' : 'Active (10 Hz)';
-            $('diag-zupt-map').textContent = `${payload.zupt_active ? 'ZUPT' : 'Moving'} · ${payload.map_matched ? 'Map-Matched' : 'Free'}`;
+        const settingsEl = $('settings-modal');
+        if (settingsEl && !settingsEl.classList.contains('hidden')) {
+            syncDiagnostics(payload);
+        }
 
-            renderStatusBanner(gState, payload);
+        renderStatusBanner(gState, payload);
+
+        const gnssOutage = gState === 'DEAD_RECKONING' || gState === 'GNSS_DEGRADED' || gState === 'REACQUIRING';
+        if (engine) {
+            const desiredProfile = (state.uiMode === 'nav' || gnssOutage)
+                ? 'nav'
+                : (payload.motion_state === 'STATIONARY' && gState === 'NORMAL' ? 'idle' : 'explore');
+            engine.setPowerProfile(desiredProfile);
         }
 
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
-            if (!isHidden()) {
-                updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
-                if (!state.activeLocalMap) {
-                    loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
-                }
+            updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
+            if (!state.activeLocalMap || !state.activeLocalMap.contains(payload.estimated_lat, payload.estimated_lon)) {
+                loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
+                recordActiveTripTelemetry(payload);
                 updateActiveNavigationProgress(payload);
             }
         } else if (state.uiMode === 'nav' && state.nav && state.activeRoute) {
@@ -455,13 +970,48 @@
         }
     }
 
+    function syncProtectedRegions(regionsList = null) {
+        if (state.uiMode !== 'nav') {
+            mapStore.setProtectedRegions([]);
+            return [];
+        }
+        const ids = new Set();
+        if (state.activeRegionId) ids.add(state.activeRegionId);
+        const navPoints = [];
+        if (state.lastFix && Number.isFinite(state.lastFix.lat) && Number.isFinite(state.lastFix.lon)) {
+            navPoints.push(state.lastFix);
+        }
+        if (Array.isArray(state.stops)) {
+            state.stops.slice(state.activeStopIdx || 0).forEach(s => {
+                if (s && Number.isFinite(s.lat) && Number.isFinite(s.lon)) navPoints.push(s);
+            });
+        }
+        if (state.selectedDest && Number.isFinite(state.selectedDest.lat) && Number.isFinite(state.selectedDest.lon)) {
+            navPoints.push(state.selectedDest);
+        }
+        if (Array.isArray(regionsList)) {
+            regionsList.forEach(reg => {
+                if (!reg || reg.status !== 'ready' || !Array.isArray(reg.bbox) || reg.bbox.length !== 4) return;
+                const [s, w, n, e] = reg.bbox;
+                if (navPoints.some(pt => pt.lat >= s && pt.lat <= n && pt.lon >= w && pt.lon <= e)) {
+                    ids.add(reg.id);
+                }
+            });
+        }
+        const result = Array.from(ids);
+        mapStore.setProtectedRegions(result);
+        return result;
+    }
+
     async function loadMatchingOfflineRegion(lat, lon) {
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg.data || !reg.bbox) continue;
             const [s, w, n, e] = reg.bbox;
             if (lat >= s && lat <= n && lon >= w && lon <= e) {
-                activateLocalRegion(reg, false);
+                if (state.activeRegionId !== reg.id) {
+                    activateLocalRegion(reg, false);
+                }
                 return;
             }
         }
@@ -469,8 +1019,17 @@
 
     function activateLocalRegion(regionRecord, centerMap = true) {
         try {
+            if (mapStore.validateRegionRecord) {
+                const check = mapStore.validateRegionRecord(regionRecord);
+                if (!check.valid) {
+                    showToast('Offline region is incomplete or corrupted');
+                    return null;
+                }
+            }
             const lm = new LocalMap(regionRecord.data);
             state.activeLocalMap = lm;
+            state.activeRegionId = regionRecord.id || null;
+            syncProtectedRegions([regionRecord]);
             if (engine) engine.setLocalMap(lm);
             drawOfflineVectorOverlay();
             if (centerMap && map) lm.centerView(map);
@@ -487,7 +1046,7 @@
         if (state.activeLocalMap && pts.every(p => state.activeLocalMap.contains(p.lat, p.lon))) {
             return state.activeLocalMap;
         }
-        const regions = await mapStore.listRegions();
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             if (!reg?.data?.roads?.length) continue;
             try {
@@ -496,6 +1055,18 @@
                     return activateLocalRegion(reg, false);
                 }
             } catch {
+            }
+        }
+        if (pts.length > 1) {
+            for (const reg of regions) {
+                if (!reg?.data?.roads?.length) continue;
+                try {
+                    const lm = new LocalMap(reg.data);
+                    if (lm.contains(pts[0].lat, pts[0].lon)) {
+                        return activateLocalRegion(reg, false);
+                    }
+                } catch {
+                }
             }
         }
         return state.activeLocalMap;
@@ -546,7 +1117,7 @@
             lon
         };
         if (destMarker) map.removeLayer(destMarker);
-        destMarker = L.marker([lat, lon]).addTo(map);
+        destMarker = L.marker([lat, lon], { interactive: false, keyboard: false }).addTo(map);
         map.panTo([lat, lon], { animate: true });
 
         $('dest-title').textContent = state.selectedDest.name;
@@ -664,6 +1235,15 @@
 
     function setUiMode(mode) {
         state.uiMode = mode;
+        if (engine) {
+            engine.setPowerProfile(mode === 'nav' ? 'nav' : 'explore');
+        }
+        if (mode === 'nav') {
+            syncProtectedRegions();
+            mapStore.listRegions({ validOnly: true }).then(syncProtectedRegions).catch(() => {});
+        } else {
+            syncProtectedRegions();
+        }
         document.body.classList.remove('mode-explore', 'mode-route', 'mode-nav', 'has-sheet');
         document.body.classList.add(`mode-${mode === 'destination' ? 'explore' : mode}`);
 
@@ -674,7 +1254,7 @@
         $('route-sheet').classList.toggle('hidden', mode !== 'route');
         $('active-nav-bar').classList.toggle('hidden', mode !== 'nav');
         $('bottom-nav').classList.toggle('hidden', mode === 'route' || mode === 'nav');
-        $('bottom-fabs').classList.toggle('hidden', mode === 'route' || mode === 'nav');
+        $('bottom-fabs').classList.toggle('hidden', mode === 'destination' || mode === 'route' || mode === 'nav');
         $('map-controls').classList.toggle('hidden', mode === 'route' || mode === 'nav');
         $('btn-nav-recenter').classList.toggle('hidden', mode !== 'nav' || state.navFollowCamera);
 
@@ -684,6 +1264,7 @@
         if (mode !== 'route' && mode !== 'nav') {
             clearRouteLines();
         }
+        syncAndroidAutoState();
     }
 
     function setSheetHeight(snap) {
@@ -786,6 +1367,9 @@
         const list = $('route-stops-list');
         if (!list) return;
         list.innerHTML = '';
+        const upSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+        const dnSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>';
+        const delSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         state.stops.forEach((stop, idx) => {
             const row = document.createElement('div');
             row.className = 'route-stop-row';
@@ -793,9 +1377,9 @@
                 <span class="stop-dot">${idx + 1}</span>
                 <button type="button" class="route-input-btn btn-stop-edit"></button>
                 <div class="route-stop-actions">
-                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">↑</button>
-                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">↓</button>
-                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">✕</button>
+                    <button type="button" class="mini-icon-btn btn-stop-up" aria-label="Move stop up">${upSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-stop-down" aria-label="Move stop down">${dnSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-stop-del" aria-label="Remove stop">${delSvg}</button>
                 </div>
             `;
             row.querySelector('.btn-stop-edit').textContent = stop.name;
@@ -840,7 +1424,71 @@
             if (map && map.hasLayer(m)) map.removeLayer(m);
         }
         stopMarkers = [];
+        clearTrafficOverlay();
     }
+
+    function clearTrafficOverlay() {
+        if (trafficGroup && map) {
+            map.removeLayer(trafficGroup);
+            trafficGroup = null;
+        }
+        state.fasterRouteCandidate = null;
+        if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+    }
+
+    async function refreshTrafficForRoutes() {
+        clearTrafficOverlay();
+        const ts = window.XMapsTrafficService;
+        const banner = $('route-traffic-banner');
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!ts || !chosen || state.navMode === 'walking') {
+            if (banner) banner.classList.add('hidden');
+            return null;
+        }
+        const res = await ts.fetchRouteTrafficOverlay({
+            coords: chosen.coordinates,
+            config: state.trafficConfig,
+            isOnline: state.online
+        }).catch(() => ({ available: false, reason: 'Traffic check failed; using baseline route.', segments: [] }));
+        if (!res.available) {
+            if (banner) {
+                banner.textContent = res.reason;
+                banner.classList.toggle('hidden', !state.trafficConfig?.enabled);
+            }
+            return res;
+        }
+        if (banner) {
+            banner.textContent = res.totalDelaySec > 0
+                ? `${res.reason} (+${formatDuration(res.totalDelaySec)} congestion delay)`
+                : res.reason;
+            banner.classList.remove('hidden');
+        }
+        if (map && res.segments.length) {
+            const polylines = res.segments.map(s => L.polyline(s.coords, { color: s.color, weight: 5, opacity: 0.9 }));
+            trafficGroup = L.featureGroup(polylines).addTo(map);
+        }
+        if (res.totalDelaySec > 0 && state.routes.length > 1) {
+            state.routes[state.selectedRouteIdx] = {
+                ...chosen,
+                trafficDuration_s: (chosen.duration_s || 0) + res.totalDelaySec
+            };
+            const faster = ts.pickFasterTrafficRoute(state.routes, state.selectedRouteIdx);
+            if (faster && $('traffic-faster-bar')) {
+                state.fasterRouteCandidate = faster.routeIndex;
+                if ($('traffic-faster-text')) {
+                    $('traffic-faster-text').textContent = `Faster route available (saves ~${formatDuration(faster.savedSec)})`;
+                }
+                $('traffic-faster-bar').classList.remove('hidden');
+            }
+        }
+        return res;
+    }
+
+    window.xmapsTraffic = {
+        getConfig: () => ({ ...state.trafficConfig }),
+        setConfig: updateTrafficConfig,
+        refresh: refreshTrafficForRoutes
+    };
 
     async function computeRoutes() {
         const origin = getCurrentOrigin();
@@ -857,42 +1505,61 @@
             renderRouteStopsList();
         }
 
+        const calcSeq = ++state.routeCalcSeq;
         const waypoints = [origin, ...pendingStops, dest];
         $('route-status-text').textContent = state.online
             ? (pendingStops.length ? `Finding ${pendingStops.length + 1}-leg route...` : 'Finding routes...')
             : 'Computing offline A* route...';
+        const warnEl = $('route-pref-warning');
+        if (warnEl) {
+            warnEl.textContent = '';
+            warnEl.classList.add('hidden');
+        }
         $('route-alternatives-list').innerHTML = '';
         $('btn-start-navigation').disabled = true;
         clearRouteLines();
 
         try {
             const localMap = await ensureLocalMapForPoints(waypoints);
+            const routeOpts = {
+                mode: state.navMode,
+                isOnline: state.online,
+                forceOffline: !state.online,
+                routePrefs: state.routePrefs
+            };
             const result = waypoints.length > 2
-                ? await router.routeMultiStop(waypoints, localMap, { mode: state.navMode, isOnline: state.online, forceOffline: !state.online })
-                : await router.route(
-                    origin.lat, origin.lon, dest.lat, dest.lon,
-                    localMap,
-                    { mode: state.navMode, isOnline: state.online, forceOffline: !state.online }
-                );
+                ? await router.routeMultiStop(waypoints, localMap, routeOpts)
+                : await router.route(origin.lat, origin.lon, dest.lat, dest.lon, localMap, routeOpts);
+            if (calcSeq !== state.routeCalcSeq) return;
             if (!result || !result.success) {
+                const offlineDefault = 'Offline: download a map region covering this origin and destination to route offline.';
+                const useSpecificOfflineErr = !state.online && result?.error && !/downloaded regions only/i.test(result.error);
                 throw new Error(!state.online
-                    ? 'Offline: download a map region covering this origin and destination to route offline.'
+                    ? (useSpecificOfflineErr ? result.error : offlineDefault)
                     : (result?.error || 'No route found for current coverage'));
             }
             state.routes = Array.isArray(result.routes) && result.routes.length ? result.routes : [result];
             state.selectedRouteIdx = 0;
+            state.routeWarnings = Array.isArray(result.warnings) ? result.warnings : [];
 
             const activeEta = formatDuration(state.routes[0].duration_s);
             if (state.navMode === 'driving') $('drive-tab-eta').textContent = `(${activeEta})`;
             else $('walk-tab-eta').textContent = `(${activeEta})`;
 
             renderRouteOptions();
+            renderRouteEnergySummary();
             drawRoutePolylines();
             fitRouteBounds(state.routes[0].coordinates);
+            refreshTrafficForRoutes();
             $('btn-start-navigation').disabled = false;
             const legCount = state.routes[0].legs?.length || 1;
             const prefixText = state.routes[0].source === 'osrm_online' ? 'Online road route ready' : 'Offline A* road route ready';
-            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)` : prefixText;
+            const altCountText = state.routes.length > 1 ? ` · ${state.routes.length} options` : ' · 1 option';
+            $('route-status-text').textContent = legCount > 1 ? `${prefixText} (${legCount} legs)${altCountText}` : `${prefixText}${altCountText}`;
+            if (warnEl && state.routeWarnings.length) {
+                warnEl.textContent = state.routeWarnings[0];
+                warnEl.classList.remove('hidden');
+            }
 
             await mapStore.saveActiveRoute({
                 origin,
@@ -900,69 +1567,220 @@
                 stops: mapStore.normalizeStopList(state.stops),
                 activeStopIdx: state.activeStopIdx,
                 optimizeStops: state.optimizeStops,
+                routePrefs: state.routePrefs,
                 mode: state.navMode,
                 routes: state.routes.map(({ _index, ...rest }) => rest),
                 selectedRouteIdx: state.selectedRouteIdx,
                 route: state.routes[state.selectedRouteIdx]
             });
         } catch (err) {
+            if (calcSeq !== state.routeCalcSeq) return;
             $('route-status-text').textContent = err.message || 'No route found for current coverage';
             showToast($('route-status-text').textContent);
         }
     }
 
+    function selectRouteOption(idx) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.routes.length || idx === state.selectedRouteIdx) return;
+        state.selectedRouteIdx = idx;
+        renderRouteOptions();
+        renderRouteEnergySummary();
+        if (routeLines.length === state.routes.length && typeof routeLines[0]?.setStyle === 'function') {
+            updateRoutePolylineColors();
+        } else {
+            drawRoutePolylines();
+        }
+        const chosen = state.routes[idx];
+        if (chosen && state.selectedDest) {
+            mapStore.saveActiveRoute({
+                origin: getCurrentOrigin(),
+                destination: state.selectedDest,
+                stops: mapStore.normalizeStopList(state.stops),
+                optimizeStops: Boolean(state.optimizeStops),
+                routePrefs: state.routePrefs,
+                mode: state.navMode,
+                routes: state.routes.map(({ _index, ...rest }) => rest),
+                selectedRouteIdx: idx,
+                route: chosen
+            }).catch(() => {});
+        }
+    }
+
+    function formatRouteDelta(candidate, primary) {
+        if (!candidate || !primary || candidate === primary) return '';
+        const dtMin = Math.round(((candidate.duration_s || 0) - (primary.duration_s || 0)) / 60);
+        const ddM = Math.round((candidate.distance_m || 0) - (primary.distance_m || 0));
+        const parts = [];
+        if (dtMin !== 0) parts.push(`${dtMin > 0 ? '+' : ''}${dtMin} min`);
+        if (Math.abs(ddM) >= 50) parts.push(`${ddM > 0 ? '+' : '-'}${formatDistance(Math.abs(ddM))}`);
+        return parts.join(' · ');
+    }
+
     function renderRouteOptions() {
         const container = $('route-alternatives-list');
         container.innerHTML = '';
+        const primary = state.routes[0];
         state.routes.forEach((r, idx) => {
             const card = document.createElement('button');
             card.type = 'button';
             card.className = `route-alt-card ${idx === state.selectedRouteIdx ? 'selected' : ''}`;
+            const prefLabel = r.preference === 'shortest' ? 'Shortest' : 'Fastest';
             const label = r.source === 'osrm_online'
-                ? (idx === 0 ? 'Fastest route' : `Alternative ${idx}`)
-                : 'Offline road route (A*)';
+                ? (idx === 0 ? `${prefLabel} route` : `Alternative ${idx}`)
+                : (idx === 0 ? `Offline ${prefLabel} (A*)` : `Offline alt ${idx} (A*)`);
+            const delta = idx > 0 ? formatRouteDelta(r, primary) : '';
+            const viaText = r.viaSummary ? ` · ${r.viaSummary}` : '';
+            const deltaText = delta ? ` · ${delta}` : '';
             const legSummary = Array.isArray(r.legs) && r.legs.length > 1
                 ? ` · ${r.legs.length} legs (${r.legs.map((l, i) => `${i + 1}: ${formatDistance(l.distance_m)} / ${formatDuration(l.duration_s)}`).join(' → ')})`
                 : '';
             card.innerHTML = `
                 <div>
                     <div class="route-alt-title">${formatDuration(r.duration_s)}</div>
-                    <div class="route-alt-sub">${label} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
+                    <div class="route-alt-sub">${label}${viaText}${deltaText} · ${r.steps?.length || 0} maneuvers${legSummary}</div>
                 </div>
                 <div class="dest-meta-chip">${formatDistance(r.distance_m)}</div>
             `;
-            card.addEventListener('click', () => {
-                state.selectedRouteIdx = idx;
-                renderRouteOptions();
-                drawRoutePolylines();
-                const chosen = state.routes[idx];
-                if (chosen && state.selectedDest) {
-                    mapStore.saveActiveRoute({
-                        origin: getCurrentOrigin(),
-                        destination: state.selectedDest,
-                        stops: mapStore.normalizeStopList(state.stops),
-                        optimizeStops: Boolean(state.optimizeStops),
-                        mode: state.navMode,
-                        routes: state.routes.map(({ _index, ...rest }) => rest),
-                        selectedRouteIdx: idx,
-                        route: chosen
-                    }).catch(() => {});
-                }
-            });
+            card.addEventListener('click', () => selectRouteOption(idx));
             container.appendChild(card);
         });
     }
 
+    function renderRouteEnergySummary() {
+        const banner = $('route-energy-summary');
+        const evCard = $('route-ev-card');
+        const ve = window.XMapsVehicleEnergy;
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!banner || !ve || !chosen || state.navMode === 'walking') {
+            if (banner) banner.classList.add('hidden');
+            if (evCard) evCard.classList.add('hidden');
+            return;
+        }
+        const est = ve.estimateRouteEnergyAndCost(chosen.distance_m, state.vehicleProfile, state.navMode);
+        if (!est.applicable) {
+            banner.classList.add('hidden');
+            if (evCard) evCard.classList.add('hidden');
+            return;
+        }
+        banner.classList.remove('hidden');
+        if (est.fuelType === 'electric') {
+            banner.textContent = `Est. Energy: ${est.consumedUnits} kWh · Est. Cost: ${est.symbol}${est.estimatedCost} · Est. Arrival Charge: ${est.arrivalSocPct}%${est.needsChargingStop ? ' (Charging stop recommended)' : ''}`;
+            if (evCard) {
+                evCard.classList.remove('hidden');
+                if ($('route-ev-note')) $('route-ev-note').textContent = est.uncertaintyNote;
+            }
+        } else {
+            banner.textContent = `Est. ${est.fuelType.toUpperCase()}: ${est.consumedUnits} ${est.unitLabel} · Est. Trip Cost: ${est.symbol}${est.estimatedCost}`;
+            if (evCard) evCard.classList.add('hidden');
+        }
+    }
+
+    async function findEvChargersAlongRoute() {
+        const ve = window.XMapsVehicleEnergy;
+        const listEl = $('ev-chargers-list');
+        const route = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!ve || !route || !Array.isArray(route.coordinates) || !route.coordinates.length) {
+            showToast('Compute a route first');
+            return [];
+        }
+        const rawStations = [];
+        const regions = await mapStore.listRegions({ validOnly: true });
+        regions.forEach(reg => {
+            const pois = reg?.data?.pois || [];
+            pois.forEach(poi => {
+                if ((poi.category || '').toLowerCase().includes('charg') || (poi.name || '').toLowerCase().includes('ev') || (poi.name || '').toLowerCase().includes('charg')) {
+                    const meta = ve.parseChargerTags(poi.tags || {});
+                    rawStations.push({ name: poi.name || 'EV Charger', lat: poi.lat, lon: poi.lon, source: 'Offline Map', ...meta });
+                }
+            });
+        });
+        if (state.online) {
+            const mid = route.coordinates[Math.floor(route.coordinates.length / 2)];
+            try {
+                const q = `[out:json][timeout:10];node["amenity"="charging_station"](around:15000,${mid[0]},${mid[1]});out body 20;`;
+                const resp = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: q });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    (data.elements || []).forEach(el => {
+                        if (!Number.isFinite(el.lat) || !Number.isFinite(el.lon)) return;
+                        const meta = ve.parseChargerTags(el.tags || {});
+                        rawStations.push({
+                            name: el.tags?.name || el.tags?.operator || 'EV Charging Station',
+                            lat: el.lat,
+                            lon: el.lon,
+                            source: 'OpenStreetMap',
+                            ...meta
+                        });
+                    });
+                }
+            } catch {}
+        }
+        const planned = ve.planEvChargingStops({
+            routeCoords: route.coordinates,
+            origin: getCurrentOrigin(),
+            profile: state.vehicleProfile,
+            stations: rawStations
+        });
+        if (listEl) {
+            listEl.innerHTML = '';
+            listEl.classList.remove('hidden');
+            if (!planned.length) {
+                const empty = document.createElement('div');
+                empty.className = 'empty-state';
+                empty.textContent = state.online ? 'No compatible charging stations found near route.' : 'Offline: no EV charging POIs found in downloaded regions.';
+                listEl.appendChild(empty);
+                return [];
+            }
+            planned.forEach(st => {
+                const card = document.createElement('div');
+                card.className = 'region-card';
+                const connLabel = st.connectors?.length ? st.connectors.join('/').toUpperCase() : 'Connector unspecified';
+                const kwLabel = st.powerKw ? ` · ${st.powerKw} kW` : '';
+                card.innerHTML = `
+                    <div class="region-head">
+                        <span class="region-name"></span>
+                        <span class="result-badge"></span>
+                    </div>
+                    <div class="region-meta"><span class="ev-meta-detail"></span></div>
+                    <div class="region-actions"><button class="btn-primary-sm" data-act="add-ev" type="button">Add Stop</button></div>
+                `;
+                card.querySelector('.result-badge').textContent = String(st.source || '');
+                card.querySelector('.ev-meta-detail').textContent = `${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}`;
+                card.querySelector('.region-name').textContent = st.name;
+                card.querySelector('[data-act="add-ev"]').addEventListener('click', () => {
+                    if (addIntermediateStop({ name: st.name, lat: st.lat, lon: st.lon, address: `${connLabel}${kwLabel}` })) {
+                        renderRouteStopsList();
+                        if (state.selectedDest && getCurrentOrigin()) computeRoutes();
+                        showToast(`Added ${st.name}`);
+                    }
+                });
+                listEl.appendChild(card);
+            });
+        }
+        return planned;
+    }
+
+    window.xmapsEnergy = {
+        getProfile: () => ({ ...state.vehicleProfile }),
+        setProfile: updateVehicleProfile,
+        estimate: (distMeters) => window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.estimateRouteEnergyAndCost(distMeters, state.vehicleProfile, state.navMode) : null,
+        findEvChargers: findEvChargersAlongRoute
+    };
+
     function drawRoutePolylines() {
         clearRouteLines();
+        const isDark = state.resolvedTheme === 'dark';
         state.routes.forEach((r, idx) => {
             if (!Array.isArray(r.coordinates) || !r.coordinates.length) return;
             const selected = idx === state.selectedRouteIdx;
             const line = L.polyline(r.coordinates, {
-                color: selected ? '#1A73E8' : '#9AA0A6',
+                color: selected ? (isDark ? '#8AB4F8' : '#1A73E8') : (isDark ? '#6B7280' : '#9AA0A6'),
                 weight: selected ? 6 : 4,
                 opacity: selected ? 0.92 : 0.7
             }).addTo(map);
+            if (typeof line.on === 'function' && state.uiMode === 'route') {
+                line.on('click', () => selectRouteOption(idx));
+            }
             if (selected) line.bringToFront();
             routeLines.push(line);
         });
@@ -979,6 +1797,53 @@
         map.fitBounds(L.latLngBounds(coords), { padding: [70, 180] });
     }
 
+    function startTripSession() {
+        clearRecordedTripLayer();
+        const th = window.XMapsTripHistory;
+        if (!th || !mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = null;
+            return null;
+        }
+        const originPlace = state.selectedOrigin
+            || (state.lastFix ? { name: 'Current location', lat: state.lastFix.lat, lon: state.lastFix.lon } : { name: 'Current location', lat: null, lon: null });
+        state.tripSession = th.createSession({
+            mode: state.navMode,
+            origin: originPlace,
+            destination: state.selectedDest,
+            stops: state.stops,
+            initialFix: state.lastFix
+        });
+        return state.tripSession;
+    }
+
+    function recordActiveTripTelemetry(payload) {
+        const th = window.XMapsTripHistory;
+        if (!th || !state.tripSession) return;
+        if (!mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = null;
+            return;
+        }
+        th.recordStep(state.tripSession, payload, Date.now());
+    }
+
+    async function finalizeActiveTrip(status) {
+        const th = window.XMapsTripHistory;
+        const session = state.tripSession;
+        state.tripSession = null;
+        if (!th || !session || !mapStore.getTripSettings().recordingEnabled) return null;
+        const record = th.finalizeSession(session, { status, stops: state.stops });
+        if (!record) return null;
+        if (window.XMapsVehicleEnergy) {
+            const est = window.XMapsVehicleEnergy.estimateRouteEnergyAndCost(record.actualDistanceMeters, state.vehicleProfile, record.mode);
+            if (est.applicable) {
+                record.estimatedCost = est.estimatedCost;
+                record.currency = est.currency;
+                record.fuelType = est.fuelType;
+            }
+        }
+        return mapStore.saveTrip(record);
+    }
+
     async function startTurnByTurnNavigation() {
         const chosen = state.routes[state.selectedRouteIdx];
         if (!chosen || !NavigatorsRouter.isValid(chosen, null, state.selectedDest)) {
@@ -988,8 +1853,10 @@
         state.activeRoute = chosen;
         if (state.selectedDest) mapStore.recordRecentDestination(state.selectedDest);
         state.nav = newNavigation(chosen, null);
-        state.gpsProviderEnabled = true;
+        startTripSession();
         voice.reset();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         setRerouting(false);
         setUiMode('nav');
 
@@ -1030,10 +1897,11 @@
     }
 
     async function exitTurnByTurnNavigation(options = {}) {
+        const wasArrived = Boolean(state.nav?.arrived);
+        await finalizeActiveTrip(options.tripStatus || (wasArrived ? 'completed' : 'ended'));
         state.activeRoute = null;
         state.nav = null;
         state.navFollowCamera = true;
-        state.gpsProviderEnabled = true;
         if (!options.keepStops) {
             state.stops = [];
             state.activeStopIdx = 0;
@@ -1049,6 +1917,8 @@
         await mapStore.clearNavigation('last_navigation');
         await mapStore.clearActiveRoute();
         clearRouteLines();
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         updateStopNavUi();
         setUiMode('explore');
         if (engine && engine.navigationMode !== 'vehicle') {
@@ -1106,6 +1976,8 @@
             ? { lat: state.lastFix.lat, lon: state.lastFix.lon, name: 'Current location' }
             : getCurrentOrigin();
         showToast(`Skipped ${skipped.name}`);
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         if (nextTarget) speakText(`Skipped ${skipped.name}. Heading to ${nextTarget.name}`);
         if (origin && state.selectedDest) {
             await requestReroute(origin, { reason: 'skip_stop', silent: true });
@@ -1150,9 +2022,12 @@
     function arrive() {
         if (!state.nav || state.nav.arrived) return;
         state.nav.arrived = true;
-        speakText('You have arrived at your destination');
-        showToast('Arrived at destination');
-        exitTurnByTurnNavigation({ preserveSpeech: true });
+        const msg = state.appLang === 'hi' && window.XMapsI18n
+            ? window.XMapsI18n.t('arrived_dest', { dest: state.selectedDest?.name || 'गंतव्य' }, 'hi')
+            : 'You have arrived at your destination';
+        speakText(msg);
+        showToast(state.appLang === 'hi' ? 'गंतव्य पर पहुंच गए' : 'Arrived at destination');
+        exitTurnByTurnNavigation({ preserveSpeech: true, tripStatus: 'completed' });
     }
 
     function renderActiveStep(stepIdx, distToManeuver, remDist, remDur, speedMps, progress) {
@@ -1161,31 +2036,93 @@
         const steps = route.steps || [];
         const step = steps[stepIdx];
         const nextStep = steps[stepIdx + 1];
-        $('nav-step-distance').textContent = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
-        $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
-        $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
-
-        if (nextStep) {
-            $('nav-next-step-strip').classList.remove('hidden');
-            $('nav-next-step-text').textContent = nextStep.instruction;
-        } else {
-            $('nav-next-step-strip').classList.add('hidden');
+        const stepDistStr = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
+        const stepText = step
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(step, 'hi') : step.instruction)
+            : (window.XMapsI18n ? window.XMapsI18n.t('follow_route', {}, state.appLang) : 'Continue along route');
+        const nextText = nextStep
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(nextStep, 'hi') : nextStep.instruction)
+            : '';
+        const stepKey = `${stepIdx}:${stepText}:${nextText}:${step?.exit || ''}:${(step?.lanes || []).length}`;
+        if (stepKey !== lastNavStepKey) {
+            lastNavStepKey = stepKey;
+            $('nav-step-instruction').textContent = stepText;
+            $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
+            renderLaneAndExitHud(step);
+            if (nextStep) {
+                $('nav-next-step-strip').classList.remove('hidden');
+                $('nav-next-step-text').textContent = nextText;
+            } else {
+                $('nav-next-step-strip').classList.add('hidden');
+            }
         }
 
-        $('nav-rem-time').textContent = formatDuration(remDur);
+        const remTimeStr = formatDuration(remDur);
         const etaDate = new Date(Date.now() + Math.max(0, remDur) * 1000);
-        const hh = String(etaDate.getHours()).padStart(2, '0');
-        const mm = String(etaDate.getMinutes()).padStart(2, '0');
-        $('nav-eta-clock').textContent = `ETA ${hh}:${mm}`;
-        $('nav-rem-dist').textContent = `${formatDistance(remDist)} left`;
+        const etaStr = `ETA ${String(etaDate.getHours()).padStart(2, '0')}:${String(etaDate.getMinutes()).padStart(2, '0')}`;
+        const remDistStr = `${formatDistance(remDist)} left`;
         const speedText = state.lastEstimate?.gnss_available && state.lastEstimate?.gnss_accuracy > 35 ? '~' : '';
         const kmh = Math.round((speedMps || 0) * 3.6);
-        $('nav-live-speed').textContent = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
-
+        const liveSpeedStr = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        $('nav-mode-badge').textContent = state.nav?.stalePosition ? 'Uncertain' : (gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline')));
-        $('nav-progress-fill').style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
+        const modeBadgeStr = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
+        const metricsKey = `${stepDistStr}|${remTimeStr}|${etaStr}|${remDistStr}|${liveSpeedStr}|${modeBadgeStr}`;
+        if (metricsKey !== lastNavMetricsKey) {
+            lastNavMetricsKey = metricsKey;
+            $('nav-step-distance').textContent = stepDistStr;
+            $('nav-rem-time').textContent = remTimeStr;
+            $('nav-eta-clock').textContent = etaStr;
+            $('nav-rem-dist').textContent = remDistStr;
+            $('nav-live-speed').textContent = liveSpeedStr;
+            $('nav-mode-badge').textContent = modeBadgeStr;
+        }
+        const pct = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+        if (pct !== lastNavProgressPct) {
+            lastNavProgressPct = pct;
+            $('nav-progress-fill').style.width = `${pct}%`;
+        }
         updateStopNavUi();
+        updateSpeedLimitHud(speedMps, distToManeuver);
+        syncAndroidAutoState(step, nextStep, distToManeuver, remDist, remDur);
+    }
+
+    function laneArrowSvg(indication) {
+        const ind = String(indication || '').toLowerCase();
+        const v = 'viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"';
+        if (ind.includes('uturn')) return `<svg ${v}><path d="M9 20V9a4 4 0 0 1 8 0v8"/><polyline points="14 14 17 17 20 14"/></svg>`;
+        if (ind.includes('left')) return `<svg ${v}><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6 14 12 8 18 14" transform="rotate(-45 12 12)"/></svg>`;
+        if (ind.includes('right')) return `<svg ${v}><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6 14 12 8 18 14" transform="rotate(45 12 12)"/></svg>`;
+        return `<svg ${v}><line x1="12" y1="20" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>`;
+    }
+
+    function renderLaneAndExitHud(step) {
+        const badge = $('nav-exit-badge');
+        if (badge) {
+            const hasExit = Number.isInteger(step?.exit) && step.exit > 0;
+            const hasRef = typeof step?.exitRef === 'string' && step.exitRef.trim().length > 0;
+            if (hasExit || hasRef) {
+                badge.textContent = hasExit ? `Exit ${step.exit}` : `Exit ${step.exitRef}`;
+                badge.classList.remove('hidden');
+            } else {
+                badge.textContent = '';
+                badge.classList.add('hidden');
+            }
+        }
+        const bar = $('nav-lanes-bar');
+        if (!bar) return;
+        bar.innerHTML = '';
+        const lanes = Array.isArray(step?.lanes) && step.lanes.length ? step.lanes : null;
+        if (!lanes) {
+            bar.classList.add('hidden');
+            return;
+        }
+        bar.classList.remove('hidden');
+        lanes.forEach(lane => {
+            const pill = document.createElement('div');
+            pill.className = `lane-pill ${lane.valid ? 'valid' : 'dim'}`;
+            pill.innerHTML = laneArrowSvg(lane.indications?.[0] || 'straight');
+            bar.appendChild(pill);
+        });
     }
 
     function maneuverIcon(step) {
@@ -1194,7 +2131,9 @@
         const type = String(step.type || 'turn').toLowerCase();
         const mod = String(step.modifier || '').toLowerCase();
         if (type === 'arrive' || type === 'destination') return `<svg ${v}><circle cx="12" cy="10" r="6"/><line x1="12" y1="16" x2="12" y2="22"/></svg>`;
-        if (type === 'roundabout' || type === 'rotary' || type === 'exit_roundabout') return `<svg ${v}><circle cx="12" cy="12" r="7"/><polyline points="9 12 12 9 15 12"/></svg>`;
+        if (type === 'roundabout' || type === 'rotary' || type === 'exit roundabout' || type === 'exit_roundabout') return `<svg ${v}><circle cx="12" cy="12" r="7"/><polyline points="9 12 12 9 15 12"/></svg>`;
+        if (mod.includes('uturn') || mod.includes('u-turn')) return `<svg ${v}><path d="M8 20V9a4 4 0 0 1 8 0v8"/><polyline points="13 14 16 17 19 14"/></svg>`;
+        if (type === 'off ramp' || type === 'off_ramp') return `<svg ${v}><line x1="8" y1="20" x2="8" y2="6"/><path d="M8 14L17 5"/><polyline points="12 5 17 5 17 10"/></svg>`;
         if (type === 'merge') return `<svg ${v}><path d="M5 18 L12 10 L19 18"/><line x1="12" y1="10" x2="12" y2="4"/></svg>`;
         if (type === 'fork' || mod === 'slight left' || mod === 'slight right') {
             return mod.includes('left')
@@ -1301,15 +2240,17 @@
         maybeVoice(payload, sample, advanced, summary);
     }
 
-    function speakText(text) {
-        if (!state.voiceEnabled || !text || typeof window === 'undefined') return;
+    function speakText(text, forceSpeak = false) {
+        if ((!state.voiceEnabled && !forceSpeak) || !text || typeof window === 'undefined') return;
+        const bcp = window.XMapsI18n ? window.XMapsI18n.toBcp47(state.appLang) : 'en-IN';
         const tts = window.Capacitor?.Plugins?.XMapsTts;
         if (tts) {
-            tts.speak({ text }).catch(() => {});
+            tts.speak({ text, lang: bcp }).catch(() => {});
         } else if (window.speechSynthesis) {
             try {
                 window.speechSynthesis.cancel();
                 const utt = new SpeechSynthesisUtterance(text);
+                utt.lang = bcp;
                 utt.rate = 1.02;
                 window.speechSynthesis.speak(utt);
             } catch (e) {
@@ -1335,18 +2276,44 @@
         localStorage.setItem(VOICE_PREF_KEY, JSON.stringify(voicePrefs));
     }
 
-    async function selectVoice() {
+    function syncTtsVoiceSelect(voices) {
+        const sel = $('setting-tts-voice');
+        if (!sel) return;
+        sel.innerHTML = '';
+        const defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = 'System Default';
+        sel.appendChild(defOpt);
+        (voices || []).forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v.id;
+            opt.textContent = `${v.locale} (${v.networkRequired === false ? 'Offline' : 'Network'})`;
+            sel.appendChild(opt);
+        });
+        if (voicePrefs.voiceId) sel.value = voicePrefs.voiceId;
+    }
+
+    async function selectVoice(preferCurrentLang = false) {
         const tts = window.Capacitor?.Plugins?.XMapsTts;
         if (!tts) return;
         const installed = await tts.getVoices().catch(() => ({ voices: [] }));
         const voices = installed.voices || [];
-        const preferred = voices.find(v => v.id === voicePrefs.voiceId) || voices.find(v => v.networkRequired === false);
+        state.ttsVoices = voices;
+        const langPrefix = state.appLang === 'hi' ? 'hi' : 'en';
+        const matchingLang = voices.filter(v => String(v.locale || '').toLowerCase().startsWith(langPrefix));
+        const pool = matchingLang.length ? matchingLang : voices;
+        const current = !preferCurrentLang && voicePrefs.voiceId ? voices.find(v => v.id === voicePrefs.voiceId) : null;
+        const preferred = current
+            || pool.find(v => v.networkRequired === false)
+            || pool[0]
+            || voices.find(v => v.networkRequired === false);
         const voiceId = preferred ? preferred.id : '';
         if (voicePrefs.voiceId !== voiceId) {
             voicePrefs.voiceId = voiceId;
             persistVoicePrefs();
-            await tts.setVoice({ voiceId }).catch(() => {});
+            if (voiceId) await tts.setVoice({ voiceId }).catch(() => {});
         }
+        syncTtsVoiceSelect(voices);
     }
 
     function maybeVoice(payload, sample, advanced, summary) {
@@ -1357,20 +2324,30 @@
         const now = Date.now();
         const route = state.activeRoute;
         const steps = route.steps || [];
+        const step = steps[summary.maneuverIdx];
+        const i18n = window.XMapsI18n;
+        const isHi = state.appLang === 'hi';
         const off = advanced.offRoute && sample.reliable;
+        const finalPhrase = summary.distToManeuver <= 12 && summary.maneuverIdx < steps.length
+            ? (isHi && i18n ? i18n.formatNavigationSpeech({ step, units: state.units, lang: 'hi', mode: 'final' }) : step.instruction)
+            : '';
+        const upcomingPhrase = summary.distToManeuver > 12 && summary.distToManeuver <= voice.reminderDistance(summary.distToManeuver, payload.speed, state.navMode) && step
+            ? (isHi && i18n
+                ? i18n.formatNavigationSpeech({ step, distMeters: summary.distToManeuver, units: state.units, lang: 'hi', mode: 'upcoming' })
+                : `In ${formatDistance(summary.distToManeuver)}, ${step.instruction || ''}`)
+            : '';
         const phrase = voice.select({
-            final: summary.distToManeuver <= 12 && summary.maneuverIdx < steps.length
-                ? { key: `final:${summary.maneuverIdx}`, phrase: steps[summary.maneuverIdx].instruction }
-                : null,
-            instruction: summary.distToManeuver > 12 && summary.distToManeuver <= voice.reminderDistance(summary.distToManeuver, payload.speed, state.navMode)
-                ? { key: `near:${summary.maneuverIdx}`, phrase: `In ${formatDistance(summary.distToManeuver)}, ${steps[summary.maneuverIdx]?.instruction || ''}` }
-                : null,
+            final: finalPhrase ? { key: `final:${summary.maneuverIdx}`, phrase: finalPhrase } : null,
+            instruction: upcomingPhrase ? { key: `near:${summary.maneuverIdx}`, phrase: upcomingPhrase } : null,
             off: off && (!state.nav.offAnnounced || now - state.nav.offAnnounced > 20000)
-                ? { key: `off:${Math.floor(now / 20000)}`, phrase: 'You have left the route' }
+                ? { key: `off:${Math.floor(now / 20000)}`, phrase: isHi ? 'आप मार्ग से हट गए हैं' : 'You have left the route' }
                 : null
         }, now);
         if (off) state.nav.offAnnounced = now;
-        if (phrase) speakText(phrase);
+        if (phrase) {
+            state.lastNavSpeechAt = Date.now();
+            speakText(phrase);
+        }
     }
 
     function deviationThreshold(sample) {
@@ -1397,13 +2374,10 @@
         let result = null;
         try {
             const localMap = await ensureLocalMapForPoints(waypoints);
+            const rerouteOpts = { mode, isOnline: state.online, forceOffline: !state.online, routePrefs: state.routePrefs };
             result = waypoints.length > 2
-                ? await router.routeMultiStop(waypoints, localMap, { mode, isOnline: state.online, forceOffline: false })
-                : await router.route(
-                    origin.lat, origin.lon, dest.lat, dest.lon,
-                    localMap,
-                    { mode, isOnline: state.online, forceOffline: false }
-                );
+                ? await router.routeMultiStop(waypoints, localMap, rerouteOpts)
+                : await router.route(origin.lat, origin.lon, dest.lat, dest.lon, localMap, rerouteOpts);
         } catch (e) {
             result = null;
         }
@@ -1428,6 +2402,8 @@
         session.appearance = null;
         session.offCount = 0;
         session.routeVersion = version + 1;
+        if (overspeedMonitor) overspeedMonitor.reset();
+        lastSpeedHudKey = '';
         drawRoutePolylines();
         updateStopNavUi();
         if (!options.silent) speakText('Rerouting complete. Continue on the new route');
@@ -1456,12 +2432,14 @@
             stops: mapStore.normalizeStopList(state.stops),
             activeStopIdx: state.activeStopIdx,
             optimizeStops: Boolean(state.optimizeStops),
+            routePrefs: state.routePrefs,
             mode: state.navMode,
             routes: state.routes.map(({ _index, ...rest }) => rest),
             selectedRouteIdx: state.selectedRouteIdx,
             activeRoute: activeIdx >= 0 ? activeIdx : 0,
             appearance: nav.appearance,
-            corridor: nav.corridor
+            corridor: nav.corridor,
+            tripSession: mapStore.getTripSettings().recordingEnabled ? state.tripSession : null
         };
     }
 
@@ -1548,6 +2526,7 @@
         state.activeStopIdx = Number.isInteger(saved.activeStopIdx) ? Math.max(0, Math.min(saved.activeStopIdx, state.stops.length)) : 0;
         currentPendingStop();
         state.optimizeStops = Boolean(saved.optimizeStops);
+        if (saved.routePrefs) updateRoutePrefs(saved.routePrefs, false);
         state.navMode = saved.mode || 'driving';
         state.routes = validRoutes;
         state.selectedRouteIdx = activeIdx;
@@ -1560,9 +2539,14 @@
         state.nav = newNavigation(state.activeRoute, restoredApp);
         state.nav.stalePosition = true;
         state.nav.corridor = saved.corridor || null;
+        if (saved.tripSession && mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = saved.tripSession;
+        } else {
+            startTripSession();
+        }
         voice.reset();
         if (destMarker && map) map.removeLayer(destMarker);
-        if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
+        if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon], { interactive: false, keyboard: false }).addTo(map);
         setUiMode('nav');
         lastStopNavUiKey = '';
         renderRouteStopsList();
@@ -1655,7 +2639,17 @@
         }
 
         const lower = trimmed.toLowerCase();
-        const regions = await mapStore.listRegions();
+        mapStore.getSavedPlaces().forEach(p => {
+            if ((p.name || '').toLowerCase().includes(lower) || (p.address || '').toLowerCase().includes(lower)) {
+                results.push({ name: p.name, address: p.address || 'Saved place', lat: p.lat, lon: p.lon, badge: 'Saved' });
+            }
+        });
+        mapStore.getRecentDestinations().forEach(p => {
+            if ((p.name || '').toLowerCase().includes(lower) || (p.address || '').toLowerCase().includes(lower)) {
+                results.push({ name: p.name, address: p.address || 'Recent destination', lat: p.lat, lon: p.lon, badge: 'Recent' });
+            }
+        });
+        const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             const lm = reg.data ? new LocalMap(reg.data) : null;
             if (!lm) continue;
@@ -1697,16 +2691,18 @@
         list.innerHTML = '';
         if (!results.length) {
             list.innerHTML = `<div class="empty-state">${state.online ? 'No matching places found.' : 'Offline: no local matches in downloaded regions.'}</div>`;
-            return;
+            return [];
         }
 
         const seen = new Set();
-        results.filter(r => {
+        const unique = results.filter(r => {
             const k = `${r.name}:${r.lat.toFixed(4)}:${r.lon.toFixed(4)}`;
             if (seen.has(k)) return false;
             seen.add(k);
             return true;
-        }).slice(0, 20).forEach(r => appendSearchResultRow(list, r));
+        }).slice(0, 20);
+        unique.forEach(r => appendSearchResultRow(list, r));
+        return unique;
     }
 
     function selectPlaceFromList(item) {
@@ -1722,7 +2718,7 @@
         } else if (state.uiMode === 'route') {
             state.selectedDest = item;
             if (destMarker) map.removeLayer(destMarker);
-            destMarker = L.marker([item.lat, item.lon]).addTo(map);
+            destMarker = L.marker([item.lat, item.lon], { interactive: false, keyboard: false }).addTo(map);
             openRouteSelection(true);
         } else {
             setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');
@@ -1734,6 +2730,9 @@
         row.className = 'search-result-item';
         const isSaved = mapStore.isPlaceSaved(item.lat, item.lon);
         const allowDeleteRecent = Boolean(options.allowDeleteRecent);
+        const saveSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+        const addSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+        const closeSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         row.innerHTML = `
             <button type="button" class="saved-row-main result-main">
                 <div class="result-title"></div>
@@ -1741,8 +2740,8 @@
             </button>
             <div class="saved-row-actions">
                 <span class="result-badge"></span>
-                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? '✓' : '+'}</button>
-                ${allowDeleteRecent ? '<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">✕</button>' : ''}
+                <button type="button" class="mini-icon-btn btn-inline-save${isSaved ? ' active' : ''}" aria-label="${isSaved ? 'Remove from saved places' : 'Save place'}">${isSaved ? saveSvg : addSvg}</button>
+                ${allowDeleteRecent ? `<button type="button" class="mini-icon-btn btn-inline-del" aria-label="Remove from history">${closeSvg}</button>` : ''}
             </div>
         `;
         row.querySelector('.result-title').textContent = item.name;
@@ -1891,6 +2890,32 @@
         showToast(`${pins.length} ${cat} locations shown`);
     }
 
+    function requestOfflineConfirm({ text, confirmLabel = 'Delete', onConfirm }) {
+        state.pendingOfflineConfirm = { onConfirm };
+        const bar = $('offline-confirm-bar');
+        const msg = $('offline-confirm-text');
+        const yesBtn = $('btn-offline-confirm-yes');
+        if (msg) msg.textContent = text;
+        if (yesBtn) yesBtn.textContent = confirmLabel;
+        if (bar) bar.classList.remove('hidden');
+    }
+
+    function clearOfflineConfirm() {
+        state.pendingOfflineConfirm = null;
+        if ($('offline-confirm-bar')) $('offline-confirm-bar').classList.add('hidden');
+    }
+
+    function openOfflineRename(reg) {
+        state.offlineRenameId = reg.id;
+        const bar = $('offline-rename-bar');
+        const input = $('offline-rename-input');
+        if (input) input.value = reg.name || '';
+        if (bar) {
+            bar.classList.remove('hidden');
+            if (input && typeof input.focus === 'function') input.focus();
+        }
+    }
+
     async function refreshOfflineModal() {
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
         if (plugin) {
@@ -1905,14 +2930,56 @@
         }
 
         const usage = await mapStore.getCacheUsage();
-        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / 50 MB (${usage.tileCount} tiles)`;
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').value = String(usage.totalQuotaBytes);
+        }
+        if ($('offline-total-usage')) {
+            $('offline-total-usage').textContent = `${formatBytes(usage.totalBytes)} / ${formatBytes(usage.totalQuotaBytes)}`;
+        }
+        if ($('offline-total-bar')) {
+            const totalPct = usage.totalQuotaBytes > 0
+                ? Math.min(100, Math.round((usage.totalBytes / usage.totalQuotaBytes) * 100))
+                : 0;
+            $('offline-total-bar').style.width = `${totalPct}%`;
+        }
+        if ($('offline-storage-breakdown')) {
+            $('offline-storage-breakdown').textContent = `Regions: ${formatBytes(usage.regionBytes)} · Corridors: ${formatBytes(usage.corridorBytes)} · Tiles: ${formatBytes(usage.tileBytes)}`;
+        }
+        $('offline-tile-usage').textContent = `${formatBytes(usage.tileBytes)} / ${formatBytes(mapStore.tileLimitBytes)} (${usage.tileCount} tiles)`;
         const pct = Math.min(100, Math.round((usage.tileBytes / mapStore.tileLimitBytes) * 100));
         $('offline-tile-bar').style.width = `${pct}%`;
+
+        if ($('offline-selected-center')) {
+            $('offline-selected-center').textContent = state.offlinePickCenter
+                ? `Selected: ${state.offlinePickCenter.lat.toFixed(4)}, ${state.offlinePickCenter.lon.toFixed(4)}`
+                : 'Center: Current map view';
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').textContent = state.showCoverageOverlay ? 'Coverage: On' : 'Coverage: Off';
+            $('btn-toggle-coverage').setAttribute('aria-pressed', String(state.showCoverageOverlay));
+        }
 
         $('offline-est-size').textContent = `~${formatBytes(mapStore.estimateRegionSizeBytes(state.selectedRadius))}`;
         $('offline-net-warning').classList.toggle('hidden', state.online);
 
         const regions = await mapStore.listRegions();
+        syncProtectedRegions(regions);
+        drawOfflineCoverageOverlay(regions);
+
+        const updPrefs = mapStore.getOfflineUpdatePrefs();
+        if ($('setting-offline-auto-update')) $('setting-offline-auto-update').checked = updPrefs.autoUpdateEnabled;
+        if ($('setting-offline-wifi-only')) $('setting-offline-wifi-only').checked = updPrefs.wifiOnly;
+        if ($('setting-offline-update-days')) $('setting-offline-update-days').value = String(updPrefs.maxAgeDays);
+        if ($('offline-outdated-banner')) {
+            const outdated = mapStore.detectOutdatedRegions(regions, updPrefs.maxAgeDays);
+            if (outdated.length) {
+                $('offline-outdated-banner').textContent = `${outdated.length} region(s) older than ${updPrefs.maxAgeDays} days ready for update.`;
+                $('offline-outdated-banner').classList.remove('hidden');
+            } else {
+                $('offline-outdated-banner').classList.add('hidden');
+            }
+        }
+
         const container = $('offline-regions-list');
         container.innerHTML = '';
         if (!regions.length) {
@@ -1922,40 +2989,713 @@
         regions.forEach(reg => {
             const card = document.createElement('div');
             card.className = 'region-card';
+            const status = reg.status || 'ready';
+            const isReady = status === 'ready';
+            const isProtected = isReady && mapStore.isRegionProtected(reg.id);
             const dateStr = reg.downloadedAt ? new Date(reg.downloadedAt).toLocaleDateString() : '';
+            const statusClass = isProtected ? 'protected' : status;
+            const statusLabel = isProtected
+                ? 'In Use'
+                : status === 'ready'
+                    ? 'Ready'
+                    : status === 'downloading'
+                        ? 'Downloading'
+                        : status === 'cancelled'
+                            ? 'Cancelled'
+                            : status === 'corrupted'
+                                ? 'Corrupted'
+                                : 'Failed';
+            const errHtml = !isReady && reg.error ? `<div class="region-meta">${reg.error}</div>` : '';
+            let actionsHtml = '';
+            if (isReady) {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button"${isProtected ? ' disabled' : ''}>Delete</button>
+                `;
+            } else if (status === 'downloading') {
+                actionsHtml = `<button class="btn-danger-text" data-act="cancel" type="button">Cancel</button>`;
+            } else {
+                actionsHtml = `
+                    <button class="btn-primary-sm" data-act="retry" type="button">Retry</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                `;
+            }
+
             card.innerHTML = `
                 <div class="region-head">
                     <span class="region-name"></span>
+                    <span class="status-pill status-${statusClass}">${statusLabel}</span>
                     <span class="result-badge">${formatBytes(reg.sizeBytes || 0)}</span>
                 </div>
-                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(0)} km · ${dateStr}</div>
+                <div class="region-meta">${reg.roadCount || 0} roads · ${reg.poiCount || 0} POIs · ${(reg.radiusMeters / 1000).toFixed(1)} km · ${dateStr}</div>
+                ${errHtml}
+                <div class="region-actions">${actionsHtml}</div>
+            `;
+            card.querySelector('.region-name').textContent = reg.name;
+
+            if (isReady) {
+                card.querySelector('[data-act="load"]').addEventListener('click', () => {
+                    activateLocalRegion(reg, true);
+                    $('offline-modal').classList.add('hidden');
+                    showToast(`Loaded ${reg.name}`);
+                });
+                card.querySelector('[data-act="update"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to update');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            } else if (status === 'downloading') {
+                card.querySelector('[data-act="cancel"]').addEventListener('click', () => {
+                    mapStore.cancelDownload(reg.id);
+                    if (state.dlAbortController) state.dlAbortController.abort();
+                });
+            } else {
+                card.querySelector('[data-act="retry"]').addEventListener('click', () => {
+                    if (!state.online) {
+                        showToast('Connect to the internet to retry');
+                        return;
+                    }
+                    startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                });
+            }
+
+            if (status !== 'downloading') {
+                card.querySelector('[data-act="rename"]').addEventListener('click', () => openOfflineRename(reg));
+                card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                    if (mapStore.isRegionProtected(reg.id)) {
+                        showToast('Cannot delete region active in navigation');
+                        return;
+                    }
+                    requestOfflineConfirm({
+                        text: `Delete offline region "${reg.name}" (${formatBytes(reg.sizeBytes || 0)})?`,
+                        confirmLabel: 'Delete',
+                        onConfirm: async () => {
+                            try {
+                                await mapStore.deleteRegion(reg.id);
+                                if (state.activeRegionId === reg.id) {
+                                    state.activeRegionId = null;
+                                    state.activeLocalMap = null;
+                                    drawOfflineVectorOverlay();
+                                }
+                                await refreshOfflineModal();
+                                showToast('Offline region deleted');
+                            } catch (err) {
+                                showToast(err.message || 'Cannot delete region');
+                            }
+                        }
+                    });
+                });
+            }
+            container.appendChild(card);
+        });
+    }
+
+    async function runSafeAutoOfflineUpdates(forceCheck = false) {
+        if (state.uiMode === 'nav') {
+            return { skipped: true, reason: 'active_navigation', updatedIds: [], failedIds: [] };
+        }
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        let capabilities = { online: state.online, unmetered: state.online, battery: { pct: 100, charging: true } };
+        if (plugin && typeof plugin.getCapabilities === 'function') {
+            try {
+                const cap = await plugin.getCapabilities();
+                if (cap && typeof cap === 'object') {
+                    capabilities = {
+                        online: cap.online !== undefined ? Boolean(cap.online) : state.online,
+                        unmetered: cap.unmetered !== undefined ? Boolean(cap.unmetered) : true,
+                        battery: cap.battery || capabilities.battery
+                    };
+                }
+            } catch {}
+        }
+        const res = await mapStore.runAutoOfflineUpdates({
+            capabilities,
+            isNavigating: state.uiMode === 'nav',
+            forceCheck
+        });
+        if (res.updatedIds?.length) {
+            const regions = await mapStore.listRegions({ validOnly: true });
+            drawOfflineCoverageOverlay(regions);
+            if (state.activeRegionId && res.updatedIds.includes(state.activeRegionId)) {
+                const refreshed = regions.find(r => r.id === state.activeRegionId);
+                if (refreshed?.data) activateLocalRegion(refreshed, false);
+            }
+        }
+        return res;
+    }
+
+    window.xmapsOfflineUpdates = {
+        getPrefs: () => mapStore.getOfflineUpdatePrefs(),
+        setPrefs: (p) => mapStore.setOfflineUpdatePrefs(p),
+        runCheck: runSafeAutoOfflineUpdates
+    };
+
+    function syncAndroidAutoState(step = null, nextStep = null, stepDist = 0, remDist = 0, remDur = 0) {
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        if (!plugin || typeof plugin.syncCarState !== 'function') return;
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        const saved = mapStore.getSavedPlaces().slice(0, 6).map(p => ({
+            name: p.name,
+            address: p.address || '',
+            lat: p.lat,
+            lon: p.lon
+        }));
+        const stepText = step
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(step, 'hi') : step.instruction)
+            : '';
+        const nextText = nextStep
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(nextStep, 'hi') : nextStep.instruction)
+            : '';
+        plugin.syncCarState({
+            uiMode: state.uiMode,
+            destinationName: state.selectedDest?.name || '',
+            destinationLat: state.selectedDest?.lat,
+            destinationLon: state.selectedDest?.lon,
+            instruction: stepText,
+            nextInstruction: nextText,
+            maneuverType: step?.type || 'turn',
+            maneuverModifier: step?.modifier || '',
+            roundaboutExit: Number.isInteger(step?.exit) ? step.exit : 0,
+            stepDistanceMeters: Number.isFinite(stepDist) ? stepDist : 0,
+            remainingMeters: state.uiMode === 'nav' ? remDist : (chosen?.distance_m || 0),
+            remainingSeconds: Math.round(state.uiMode === 'nav' ? remDur : (chosen?.duration_s || 0)),
+            muted: !state.voiceEnabled,
+            savedPlaces: saved
+        }).catch(() => {});
+    }
+
+    function handleAndroidAutoCommand(ev) {
+        if (!ev || !ev.action) return;
+        if (ev.action === 'select_destination' && Number.isFinite(ev.lat) && Number.isFinite(ev.lon)) {
+            setDestination(ev.lat, ev.lon, ev.label || 'Selected Destination', '');
+            if (getCurrentOrigin()) openRouteSelection(true);
+        } else if (ev.action === 'start_navigation') {
+            if (state.routes.length && state.selectedDest) startTurnByTurnNavigation();
+        } else if (ev.action === 'stop_navigation') {
+            if (state.uiMode === 'nav') exitTurnByTurnNavigation();
+        } else if (ev.action === 'toggle_mute') {
+            state.voiceEnabled = !state.voiceEnabled;
+            if ($('setting-voice')) $('setting-voice').checked = state.voiceEnabled;
+            saveSettings();
+            updateVoiceIcons();
+            if (!state.voiceEnabled) silenceSpeech();
+            syncAndroidAutoState();
+        } else if (ev.action === 'voice_command') {
+            openVoiceModal(true);
+        }
+    }
+
+    window.xmapsCarAuto = {
+        sync: () => syncAndroidAutoState(),
+        dispatchCommand: handleAndroidAutoCommand
+    };
+
+    function formatSpeedDisplay(mps) {
+        if (!Number.isFinite(mps) || mps < 0) return '--';
+        if (state.units === 'imperial') return `${(mps * 2.23694).toFixed(1)} mph`;
+        return `${(mps * 3.6).toFixed(1)} km/h`;
+    }
+
+    function clearRecordedTripLayer() {
+        if (tripRouteGroup && map) {
+            map.removeLayer(tripRouteGroup);
+            tripRouteGroup = null;
+        }
+        if ($('btn-clear-trip-overlay')) $('btn-clear-trip-overlay').classList.add('hidden');
+    }
+
+    function setActiveBottomTab(tabName) {
+        state.activeTab = tabName;
+        document.querySelectorAll('.bottom-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+    }
+
+    function viewRecordedTripOnMap(trip) {
+        clearRecordedTripLayer();
+        const pts = Array.isArray(trip?.trackPoints) ? trip.trackPoints : [];
+        if (pts.length < 2 || !map) {
+            showToast('No recorded track points for this trip');
+            return;
+        }
+        const layers = [];
+        const boundsPts = [];
+        let segCoords = [];
+        let segGnss = pts[0][3] === 1;
+        const flushSegment = () => {
+            if (segCoords.length < 2) return;
+            layers.push(L.polyline(segCoords, segGnss
+                ? { color: '#1A73E8', weight: 6, opacity: 0.92 }
+                : { color: '#F59E0B', weight: 5, opacity: 0.92, dashArray: '6 6' }
+            ));
+        };
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (!Array.isArray(p) || p.length < 2) continue;
+            const ll = [p[0], p[1]];
+            boundsPts.push(ll);
+            const isGnss = p[3] === 1;
+            if (!segCoords.length) {
+                segCoords = [ll];
+                segGnss = isGnss;
+            } else if (isGnss === segGnss) {
+                segCoords.push(ll);
+            } else {
+                segCoords.push(ll);
+                flushSegment();
+                segCoords = [ll];
+                segGnss = isGnss;
+            }
+        }
+        flushSegment();
+        if (!layers.length) {
+            showToast('No recorded track points for this trip');
+            return;
+        }
+        tripRouteGroup = L.featureGroup(layers).addTo(map);
+        if (boundsPts.length >= 2) {
+            map.fitBounds(L.latLngBounds(boundsPts), { padding: [70, 120] });
+        }
+        if ($('btn-clear-trip-overlay')) $('btn-clear-trip-overlay').classList.remove('hidden');
+        if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+        setActiveBottomTab('explore');
+        const fromName = trip.origin?.name || 'Origin';
+        const toName = trip.destination?.name || 'Destination';
+        showToast(`Recorded track: ${fromName} → ${toName}`);
+    }
+
+    function requestTripsConfirm({ text, confirmLabel = 'Delete', onConfirm }) {
+        state.pendingTripsConfirm = { onConfirm };
+        if ($('trips-confirm-text')) $('trips-confirm-text').textContent = text;
+        if ($('btn-trips-confirm-yes')) $('btn-trips-confirm-yes').textContent = confirmLabel;
+        if ($('trips-confirm-bar')) $('trips-confirm-bar').classList.remove('hidden');
+    }
+
+    function clearTripsConfirm() {
+        state.pendingTripsConfirm = null;
+        if ($('trips-confirm-bar')) $('trips-confirm-bar').classList.add('hidden');
+    }
+
+    function renderTripAnalytics(trips) {
+        const grid = $('trips-stats-grid');
+        if (!grid || !window.XMapsTripHistory) return;
+        const stats = window.XMapsTripHistory.computeAnalytics(trips, state.tripPeriod);
+        grid.innerHTML = '';
+        const sym = window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.currencySymbol(state.vehicleProfile?.currency) : '₹';
+        const items = [
+            { label: 'Trips', val: `${stats.tripCount} (${stats.completedCount} done)` },
+            { label: 'Travelled', val: stats.tripCount ? formatDistance(stats.totalDistanceMeters) : '0 m' },
+            { label: 'GNSS / Dead Reckoning', val: `${stats.gnssDistanceMeters > 0 ? formatDistance(stats.gnssDistanceMeters) : '0 m'} · ${stats.drDistanceMeters > 0 ? formatDistance(stats.drDistanceMeters) : '0 m'}` },
+            { label: 'Duration / Outage', val: `${stats.totalDurationSec > 0 ? formatDuration(stats.totalDurationSec) : '0 min'} · ${stats.outageDurationSec > 0 ? `${Math.round(stats.outageDurationSec)}s` : '0s'}` },
+            { label: 'Avg Speed', val: formatSpeedDisplay(stats.avgSpeedMps) },
+            { label: 'Max Reliable', val: formatSpeedDisplay(stats.maxReliableSpeedMps) },
+            { label: 'Est. Cost / Actual', val: `Est: ${sym}${stats.estimatedCostTotal || 0} · Actual: ${sym}${stats.actualExpenseTotal || 0}` }
+        ];
+        items.forEach(item => {
+            const tile = document.createElement('div');
+            tile.className = 'trip-stat-tile';
+            tile.innerHTML = `<span class="trip-stat-label"></span><span class="trip-stat-val"></span>`;
+            tile.querySelector('.trip-stat-label').textContent = item.label;
+            tile.querySelector('.trip-stat-val').textContent = item.val;
+            grid.appendChild(tile);
+        });
+    }
+
+    function renderTripsList(trips) {
+        const container = $('trips-list');
+        if (!container || !window.XMapsTripHistory) return;
+        const filtered = window.XMapsTripHistory.filterTrips(trips, {
+            query: state.tripQuery,
+            dateFilter: state.tripDateFilter
+        });
+        container.innerHTML = '';
+        if (!filtered.length) {
+            const empty = document.createElement('div');
+            empty.className = 'empty-state';
+            empty.textContent = trips.length ? 'No trips match current search or date filter.' : 'No recorded trips yet.';
+            container.appendChild(empty);
+            return;
+        }
+        filtered.forEach(trip => {
+            const card = document.createElement('div');
+            card.className = 'region-card';
+            const fromName = trip.origin?.name || 'Origin';
+            const toName = trip.destination?.name || 'Destination';
+            const isExpanded = state.expandedTripId === trip.id;
+            const dateLabel = new Date(trip.startedAt || trip.endedAt).toLocaleString();
+            const stopsList = Array.isArray(trip.stops) ? trip.stops.map(s => s.name).filter(Boolean) : [];
+            const modeLabel = trip.mode === 'walking' ? 'Walking' : 'Driving';
+            const statusLabel = trip.status === 'completed' ? 'Completed' : 'Ended';
+            const hasTrack = Array.isArray(trip.trackPoints) && trip.trackPoints.length >= 2;
+
+            const sym = window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.currencySymbol(trip.currency) : '₹';
+            const estText = trip.estimatedCost !== null ? `${sym}${trip.estimatedCost}` : '--';
+            const actText = trip.actualExpense !== null ? `${sym}${trip.actualExpense}` : 'Not logged';
+
+            card.innerHTML = `
+                <div class="region-head">
+                    <span class="region-name"></span>
+                    <span class="status-pill ${trip.status === 'completed' ? 'status-ready' : 'status-downloading'}">${statusLabel}</span>
+                    <span class="result-badge">${modeLabel}</span>
+                </div>
+                <div class="region-meta">${dateLabel} · ${formatDistance(trip.actualDistanceMeters)} · ${trip.durationSec > 0 ? formatDuration(trip.durationSec) : '0 min'}</div>
+                <div class="trip-detail-box ${isExpanded ? '' : 'hidden'}">
+                    <div class="trip-det-stops"></div>
+                    <div class="trip-det-gnss">GNSS: ${trip.gnssDistanceMeters > 0 ? formatDistance(trip.gnssDistanceMeters) : '0 m'} · DR: ${trip.drDistanceMeters > 0 ? formatDistance(trip.drDistanceMeters) : '0 m'} · Outage: ${Math.round(trip.outageDurationSec || 0)}s</div>
+                    <div class="trip-det-speed">Avg: ${formatSpeedDisplay(trip.avgSpeedMps)} · Max reliable: ${formatSpeedDisplay(trip.maxReliableSpeedMps)}</div>
+                    <div class="trip-det-cost">Est. Cost: ${estText} · Actual Recorded: ${actText}</div>
+                    <div class="trip-expense-row">
+                        <input class="num-input trip-expense-input" type="number" min="0" step="1" placeholder="Actual" aria-label="Actual trip expense" value="${trip.actualExpense !== null ? trip.actualExpense : ''}">
+                        <button class="btn-outline-sm" data-act="save-expense" type="button">Log Expense</button>
+                    </div>
+                </div>
                 <div class="region-actions">
-                    <button class="btn-primary-sm" data-act="load" type="button">Use on Map</button>
-                    <button class="btn-outline-sm" data-act="update" type="button">Update</button>
+                    <button class="btn-outline-sm" data-act="details" type="button">${isExpanded ? 'Hide Summary' : 'Summary'}</button>
+                    <button class="btn-primary-sm" data-act="map" type="button"${hasTrack ? '' : ' disabled'}>Route</button>
+                    <button class="btn-outline-sm" data-act="gpx" type="button"${Array.isArray(trip.trackPoints) && trip.trackPoints.length ? '' : ' disabled'}>GPX</button>
                     <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
                 </div>
             `;
-            card.querySelector('.region-name').textContent = reg.name;
-            card.querySelector('[data-act="load"]').addEventListener('click', () => {
-                activateLocalRegion(reg, true);
-                $('offline-modal').classList.add('hidden');
-                showToast(`Loaded ${reg.name}`);
+            card.querySelector('.region-name').textContent = `${fromName} → ${toName}`;
+            card.querySelector('.trip-det-stops').textContent = stopsList.length
+                ? `Stops (${stopsList.length}): ${stopsList.join(' → ')}`
+                : 'Stops: Direct route';
+
+            card.querySelector('[data-act="details"]').addEventListener('click', () => {
+                state.expandedTripId = isExpanded ? null : trip.id;
+                renderTripsList(state.cachedTrips);
             });
-            card.querySelector('[data-act="update"]').addEventListener('click', () => {
-                if (!state.online) {
-                    showToast('Connect to the internet to update');
+            card.querySelector('[data-act="map"]').addEventListener('click', () => viewRecordedTripOnMap(trip));
+            if (card.querySelector('[data-act="save-expense"]')) {
+                card.querySelector('[data-act="save-expense"]').addEventListener('click', async () => {
+                    const inp = card.querySelector('.trip-expense-input');
+                    await mapStore.setTripActualExpense(trip.id, inp ? inp.value : null);
+                    await refreshTripsModal();
+                    showToast('Actual trip expense saved');
+                });
+            }
+            card.querySelector('[data-act="gpx"]').addEventListener('click', () => {
+                if (!window.XMapsTripHistory) return;
+                const gpx = window.XMapsTripHistory.tripToGpx(trip);
+                if (!gpx || !(trip.trackPoints || []).length) {
+                    showToast('No track points to export');
                     return;
                 }
-                startRegionDownload(reg.origin.lat, reg.origin.lon, reg.name, reg.radiusMeters, reg.id);
+                const slug = (trip.id || 'trip').replace(/[^a-zA-Z0-9_-]/g, '_');
+                downloadTextFile(`xmaps-${slug}.gpx`, 'application/gpx+xml', gpx);
+                showToast('GPX track exported locally');
             });
-            card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
-                await mapStore.deleteRegion(reg.id);
-                refreshOfflineModal();
-                showToast('Offline region deleted');
+            card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                requestTripsConfirm({
+                    text: `Delete trip "${fromName} → ${toName}"?`,
+                    confirmLabel: 'Delete',
+                    onConfirm: async () => {
+                        await mapStore.deleteTrip(trip.id);
+                        if (state.expandedTripId === trip.id) state.expandedTripId = null;
+                        await refreshTripsModal();
+                        showToast('Trip deleted');
+                    }
+                });
             });
             container.appendChild(card);
         });
     }
+
+    function downloadTextFile(filename, mimeType, content) {
+        window.__lastExportedFile = { filename, mimeType, content };
+        try {
+            if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function' || typeof document?.createElement !== 'function') {
+                return;
+            }
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            if (document.body && typeof document.body.appendChild === 'function') document.body.appendChild(a);
+            if (typeof a.click === 'function') a.click();
+            setTimeout(() => {
+                if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+                if (a && typeof a.remove === 'function') a.remove();
+            }, 250);
+        } catch {}
+    }
+
+    async function refreshTripsModal() {
+        const settings = mapStore.getTripSettings();
+        if ($('setting-trip-recording')) $('setting-trip-recording').checked = settings.recordingEnabled;
+        if ($('setting-trip-retention')) $('setting-trip-retention').value = String(settings.retentionDays);
+        const trips = await mapStore.listTrips();
+        state.cachedTrips = trips;
+        renderTripAnalytics(trips);
+        renderTripsList(trips);
+    }
+
+    window.xmapsTrips = {
+        refresh: refreshTripsModal,
+        list: () => mapStore.listTrips(),
+        getAnalytics: (period) => window.XMapsTripHistory
+            ? window.XMapsTripHistory.computeAnalytics(state.cachedTrips, period || state.tripPeriod)
+            : null,
+        exportCsv: () => window.XMapsTripHistory ? window.XMapsTripHistory.tripsToCsv(state.cachedTrips) : '',
+        exportGpx: (trip) => window.XMapsTripHistory ? window.XMapsTripHistory.tripToGpx(trip) : '',
+        clearOverlay: clearRecordedTripLayer
+    };
+
+    function recenterMapFromAction() {
+        if (state.uiMode === 'nav') {
+            state.navFollowCamera = true;
+            if ($('btn-nav-recenter')) $('btn-nav-recenter').classList.add('hidden');
+            if (typeof followCamera === 'function' && typeof cameraTarget === 'function') {
+                followCamera(cameraTarget());
+            } else if (state.lastFix && map) {
+                map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 17));
+            }
+            return true;
+        }
+        if (state.lastFix && map) {
+            map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 16));
+            return true;
+        }
+        showToast('Waiting for GNSS location');
+        return false;
+    }
+
+    function setVoiceUiState(listening, statusLabel, transcriptText) {
+        const badge = $('voice-status-badge');
+        const btn = $('btn-voice-listen');
+        if (badge) {
+            badge.textContent = statusLabel || (listening ? 'Listening...' : 'Tap Mic to Speak');
+            badge.className = `status-pill ${listening ? 'status-downloading' : 'status-ready'}`;
+        }
+        if (btn) {
+            btn.textContent = listening ? 'Stop Listening' : 'Tap to Speak (Single Shot)';
+            btn.classList.toggle('btn-voice-active', Boolean(listening));
+        }
+        if ($('btn-nav-mic')) $('btn-nav-mic').classList.toggle('btn-voice-active', Boolean(listening));
+        if ($('btn-voice-search')) $('btn-voice-search').classList.toggle('btn-voice-active', Boolean(listening));
+        if (transcriptText !== undefined && $('voice-transcript-box')) {
+            $('voice-transcript-box').textContent = transcriptText;
+        }
+    }
+
+    function clearVoiceEndConfirm() {
+        state.pendingVoiceEndConfirm = false;
+        if ($('voice-confirm-bar')) $('voice-confirm-bar').classList.add('hidden');
+    }
+
+    function ensureSpeechController() {
+        if (speechController || !window.XMapsVoiceCommands?.createSpeechController) return speechController;
+        const nativeSpeech = window.Capacitor?.Plugins?.XMapsSpeech || null;
+        const webCtor = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
+        speechController = window.XMapsVoiceCommands.createSpeechController({
+            nativePlugin: nativeSpeech,
+            webRecognitionCtor: webCtor,
+            onState: ({ listening }) => {
+                setVoiceUiState(listening, listening ? 'Listening (Single Shot)...' : 'Tap Mic to Speak');
+            },
+            onPartial: (text) => {
+                setVoiceUiState(true, 'Listening...', text);
+            },
+            onResult: (text) => {
+                setVoiceUiState(false, 'Recognized', text || 'Nothing captured');
+                if (text) executeVoiceText(text);
+                else showToast('No speech matched');
+            },
+            onError: (msg) => {
+                setVoiceUiState(false, 'Unavailable', msg);
+                showToast(msg);
+            }
+        });
+        return speechController;
+    }
+
+    async function refreshVoiceDisclosure() {
+        const ctrl = ensureSpeechController();
+        if (!ctrl || !$('voice-disclosure-box')) return null;
+        const info = await ctrl.getCapabilities();
+        $('voice-disclosure-box').textContent = info.disclosure;
+        return info;
+    }
+
+    async function openVoiceModal(autoListen = false) {
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if ($('voice-modal')) $('voice-modal').classList.remove('hidden');
+        await refreshVoiceDisclosure();
+        if (autoListen) {
+            const ctrl = ensureSpeechController();
+            if (ctrl) await ctrl.start(state.voiceLang);
+        }
+    }
+
+    async function closeVoiceModal() {
+        if (speechController) await speechController.stop();
+        clearVoiceEndConfirm();
+        if ($('voice-modal')) $('voice-modal').classList.add('hidden');
+    }
+
+    async function confirmAndEndNavigationFromVoice() {
+        clearVoiceEndConfirm();
+        if (speechController) await speechController.stop();
+        if ($('voice-modal')) $('voice-modal').classList.add('hidden');
+        if (state.uiMode !== 'nav') {
+            showToast('No active navigation to end');
+            return false;
+        }
+        await exitTurnByTurnNavigation();
+        showToast('Navigation ended');
+        return true;
+    }
+
+    async function executeVoiceText(rawText) {
+        const vc = window.XMapsVoiceCommands;
+        if (!vc) return { action: 'unsupported' };
+        const cmd = vc.parseVoiceCommand(rawText, {
+            lang: state.voiceLang,
+            hasPendingEndConfirm: state.pendingVoiceEndConfirm
+        });
+
+        if (cmd.action === 'empty') {
+            showToast('Enter or speak a destination or command');
+            return cmd;
+        }
+        if (cmd.action === 'clarify') {
+            const msg = cmd.reason === 'missing_stop_query'
+                ? 'Specify stop name, e.g. "Add stop Central Mall"'
+                : 'Specify a destination name to search';
+            setVoiceUiState(false, 'Needs Details', msg);
+            showToast(msg);
+            return cmd;
+        }
+        if (cmd.action === 'confirm_end') {
+            await confirmAndEndNavigationFromVoice();
+            return cmd;
+        }
+        if (cmd.action === 'cancel_end') {
+            clearVoiceEndConfirm();
+            setVoiceUiState(false, 'Cancelled', 'Continuing navigation');
+            showToast('Navigation continues');
+            return cmd;
+        }
+        if (cmd.action === 'end_nav') {
+            if (state.uiMode !== 'nav') {
+                setVoiceUiState(false, 'Idle', 'No active navigation to end');
+                showToast('No active navigation to end');
+                return cmd;
+            }
+            state.pendingVoiceEndConfirm = true;
+            if ($('voice-confirm-text')) $('voice-confirm-text').textContent = 'End active navigation? Say yes or tap End Navigation.';
+            if ($('voice-confirm-bar')) $('voice-confirm-bar').classList.remove('hidden');
+            if ($('voice-modal')) $('voice-modal').classList.remove('hidden');
+            if (state.voiceEnabled) speakText('Confirm ending navigation?');
+            return cmd;
+        }
+        if (cmd.action === 'mute') {
+            state.voiceEnabled = false;
+            if ($('setting-voice')) $('setting-voice').checked = false;
+            saveSettings();
+            updateVoiceIcons();
+            silenceSpeech();
+            await closeVoiceModal();
+            showToast('Voice guidance muted');
+            return cmd;
+        }
+        if (cmd.action === 'unmute') {
+            state.voiceEnabled = true;
+            if ($('setting-voice')) $('setting-voice').checked = true;
+            saveSettings();
+            updateVoiceIcons();
+            await closeVoiceModal();
+            speakText('Voice guidance enabled');
+            showToast('Voice guidance enabled');
+            return cmd;
+        }
+        if (cmd.action === 'recenter') {
+            await closeVoiceModal();
+            recenterMapFromAction();
+            showToast('Map recentered');
+            return cmd;
+        }
+        if (cmd.action === 'home' || cmd.action === 'work') {
+            await closeVoiceModal();
+            await navigateToAnchor(cmd.action);
+            return cmd;
+        }
+        if (cmd.action === 'select_route') {
+            if (!state.routes.length || cmd.routeIndex >= state.routes.length) {
+                showToast(`Route ${cmd.routeIndex + 1} unavailable`);
+                return cmd;
+            }
+            selectRouteOption(cmd.routeIndex);
+            await closeVoiceModal();
+            showToast(`Selected route ${cmd.routeIndex + 1}`);
+            return cmd;
+        }
+        if (cmd.action === 'start_nav') {
+            if (!state.routes.length || !state.selectedDest) {
+                showToast('Select a destination and route first');
+                return cmd;
+            }
+            await closeVoiceModal();
+            await startTurnByTurnNavigation();
+            return cmd;
+        }
+        if (cmd.action === 'add_stop') {
+            await closeVoiceModal();
+            state.pickTarget = 'stop';
+            state.editingStopIdx = null;
+            if ($('search-input')) $('search-input').value = cmd.query;
+            if ($('btn-clear-search')) $('btn-clear-search').classList.remove('hidden');
+            const matches = await searchPlaces(cmd.query);
+            if (matches.length) {
+                selectPlaceFromList(matches[0]);
+            } else {
+                updateAnchorShortcuts();
+                if ($('search-modal')) $('search-modal').classList.remove('hidden');
+                showToast(`No exact stop match for "${cmd.query}"`);
+            }
+            return cmd;
+        }
+        if (cmd.action === 'search') {
+            await closeVoiceModal();
+            state.pickTarget = 'destination';
+            state.assignAnchorRole = null;
+            if ($('search-input')) $('search-input').value = cmd.query;
+            if ($('btn-clear-search')) $('btn-clear-search').classList.remove('hidden');
+            const matches = await searchPlaces(cmd.query);
+            if (cmd.autoNavigate && matches.length) {
+                selectPlaceFromList(matches[0]);
+            } else {
+                updateAnchorShortcuts();
+                if ($('search-modal')) $('search-modal').classList.remove('hidden');
+            }
+            return cmd;
+        }
+        return cmd;
+    }
+
+    window.xmapsVoice = {
+        parse: (t, opts) => window.XMapsVoiceCommands ? window.XMapsVoiceCommands.parseVoiceCommand(t, { lang: state.voiceLang, hasPendingEndConfirm: state.pendingVoiceEndConfirm, ...(opts || {}) }) : null,
+        runText: executeVoiceText,
+        setLanguage: (lang) => {
+            if (!window.XMapsVoiceCommands) return state.voiceLang;
+            state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(lang);
+            if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+            saveSettings();
+            return state.voiceLang;
+        },
+        openModal: openVoiceModal,
+        startListening: () => ensureSpeechController()?.start(state.voiceLang),
+        stopListening: () => ensureSpeechController()?.stop(),
+        getStatus: () => ({
+            language: state.voiceLang,
+            listening: Boolean(speechController && speechController.isListening()),
+            pendingEndConfirm: state.pendingVoiceEndConfirm
+        })
+    };
 
     async function startRegionDownload(lat, lon, name, radiusMeters, id = null) {
         if (!state.online) {
@@ -1968,6 +3708,8 @@
         const bar = $('offline-dl-bar');
         const status = $('offline-dl-status');
         progWrap.classList.remove('hidden');
+        bar.classList.add('indeterminate');
+        bar.style.width = '40%';
         $('btn-download-region').disabled = true;
 
         try {
@@ -1977,22 +3719,33 @@
                 lat,
                 lon,
                 radiusMeters,
+                overwrite: Boolean(id),
                 signal: state.dlAbortController.signal,
-                onProgress: (pct, msg) => {
-                    bar.style.width = `${pct}%`;
+                onProgress: (pct, msg, meta) => {
+                    if (meta?.regionId) state.activeDownloadRegionId = meta.regionId;
+                    if (meta?.indeterminate || !Number.isFinite(pct)) {
+                        bar.classList.add('indeterminate');
+                        bar.style.width = '40%';
+                    } else {
+                        bar.classList.remove('indeterminate');
+                        bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+                    }
                     status.textContent = msg;
                 }
             });
             activateLocalRegion(record, false);
+            state.offlinePickCenter = null;
             showToast(`Saved ${record.name}`);
-            await refreshOfflineModal();
         } catch (err) {
             if (err.name === 'AbortError') showToast('Download cancelled');
             else showToast(err.message || 'Download failed');
         } finally {
             state.dlAbortController = null;
+            state.activeDownloadRegionId = null;
+            bar.classList.remove('indeterminate');
             progWrap.classList.add('hidden');
             $('btn-download-region').disabled = false;
+            await refreshOfflineModal();
         }
     }
 
@@ -2060,6 +3813,8 @@
         const clearRecentBtn = $('btn-clear-recent');
 
         if (filter === 'recent') {
+            if ($('saved-tools-bar')) $('saved-tools-bar').classList.add('hidden');
+            if ($('saved-collections-panel')) $('saved-collections-panel').classList.add('hidden');
             const recents = mergeRecentPlaces();
             if (clearRecentBtn) clearRecentBtn.classList.toggle('hidden', recents.length === 0);
             if (!recents.length) {
@@ -2070,8 +3825,19 @@
             return;
         }
 
+        if ($('saved-tools-bar')) $('saved-tools-bar').classList.remove('hidden');
+        if ($('saved-collections-panel')) {
+            $('saved-collections-panel').classList.toggle('hidden', filter !== 'collections');
+            if (filter === 'collections') renderCollectionsList();
+        }
         if (clearRecentBtn) clearRecentBtn.classList.add('hidden');
-        const places = filter === 'favourites' ? mapStore.getFavouritePlaces() : mapStore.getSavedPlaces();
+        const colFilter = filter === 'collections' ? state.activeCollectionId : null;
+        const places = mapStore.querySavedPlaces({
+            filter: filter === 'collections' ? 'all' : filter,
+            collectionId: colFilter,
+            query: state.savedSearchQuery,
+            sortBy: state.savedSortBy
+        });
         if (!places.length) {
             list.innerHTML = filter === 'favourites'
                 ? '<div class="empty-state">Tap Favourite on any place to star it here.</div>'
@@ -2079,6 +3845,9 @@
             return;
         }
 
+        const starSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+        const editSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+        const delSvg = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         places.forEach(p => {
             const row = document.createElement('div');
             row.className = 'saved-row-item';
@@ -2091,9 +3860,9 @@
                 </button>
                 <div class="saved-row-actions">
                     <span class="result-badge"></span>
-                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">★</button>
-                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">✎</button>
-                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">✕</button>
+                    <button type="button" class="mini-icon-btn btn-row-fav${isFav ? ' active' : ''}" aria-label="${isFav ? 'Remove favourite' : 'Add favourite'}">${starSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-row-rename" aria-label="Rename place">${editSvg}</button>
+                    <button type="button" class="mini-icon-btn btn-row-delete" aria-label="Delete saved place">${delSvg}</button>
                 </div>
             `;
             row.querySelector('.result-title').textContent = p.name;
@@ -2117,6 +3886,155 @@
             list.appendChild(row);
         });
     }
+
+    function collectionIconSvg(iconName) {
+        const v = 'viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+        if (iconName === 'star') return `<svg ${v}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+        if (iconName === 'work') return `<svg ${v}><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>`;
+        if (iconName === 'medical') return `<svg ${v}><path d="M12 5v14M5 12h14"/></svg>`;
+        if (iconName === 'travel') return `<svg ${v}><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+        return `<svg ${v}><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`;
+    }
+
+    function renderCollectionsList() {
+        const list = $('saved-collections-list');
+        if (!list) return;
+        const cols = mapStore.getCollections();
+        list.innerHTML = '';
+        if (!cols.length) {
+            list.innerHTML = '<div class="empty-state">Create a custom list to organize places offline.</div>';
+            return;
+        }
+        cols.forEach(col => {
+            const count = mapStore.querySavedPlaces({ collectionId: col.id }).length;
+            const active = state.activeCollectionId === col.id;
+            const card = document.createElement('div');
+            card.className = 'region-card';
+            card.innerHTML = `
+                <div class="region-head">
+                    <span class="region-icon">${collectionIconSvg(col.icon)}</span>
+                    <span class="region-name"></span>
+                    <span class="result-badge">${count} places</span>
+                </div>
+                <div class="region-actions">
+                    <button class="btn-outline-sm" data-act="select" type="button">${active ? 'All Lists' : 'Filter'}</button>
+                    <button class="btn-outline-sm" data-act="export" type="button">Export</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                </div>
+            `;
+            card.querySelector('.region-name').textContent = col.name;
+            card.querySelector('[data-act="select"]').addEventListener('click', () => {
+                state.activeCollectionId = active ? null : col.id;
+                renderSavedModal('collections');
+            });
+            card.querySelector('[data-act="export"]').addEventListener('click', () => {
+                exportSavedPlacesFormat('geojson', col);
+            });
+            card.querySelector('[data-act="rename"]').addEventListener('click', () => {
+                const next = $('collection-name-input') ? $('collection-name-input').value.trim() : '';
+                if (!next) {
+                    showToast('Enter new name in box then tap Rename');
+                    return;
+                }
+                mapStore.renameCollection(col.id, next);
+                if ($('collection-name-input')) $('collection-name-input').value = '';
+                renderSavedModal('collections');
+                showToast(`Renamed list to ${next}`);
+            });
+            card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                mapStore.deleteCollection(col.id);
+                if (state.activeCollectionId === col.id) state.activeCollectionId = null;
+                renderSavedModal('collections');
+                showToast('Collection deleted (places kept)');
+            });
+            list.appendChild(card);
+        });
+    }
+
+    function previewPlacesImportText(text, filenameHint = '') {
+        const io = window.XMapsCollectionsIo;
+        if (!io) return null;
+        const preview = io.previewPlacesImport(text, filenameHint, mapStore.getSavedPlaces());
+        state.pendingImportPreview = preview;
+        if ($('saved-import-summary')) {
+            $('saved-import-summary').textContent = `${preview.format.toUpperCase()}: ${preview.validPlaces.length} new, ${preview.duplicates.length} duplicate(s) skipped, ${preview.invalidCount} invalid.`;
+        }
+        const sel = $('saved-import-collection');
+        if (sel) {
+            sel.innerHTML = '';
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = 'No collection (Saved Places)';
+            sel.appendChild(noneOpt);
+            mapStore.getCollections().forEach(c => {
+                const opt = document.createElement('option');
+                opt.value = c.id;
+                opt.textContent = c.name;
+                sel.appendChild(opt);
+            });
+            if (state.activeCollectionId) sel.value = state.activeCollectionId;
+        }
+        if ($('saved-import-preview')) $('saved-import-preview').classList.remove('hidden');
+        return preview;
+    }
+
+    function commitPendingImport(overrideCollectionId = null) {
+        if (!state.pendingImportPreview) return { importedCount: 0, skippedDuplicates: 0 };
+        const selVal = $('saved-import-collection') ? $('saved-import-collection').value : '';
+        const colId = overrideCollectionId || selVal || null;
+        const res = mapStore.importValidatedPlaces(state.pendingImportPreview.validPlaces, {
+            skipDuplicates: true,
+            collectionId: colId
+        });
+        state.pendingImportPreview = null;
+        if ($('saved-import-preview')) $('saved-import-preview').classList.add('hidden');
+        renderSavedModal();
+        showToast(`Imported ${res.importedCount} places (${res.skippedDuplicates} duplicates skipped)`);
+        return res;
+    }
+
+    function exportSavedPlacesFormat(format = 'geojson', collectionObj = null) {
+        const io = window.XMapsCollectionsIo;
+        if (!io) return '';
+        const col = collectionObj || (state.activeCollectionId ? mapStore.getCollections().find(c => c.id === state.activeCollectionId) : null);
+        const places = mapStore.querySavedPlaces({
+            filter: state.savedFilter === 'favourites' ? 'favourites' : 'all',
+            collectionId: col ? col.id : null,
+            query: state.savedSearchQuery,
+            sortBy: state.savedSortBy
+        });
+        if (!places.length) {
+            showToast('No places to export');
+            return '';
+        }
+        const title = col ? col.name : 'X MAPS Saved Places';
+        const slug = col ? col.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') : 'saved_places';
+        if (format === 'gpx') {
+            const out = io.placesToGpx(places, title);
+            downloadTextFile(`xmaps-${slug}.gpx`, 'application/gpx+xml', out);
+            showToast(`Exported ${places.length} places to GPX`);
+            return out;
+        }
+        if (format === 'csv') {
+            const out = io.placesToCsv(places);
+            downloadTextFile(`xmaps-${slug}.csv`, 'text/csv;charset=utf-8', out);
+            showToast(`Exported ${places.length} places to CSV`);
+            return out;
+        }
+        const out = io.placesToGeoJson(places, title);
+        downloadTextFile(`xmaps-${slug}.geojson`, 'application/geo+json', out);
+        showToast(`Exported ${places.length} places to GeoJSON`);
+        return out;
+    }
+
+    window.xmapsSavedIo = {
+        previewImport: previewPlacesImportText,
+        commitImport: commitPendingImport,
+        exportPlaces: exportSavedPlacesFormat,
+        collections: () => mapStore.getCollections(),
+        collectionIconSvg
+    };
 
     function bindEvents() {
         $('btn-open-search').addEventListener('click', () => {
@@ -2178,13 +4096,73 @@
         });
 
         $('btn-recenter').addEventListener('click', () => {
-            if (state.lastFix) {
-                map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 16));
-            } else {
-                showToast('Waiting for GNSS location');
+            if (!recenterMapFromAction()) {
                 checkPermissionsAndCapabilities();
             }
         });
+
+        if ($('btn-voice-search')) {
+            $('btn-voice-search').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-search-modal-voice')) {
+            $('btn-search-modal-voice').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-nav-mic')) {
+            $('btn-nav-mic').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-close-voice')) {
+            $('btn-close-voice').addEventListener('click', () => closeVoiceModal());
+        }
+        if ($('voice-lang-select')) {
+            $('voice-lang-select').addEventListener('change', (e) => {
+                window.xmapsVoice.setLanguage(e.target.value);
+                refreshVoiceDisclosure();
+            });
+        }
+        if ($('btn-voice-listen')) {
+            $('btn-voice-listen').addEventListener('click', async () => {
+                const ctrl = ensureSpeechController();
+                if (!ctrl) return;
+                if (ctrl.isListening()) await ctrl.stop();
+                else await ctrl.start(state.voiceLang);
+            });
+        }
+        if ($('btn-voice-run-text')) {
+            $('btn-voice-run-text').addEventListener('click', async () => {
+                const val = $('voice-fallback-input') ? $('voice-fallback-input').value : '';
+                if (!val.trim()) {
+                    showToast('Enter a command or destination');
+                    return;
+                }
+                if ($('voice-fallback-input')) $('voice-fallback-input').value = '';
+                await executeVoiceText(val);
+            });
+        }
+        if ($('voice-fallback-input')) {
+            $('voice-fallback-input').addEventListener('keydown', async (e) => {
+                if (e.key === 'Enter') {
+                    const val = $('voice-fallback-input').value;
+                    if (!val.trim()) return;
+                    $('voice-fallback-input').value = '';
+                    await executeVoiceText(val);
+                }
+            });
+        }
+        document.querySelectorAll('.voice-hint-chip').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const cmd = btn.dataset.cmd || '';
+                if (cmd) executeVoiceText(cmd);
+            });
+        });
+        if ($('btn-voice-confirm-no')) {
+            $('btn-voice-confirm-no').addEventListener('click', () => {
+                clearVoiceEndConfirm();
+                setVoiceUiState(false, 'Cancelled', 'Navigation continues');
+            });
+        }
+        if ($('btn-voice-confirm-yes')) {
+            $('btn-voice-confirm-yes').addEventListener('click', () => confirmAndEndNavigationFromVoice());
+        }
 
         $('btn-directions-fab').addEventListener('click', () => {
             if (state.selectedDest) openRouteSelection(true);
@@ -2271,6 +4249,7 @@
             btn.addEventListener('click', () => {
                 state.navMode = btn.dataset.mode;
                 document.querySelectorAll('.mode-tab').forEach(b => b.classList.toggle('active', b === btn));
+                syncRoutePrefControls();
                 computeRoutes();
             });
         });
@@ -2310,15 +4289,36 @@
             tab.addEventListener('click', () => {
                 const t = tab.dataset.tab;
                 document.querySelectorAll('.bottom-tab').forEach(b => b.classList.toggle('active', b === tab));
+                state.activeTab = t;
                 if (t === 'saved') {
                     renderSavedModal();
                     $('saved-modal').classList.remove('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                 } else if (t === 'offline') {
                     $('offline-modal').classList.remove('hidden');
+                    $('saved-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                     refreshOfflineModal();
+                } else if (t === 'trips') {
+                    $('saved-modal').classList.add('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.remove('hidden');
+                    refreshTripsModal();
+                } else if (t === 'settings') {
+                    $('saved-modal').classList.add('hidden');
+                    $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    syncDiagnostics(state.lastEstimate);
+                    if ($('settings-modal')) $('settings-modal').classList.remove('hidden');
                 } else {
                     $('saved-modal').classList.add('hidden');
                     $('offline-modal').classList.add('hidden');
+                    if ($('trips-modal')) $('trips-modal').classList.add('hidden');
+                    if ($('settings-modal')) $('settings-modal').classList.add('hidden');
                 }
             });
         });
@@ -2327,15 +4327,174 @@
             $('offline-modal').classList.remove('hidden');
             refreshOfflineModal();
         });
-        $('btn-close-offline').addEventListener('click', () => $('offline-modal').classList.add('hidden'));
+        $('btn-close-offline').addEventListener('click', () => {
+            $('offline-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
+        });
         $('btn-close-saved').addEventListener('click', () => {
             state.renameTargetId = null;
             if ($('saved-rename-bar')) $('saved-rename-bar').classList.add('hidden');
             $('saved-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
         });
+        if ($('btn-close-trips')) {
+            $('btn-close-trips').addEventListener('click', () => {
+                $('trips-modal').classList.add('hidden');
+                clearTripsConfirm();
+                setActiveBottomTab('explore');
+            });
+        }
+        document.querySelectorAll('.trip-period-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.tripPeriod = btn.dataset.period || 'daily';
+                document.querySelectorAll('.trip-period-btn').forEach(b => b.classList.toggle('active', b === btn));
+                renderTripAnalytics(state.cachedTrips);
+            });
+        });
+        if ($('trip-search-input')) {
+            $('trip-search-input').addEventListener('input', (e) => {
+                state.tripQuery = e.target.value || '';
+                renderTripsList(state.cachedTrips);
+            });
+        }
+        if ($('trip-date-filter')) {
+            $('trip-date-filter').addEventListener('change', (e) => {
+                state.tripDateFilter = e.target.value || 'all';
+                renderTripsList(state.cachedTrips);
+            });
+        }
+        if ($('btn-clear-trip-overlay')) {
+            $('btn-clear-trip-overlay').addEventListener('click', () => {
+                clearRecordedTripLayer();
+                showToast('Recorded route track hidden');
+            });
+        }
+        if ($('btn-clear-trips')) {
+            $('btn-clear-trips').addEventListener('click', () => {
+                if (!state.cachedTrips.length) {
+                    showToast('No recorded trips to clear');
+                    return;
+                }
+                requestTripsConfirm({
+                    text: `Clear all ${state.cachedTrips.length} recorded trips?`,
+                    confirmLabel: 'Clear All',
+                    onConfirm: async () => {
+                        await mapStore.clearTrips();
+                        clearRecordedTripLayer();
+                        state.expandedTripId = null;
+                        await refreshTripsModal();
+                        showToast('Trip history cleared');
+                    }
+                });
+            });
+        }
+        if ($('btn-trips-confirm-no')) {
+            $('btn-trips-confirm-no').addEventListener('click', clearTripsConfirm);
+        }
+        if ($('btn-trips-confirm-yes')) {
+            $('btn-trips-confirm-yes').addEventListener('click', async () => {
+                const pending = state.pendingTripsConfirm;
+                clearTripsConfirm();
+                if (pending && typeof pending.onConfirm === 'function') {
+                    await pending.onConfirm();
+                }
+            });
+        }
+        if ($('btn-export-trips-csv')) {
+            $('btn-export-trips-csv').addEventListener('click', () => {
+                if (!window.XMapsTripHistory) return;
+                const toExport = window.XMapsTripHistory.filterTrips(state.cachedTrips, {
+                    query: state.tripQuery,
+                    dateFilter: state.tripDateFilter
+                });
+                if (!toExport.length) {
+                    showToast('No recorded trips to export');
+                    return;
+                }
+                const csv = window.XMapsTripHistory.tripsToCsv(toExport);
+                const stamp = new Date().toISOString().slice(0, 10);
+                downloadTextFile(`xmaps-trips-${stamp}.csv`, 'text/csv;charset=utf-8', csv);
+                showToast(`Exported ${toExport.length} trip(s) to CSV`);
+            });
+        }
+        if ($('setting-trip-recording')) {
+            $('setting-trip-recording').addEventListener('change', (e) => {
+                const next = mapStore.setTripSettings({ recordingEnabled: Boolean(e.target.checked) });
+                if (!next.recordingEnabled) {
+                    state.tripSession = null;
+                    persistNavigation().catch(() => {});
+                }
+                showToast(next.recordingEnabled ? 'Trip recording enabled' : 'Trip recording disabled');
+            });
+        }
+        if ($('setting-trip-retention')) {
+            $('setting-trip-retention').addEventListener('change', async (e) => {
+                const next = mapStore.setTripSettings({ retentionDays: Number(e.target.value) });
+                try {
+                    const pruned = await mapStore.pruneExpiredTrips();
+                    await refreshTripsModal();
+                    showToast(pruned.length > 0 ? `Retention updated (${pruned.length} expired trip(s) removed)` : `Retention set to ${next.retentionDays || 'Unlimited'} days`);
+                } catch { showToast('Unable to remove expired trips; please retry.'); }
+            });
+        }
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
             btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
         });
+        if ($('saved-search-input')) {
+            $('saved-search-input').addEventListener('input', (e) => {
+                state.savedSearchQuery = e.target.value || '';
+                renderSavedModal();
+            });
+        }
+        if ($('saved-sort-select')) {
+            $('saved-sort-select').addEventListener('change', (e) => {
+                state.savedSortBy = e.target.value || 'recent';
+                renderSavedModal();
+            });
+        }
+        if ($('btn-create-collection')) {
+            $('btn-create-collection').addEventListener('click', () => {
+                const name = $('collection-name-input') ? $('collection-name-input').value.trim() : '';
+                const icon = $('collection-icon-select') ? $('collection-icon-select').value : 'bookmark';
+                try {
+                    const col = mapStore.createCollection({ name, icon });
+                    if ($('collection-name-input')) $('collection-name-input').value = '';
+                    state.activeCollectionId = col.id;
+                    renderSavedModal('collections');
+                    showToast(`Created list ${col.name}`);
+                } catch (err) {
+                    showToast(err.message || 'Collection error');
+                }
+            });
+        }
+        if ($('btn-import-saved') && $('saved-import-file')) {
+            $('btn-import-saved').addEventListener('click', () => {
+                if (typeof $('saved-import-file').click === 'function') $('saved-import-file').click();
+            });
+            $('saved-import-file').addEventListener('change', async (e) => {
+                const file = e.target?.files?.[0];
+                if (!file) return;
+                try {
+                    if (file.size > window.XMapsCollectionsIo.MAX_IMPORT_CHARS) throw new Error('Import file is too large');
+                    const text = await file.text();
+                    previewPlacesImportText(text, file.name);
+                } catch (err) {
+                    showToast(err.message || 'Invalid places file');
+                }
+            });
+        }
+        if ($('btn-confirm-import')) {
+            $('btn-confirm-import').addEventListener('click', () => commitPendingImport());
+        }
+        if ($('btn-cancel-import')) {
+            $('btn-cancel-import').addEventListener('click', () => {
+                state.pendingImportPreview = null;
+                if ($('saved-import-preview')) $('saved-import-preview').classList.add('hidden');
+            });
+        }
+        if ($('btn-export-saved-geojson')) $('btn-export-saved-geojson').addEventListener('click', () => exportSavedPlacesFormat('geojson'));
+        if ($('btn-export-saved-gpx')) $('btn-export-saved-gpx').addEventListener('click', () => exportSavedPlacesFormat('gpx'));
+        if ($('btn-export-saved-csv')) $('btn-export-saved-csv').addEventListener('click', () => exportSavedPlacesFormat('csv'));
         $('btn-clear-recent').addEventListener('click', () => {
             mapStore.clearRecentDestinations();
             mapStore.clearRecentSearches();
@@ -2373,22 +4532,129 @@
         });
 
         $('btn-download-region').addEventListener('click', () => {
-            const c = map.getCenter();
+            const center = state.offlinePickCenter
+                ? { lat: state.offlinePickCenter.lat, lng: state.offlinePickCenter.lon }
+                : map.getCenter();
             const customName = $('offline-region-name').value.trim();
-            startRegionDownload(c.lat, c.lng, customName, state.selectedRadius);
+            startRegionDownload(center.lat, center.lng, customName, state.selectedRadius);
         });
         $('btn-cancel-download').addEventListener('click', () => {
+            if (state.activeDownloadRegionId) mapStore.cancelDownload(state.activeDownloadRegionId);
             if (state.dlAbortController) state.dlAbortController.abort();
         });
-        $('btn-clear-tile-cache').addEventListener('click', async () => {
-            await mapStore.clearTileCache();
-            await refreshOfflineModal();
-            showToast('Temporary tile cache cleared');
+        $('btn-clear-tile-cache').addEventListener('click', () => {
+            requestOfflineConfirm({
+                text: 'Clear all temporary cached map tiles?',
+                confirmLabel: 'Clear',
+                onConfirm: async () => {
+                    await mapStore.clearTileCache();
+                    await refreshOfflineModal();
+                    showToast('Temporary tile cache cleared');
+                }
+            });
+        });
+        if ($('offline-quota-select')) {
+            $('offline-quota-select').addEventListener('change', async (e) => {
+                const nextQuota = parseInt(e.target.value, 10);
+                if (Number.isFinite(nextQuota)) {
+                    await mapStore.setTotalQuotaBytes(nextQuota);
+                    await refreshOfflineModal();
+                    showToast(`Offline limit set to ${formatBytes(nextQuota)}`);
+                }
+            });
+        }
+        if ($('btn-select-on-map')) {
+            $('btn-select-on-map').addEventListener('click', () => {
+                state.selectingOnMap = true;
+                state.pickTarget = 'offline_center';
+                $('offline-modal').classList.add('hidden');
+                showToast('Tap map to choose offline region center');
+            });
+        }
+        if ($('btn-toggle-coverage')) {
+            $('btn-toggle-coverage').addEventListener('click', async () => {
+                state.showCoverageOverlay = !state.showCoverageOverlay;
+                await refreshOfflineModal();
+            });
+        }
+        if ($('btn-offline-confirm-no')) {
+            $('btn-offline-confirm-no').addEventListener('click', clearOfflineConfirm);
+        }
+        if ($('btn-offline-confirm-yes')) {
+            $('btn-offline-confirm-yes').addEventListener('click', async () => {
+                const pending = state.pendingOfflineConfirm;
+                clearOfflineConfirm();
+                if (pending && typeof pending.onConfirm === 'function') {
+                    await pending.onConfirm();
+                }
+            });
+        }
+        if ($('btn-offline-save-rename')) {
+            $('btn-offline-save-rename').addEventListener('click', async () => {
+                if (!state.offlineRenameId) return;
+                const nextName = $('offline-rename-input').value.trim();
+                if (!nextName) {
+                    showToast('Enter a valid name');
+                    return;
+                }
+                try {
+                    const updated = await mapStore.renameRegion(state.offlineRenameId, nextName);
+                    state.offlineRenameId = null;
+                    $('offline-rename-bar').classList.add('hidden');
+                    await refreshOfflineModal();
+                    showToast(`Renamed to ${updated.name}`);
+                } catch (err) {
+                    showToast(err.message || 'Rename failed');
+                }
+            });
+        }
+        if ($('btn-offline-cancel-rename')) {
+            $('btn-offline-cancel-rename').addEventListener('click', () => {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+            });
+        }
+
+        $('btn-open-settings').addEventListener('click', () => {
+            syncDiagnostics(state.lastEstimate);
+            $('settings-modal').classList.remove('hidden');
+        });
+        $('btn-close-settings').addEventListener('click', () => {
+            $('settings-modal').classList.add('hidden');
+            setActiveBottomTab('explore');
         });
 
-        $('btn-open-settings').addEventListener('click', () => $('settings-modal').classList.remove('hidden'));
-        $('btn-close-settings').addEventListener('click', () => $('settings-modal').classList.add('hidden'));
-
+        if ($('pref-fastest')) $('pref-fastest').addEventListener('click', () => updateRoutePrefs({ preference: 'fastest' }));
+        if ($('pref-shortest')) $('pref-shortest').addEventListener('click', () => updateRoutePrefs({ preference: 'shortest' }));
+        if ($('pref-avoid-tolls')) $('pref-avoid-tolls').addEventListener('click', () => updateRoutePrefs({ avoidTolls: !state.routePrefs.avoidTolls }));
+        if ($('pref-avoid-highways')) $('pref-avoid-highways').addEventListener('click', () => updateRoutePrefs({ avoidHighways: !state.routePrefs.avoidHighways }));
+        if ($('pref-avoid-ferries')) $('pref-avoid-ferries').addEventListener('click', () => updateRoutePrefs({ avoidFerries: !state.routePrefs.avoidFerries }));
+        if ($('pref-avoid-strict')) $('pref-avoid-strict').addEventListener('click', () => updateRoutePrefs({ avoidMode: state.routePrefs.avoidMode === 'strict' ? 'penalty' : 'strict' }));
+        if ($('setting-theme')) {
+            $('setting-theme').addEventListener('change', (e) => {
+                setThemeMode(e.target.value);
+            });
+        }
+        document.querySelectorAll('.theme-option').forEach(btn => {
+            btn.addEventListener('click', () => {
+                setThemeMode(btn.dataset.themeMode);
+            });
+        });
+        if ($('setting-overspeed-visual')) {
+            $('setting-overspeed-visual').addEventListener('change', (e) => {
+                updateSpeedPrefs({ enabled: e.target.checked });
+            });
+        }
+        if ($('setting-overspeed-audio')) {
+            $('setting-overspeed-audio').addEventListener('change', (e) => {
+                updateSpeedPrefs({ audioAlert: e.target.checked });
+            });
+        }
+        if ($('setting-overspeed-tolerance')) {
+            $('setting-overspeed-tolerance').addEventListener('change', (e) => {
+                updateSpeedPrefs({ toleranceKmh: Number(e.target.value) });
+            });
+        }
         $('setting-units').addEventListener('change', (e) => {
             state.units = e.target.value;
             saveSettings();
@@ -2406,6 +4672,81 @@
                 syncBackgroundNotification(s.maneuverIdx, s.distToManeuver, s.remaining, s.remainingDuration, state.lastEstimate, true);
             }
         });
+        if ($('btn-find-ev-chargers')) {
+            $('btn-find-ev-chargers').addEventListener('click', () => findEvChargersAlongRoute());
+        }
+        if ($('setting-fuel-type')) $('setting-fuel-type').addEventListener('change', (e) => updateVehicleProfile({ fuelType: e.target.value }));
+        if ($('setting-currency')) $('setting-currency').addEventListener('change', (e) => updateVehicleProfile({ currency: e.target.value }));
+        if ($('setting-efficiency')) $('setting-efficiency').addEventListener('change', (e) => updateVehicleProfile({ efficiencyKmPerUnit: e.target.value }));
+        if ($('setting-fuel-price')) $('setting-fuel-price').addEventListener('change', (e) => updateVehicleProfile({ fuelPricePerUnit: e.target.value }));
+        if ($('setting-ev-battery')) $('setting-ev-battery').addEventListener('change', (e) => updateVehicleProfile({ batteryCapacityKwh: e.target.value }));
+        if ($('setting-ev-soc')) $('setting-ev-soc').addEventListener('change', (e) => updateVehicleProfile({ currentSocPct: e.target.value }));
+        if ($('setting-ev-min-soc')) $('setting-ev-min-soc').addEventListener('change', (e) => updateVehicleProfile({ minArrivalSocPct: e.target.value }));
+        if ($('setting-ev-connector')) $('setting-ev-connector').addEventListener('change', (e) => updateVehicleProfile({ connectorType: e.target.value }));
+        if ($('setting-traffic-enabled')) $('setting-traffic-enabled').addEventListener('change', (e) => updateTrafficConfig({ enabled: e.target.checked }));
+        if ($('setting-traffic-endpoint')) $('setting-traffic-endpoint').addEventListener('change', (e) => updateTrafficConfig({ endpointUrl: e.target.value }));
+        if ($('setting-traffic-apikey')) $('setting-traffic-apikey').addEventListener('change', (e) => updateTrafficConfig({ apiKey: e.target.value }));
+        if ($('btn-accept-faster-route')) {
+            $('btn-accept-faster-route').addEventListener('click', () => {
+                if (Number.isInteger(state.fasterRouteCandidate)) {
+                    const nextIdx = state.fasterRouteCandidate;
+                    state.fasterRouteCandidate = null;
+                    if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+                    selectRouteOption(nextIdx);
+                    showToast(`Switched to faster route ${nextIdx + 1}`);
+                }
+            });
+        }
+        if ($('btn-dismiss-faster-route')) {
+            $('btn-dismiss-faster-route').addEventListener('click', () => {
+                state.fasterRouteCandidate = null;
+                if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+            });
+        }
+        if ($('setting-offline-auto-update')) {
+            $('setting-offline-auto-update').addEventListener('change', (e) => {
+                mapStore.setOfflineUpdatePrefs({ autoUpdateEnabled: e.target.checked });
+            });
+        }
+        if ($('setting-offline-wifi-only')) {
+            $('setting-offline-wifi-only').addEventListener('change', (e) => {
+                mapStore.setOfflineUpdatePrefs({ wifiOnly: e.target.checked });
+            });
+        }
+        if ($('setting-offline-update-days')) {
+            $('setting-offline-update-days').addEventListener('change', async (e) => {
+                mapStore.setOfflineUpdatePrefs({ maxAgeDays: Number(e.target.value) });
+                await refreshOfflineModal();
+            });
+        }
+        if ($('btn-check-region-updates')) {
+            $('btn-check-region-updates').addEventListener('click', async () => {
+                const res = await runSafeAutoOfflineUpdates(true);
+                if (res.skipped) showToast(`Update skipped: ${res.reason}`);
+                else showToast(`Updated ${res.updatedIds.length} region(s)${res.failedIds.length ? `, ${res.failedIds.length} failed` : ''}`);
+                await refreshOfflineModal();
+            });
+        }
+        if ($('setting-app-lang')) {
+            $('setting-app-lang').addEventListener('change', (e) => {
+                applyAppLanguage(e.target.value, true);
+            });
+        }
+        if ($('setting-tts-voice')) {
+            $('setting-tts-voice').addEventListener('change', async (e) => {
+                voicePrefs.voiceId = e.target.value || '';
+                persistVoicePrefs();
+                if (voicePrefs.voiceId && window.Capacitor?.Plugins?.XMapsTts) {
+                    await window.Capacitor.Plugins.XMapsTts.setVoice({ voiceId: voicePrefs.voiceId }).catch(() => {});
+                }
+            });
+        }
+        if ($('btn-tts-preview')) {
+            $('btn-tts-preview').addEventListener('click', () => {
+                const phrase = window.xmapsI18n.previewTts();
+                showToast(phrase);
+            });
+        }
         $('setting-step-length').addEventListener('change', (e) => {
             const val = parseFloat(e.target.value);
             if (Number.isFinite(val)) {
@@ -2434,14 +4775,103 @@
 
         window.addEventListener('online', () => updateNetworkBadge(true));
         window.addEventListener('offline', () => updateNetworkBadge(false));
+        if (typeof window.matchMedia === 'function') {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            const onMediaChange = () => {
+                if (state.themeMode === 'auto') resolveAndApplyTheme(false);
+            };
+            if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onMediaChange);
+            else if (typeof mq.addListener === 'function') mq.addListener(onMediaChange);
+        }
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
-                if (state.uiMode === 'nav') persistNavigation();
+                if (state.uiMode === 'nav') {
+                    persistNavigation();
+                } else if (engine) {
+                    engine.setBackgroundPaused(true);
+                    engine.setPowerProfile('idle');
+                }
             } else {
+                if (engine) {
+                    engine.setBackgroundPaused(false);
+                    engine.setPowerProfile(state.uiMode === 'nav' ? 'nav' : 'explore');
+                }
                 checkPermissionsAndCapabilities();
-                if (state.lastEstimate) handleEngineUpdate(state.lastEstimate);
+                if (state.themeMode === 'auto') resolveAndApplyTheme(false);
             }
         });
+
+        window.__xmapsHandleBack = () => {
+            if ($('layers-sheet') && !$('layers-sheet').classList.contains('hidden')) {
+                $('layers-sheet').classList.add('hidden');
+                return true;
+            }
+            if ($('offline-confirm-bar') && !$('offline-confirm-bar').classList.contains('hidden')) {
+                clearOfflineConfirm();
+                return true;
+            }
+            if ($('offline-rename-bar') && !$('offline-rename-bar').classList.contains('hidden')) {
+                state.offlineRenameId = null;
+                $('offline-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('saved-rename-bar') && !$('saved-rename-bar').classList.contains('hidden')) {
+                state.renameTargetId = null;
+                $('saved-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('voice-confirm-bar') && !$('voice-confirm-bar').classList.contains('hidden')) {
+                clearVoiceEndConfirm();
+                return true;
+            }
+            if ($('voice-modal') && !$('voice-modal').classList.contains('hidden')) {
+                closeVoiceModal();
+                return true;
+            }
+            if ($('trips-confirm-bar') && !$('trips-confirm-bar').classList.contains('hidden')) {
+                clearTripsConfirm();
+                return true;
+            }
+            if ($('trips-modal') && !$('trips-modal').classList.contains('hidden')) {
+                $('trips-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
+                return true;
+            }
+            if ($('offline-modal') && !$('offline-modal').classList.contains('hidden')) {
+                $('offline-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
+                return true;
+            }
+            if ($('saved-modal') && !$('saved-modal').classList.contains('hidden')) {
+                $('saved-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
+                return true;
+            }
+            if ($('search-modal') && !$('search-modal').classList.contains('hidden')) {
+                state.assignAnchorRole = null;
+                $('search-modal').classList.add('hidden');
+                return true;
+            }
+            if ($('settings-modal') && !$('settings-modal').classList.contains('hidden')) {
+                $('settings-modal').classList.add('hidden');
+                setActiveBottomTab('explore');
+                return true;
+            }
+            if (state.selectingOnMap) {
+                state.selectingOnMap = false;
+                state.pickTarget = 'destination';
+                return true;
+            }
+            if (state.uiMode === 'route') {
+                setUiMode(state.selectedDest ? 'destination' : 'explore');
+                return true;
+            }
+            if (state.uiMode === 'destination') {
+                setUiMode('explore');
+                return true;
+            }
+            return false;
+        };
     }
 
     async function bootstrap() {
@@ -2465,6 +4895,7 @@
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
         if (plugin) {
             plugin.addListener('networkChange', (ev) => updateNetworkBadge(ev.online));
+            plugin.addListener('carCommand', (ev) => handleAndroidAutoCommand(ev));
             plugin.addListener('providerState', (ev) => {
                 state.gpsProviderEnabled = Boolean(ev?.enabled);
                 if (state.nav) state.nav.interrupted = !state.gpsProviderEnabled;
@@ -2491,16 +4922,22 @@
             });
         }
 
-        await checkPermissionsAndCapabilities();
-        await engine.initModel();
-        if (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled) await selectVoice();
+        const voiceTask = (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled)
+            ? selectVoice()
+            : Promise.resolve();
+        const [, , , regions, previous] = await Promise.all([
+            checkPermissionsAndCapabilities(),
+            engine.initModel(),
+            voiceTask,
+            mapStore.listRegions({ validOnly: true }),
+            mapStore.getNavigation('last_navigation'),
+            mapStore.pruneExpiredTrips().catch(() => 0)
+        ]);
 
-        const regions = await mapStore.listRegions();
         if (regions.length && regions[0].data) {
             activateLocalRegion(regions[0], false);
         }
 
-        const previous = await mapStore.getNavigation('last_navigation');
         const restored = await restoreNavigation(previous);
         if (!restored) {
             await releaseNavigation(previous);
@@ -2510,6 +4947,7 @@
                 state.selectedOrigin = savedRoute.origin || null;
                 if (Array.isArray(savedRoute.stops)) state.stops = mapStore.normalizeStopList(savedRoute.stops);
                 if (savedRoute.optimizeStops !== undefined) state.optimizeStops = Boolean(savedRoute.optimizeStops);
+                if (savedRoute.routePrefs) updateRoutePrefs(savedRoute.routePrefs, false);
                 state.navMode = savedRoute.mode || 'driving';
                 state.routes = Array.isArray(savedRoute.routes) && savedRoute.routes.length
                     ? savedRoute.routes
