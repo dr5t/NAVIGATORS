@@ -2715,6 +2715,7 @@
                 <div class="region-actions">
                     <button class="btn-outline-sm" data-act="details" type="button">${isExpanded ? 'Hide Summary' : 'Summary'}</button>
                     <button class="btn-primary-sm" data-act="map" type="button"${hasTrack ? '' : ' disabled'}>Route</button>
+                    <button class="btn-outline-sm" data-act="gpx" type="button"${Array.isArray(trip.trackPoints) && trip.trackPoints.length ? '' : ' disabled'}>GPX</button>
                     <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
                 </div>
             `;
@@ -2728,6 +2729,17 @@
                 renderTripsList(state.cachedTrips);
             });
             card.querySelector('[data-act="map"]').addEventListener('click', () => viewRecordedTripOnMap(trip));
+            card.querySelector('[data-act="gpx"]').addEventListener('click', () => {
+                if (!window.XMapsTripHistory) return;
+                const gpx = window.XMapsTripHistory.tripToGpx(trip);
+                if (!gpx || !(trip.trackPoints || []).length) {
+                    showToast('No track points to export');
+                    return;
+                }
+                const slug = (trip.id || 'trip').replace(/[^a-zA-Z0-9_-]/g, '_');
+                downloadTextFile(`xmaps-${slug}.gpx`, 'application/gpx+xml', gpx);
+                showToast('GPX track exported locally');
+            });
             card.querySelector('[data-act="delete"]').addEventListener('click', () => {
                 requestTripsConfirm({
                     text: `Delete trip "${fromName} → ${toName}"?`,
@@ -2742,6 +2754,26 @@
             });
             container.appendChild(card);
         });
+    }
+
+    function downloadTextFile(filename, mimeType, content) {
+        window.__lastExportedFile = { filename, mimeType, content };
+        try {
+            if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function' || typeof document?.createElement !== 'function') {
+                return;
+            }
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            if (document.body && typeof document.body.appendChild === 'function') document.body.appendChild(a);
+            if (typeof a.click === 'function') a.click();
+            setTimeout(() => {
+                if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+                if (a && typeof a.remove === 'function') a.remove();
+            }, 250);
+        } catch {}
     }
 
     async function refreshTripsModal() {
@@ -2760,6 +2792,8 @@
         getAnalytics: (period) => window.XMapsTripHistory
             ? window.XMapsTripHistory.computeAnalytics(state.cachedTrips, period || state.tripPeriod)
             : null,
+        exportCsv: () => window.XMapsTripHistory ? window.XMapsTripHistory.tripsToCsv(state.cachedTrips) : '',
+        exportGpx: (trip) => window.XMapsTripHistory ? window.XMapsTripHistory.tripToGpx(trip) : '',
         clearOverlay: clearRecordedTripLayer
     };
 
@@ -3225,6 +3259,41 @@
                 }
             });
         }
+        if ($('btn-export-trips-csv')) {
+            $('btn-export-trips-csv').addEventListener('click', () => {
+                if (!window.XMapsTripHistory) return;
+                const toExport = window.XMapsTripHistory.filterTrips(state.cachedTrips, {
+                    query: state.tripQuery,
+                    dateFilter: state.tripDateFilter
+                });
+                if (!toExport.length) {
+                    showToast('No recorded trips to export');
+                    return;
+                }
+                const csv = window.XMapsTripHistory.tripsToCsv(toExport);
+                const stamp = new Date().toISOString().slice(0, 10);
+                downloadTextFile(`xmaps-trips-${stamp}.csv`, 'text/csv;charset=utf-8', csv);
+                showToast(`Exported ${toExport.length} trip(s) to CSV`);
+            });
+        }
+        if ($('setting-trip-recording')) {
+            $('setting-trip-recording').addEventListener('change', (e) => {
+                const next = mapStore.setTripSettings({ recordingEnabled: Boolean(e.target.checked) });
+                if (!next.recordingEnabled && state.tripSession) {
+                    state.tripSession = null;
+                    persistNavigation().catch(() => {});
+                }
+                showToast(next.recordingEnabled ? 'Trip recording enabled' : 'Trip recording disabled');
+            });
+        }
+        if ($('setting-trip-retention')) {
+            $('setting-trip-retention').addEventListener('change', async (e) => {
+                const next = mapStore.setTripSettings({ retentionDays: Number(e.target.value) });
+                const pruned = await mapStore.pruneExpiredTrips();
+                await refreshTripsModal();
+                showToast(pruned > 0 ? `Retention updated (${pruned} expired trip(s) removed)` : `Retention set to ${next.retentionDays || 'Unlimited'} days`);
+            });
+        }
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
             btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
         });
@@ -3545,7 +3614,8 @@
             engine.initModel(),
             voiceTask,
             mapStore.listRegions({ validOnly: true }),
-            mapStore.getNavigation('last_navigation')
+            mapStore.getNavigation('last_navigation'),
+            mapStore.pruneExpiredTrips().catch(() => 0)
         ]);
 
         if (regions.length && regions[0].data) {

@@ -318,6 +318,74 @@
         });
     }
 
+    function csvCell(val) {
+        if (val === null || val === undefined) return '';
+        const s = String(val);
+        if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+        return s;
+    }
+
+    function tripsToCsv(trips) {
+        const list = Array.isArray(trips) ? trips : [];
+        const header = [
+            'id', 'startedAt', 'endedAt', 'status', 'mode', 'origin', 'destination', 'stops',
+            'actualDistanceMeters', 'gnssDistanceMeters', 'drDistanceMeters',
+            'durationSec', 'outageDurationSec', 'avgSpeedMps', 'maxReliableSpeedMps'
+        ].join(',');
+        const rows = list.map(raw => {
+            const t = normalizeTripRecord(raw);
+            if (!t) return '';
+            const stops = (t.stops || []).map(s => s.name || '').filter(Boolean).join('; ');
+            return [
+                csvCell(t.id),
+                csvCell(t.startedAt),
+                csvCell(t.endedAt),
+                csvCell(t.status),
+                csvCell(t.mode),
+                csvCell(t.origin?.name || ''),
+                csvCell(t.destination?.name || ''),
+                csvCell(stops),
+                csvCell(Math.round(t.actualDistanceMeters * 100) / 100),
+                csvCell(Math.round(t.gnssDistanceMeters * 100) / 100),
+                csvCell(Math.round(t.drDistanceMeters * 100) / 100),
+                csvCell(Math.round(t.durationSec * 10) / 10),
+                csvCell(Math.round(t.outageDurationSec * 10) / 10),
+                csvCell(t.avgSpeedMps !== null ? Math.round(t.avgSpeedMps * 1000) / 1000 : ''),
+                csvCell(t.maxReliableSpeedMps !== null ? Math.round(t.maxReliableSpeedMps * 1000) / 1000 : '')
+            ].join(',');
+        }).filter(Boolean);
+        return [header, ...rows].join('\n');
+    }
+
+    function xmlEscape(val) {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
+    }
+
+    function tripToGpx(rawTrip) {
+        const t = normalizeTripRecord(rawTrip);
+        if (!t) return '';
+        const name = `${t.origin?.name || 'Origin'} -> ${t.destination?.name || 'Destination'}`;
+        const trkpts = (t.trackPoints || []).map(pt => {
+            const iso = pt[2] > 0 ? new Date(pt[2]).toISOString() : t.startedAt;
+            const src = pt[3] === 0 ? 'dr' : 'gnss';
+            return `      <trkpt lat="${pt[0].toFixed(6)}" lon="${pt[1].toFixed(6)}"><time>${xmlEscape(iso)}</time><extensions><source>${src}</source></extensions></trkpt>`;
+        }).join('\n');
+        return [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<gpx version="1.1" creator="X MAPS" xmlns="http://www.topografix.com/GPX/1/1">',
+            `  <metadata><name>${xmlEscape(name)}</name><time>${xmlEscape(t.startedAt)}</time></metadata>`,
+            `  <trk><name>${xmlEscape(name)}</name><type>${xmlEscape(t.mode)}</type><trkseg>`,
+            trkpts,
+            '    </trkseg></trk>',
+            '</gpx>'
+        ].join('\n');
+    }
+
     return {
         MAX_TRACK_POINTS,
         ALLOWED_RETENTION_DAYS,
@@ -326,6 +394,8 @@
         filterTrips,
         computeAnalytics,
         filterExpiredTrips,
+        tripsToCsv,
+        tripToGpx,
         createSession,
         recordStep,
         finalizeSession

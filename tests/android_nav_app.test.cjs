@@ -3426,3 +3426,87 @@ test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summari
     assert.equal(h.ctx.window.__xmapsHandleBack(), true);
     assert.equal(h.getEl('trips-modal').classList.contains('hidden'), true);
 });
+
+test('Trips PR4: offline CSV and GPX export escaping, opt-out mid-session cancellation, and retention pruning on change and startup', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    const now = Date.now();
+    await store.saveTrip({
+        id: 'trip_csv_1',
+        startedAt: new Date(now - 3600000).toISOString(),
+        endedAt: new Date(now - 3000000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home & "Gate"', lat: 12.9716, lon: 77.5946 },
+        destination: { name: 'Airport, T2', lat: 13.1986, lon: 77.7066 },
+        stops: [{ name: 'Coffee "Stop"' }],
+        actualDistanceMeters: 5200,
+        gnssDistanceMeters: 4800,
+        drDistanceMeters: 400,
+        durationSec: 600,
+        outageDurationSec: 30,
+        avgSpeedMps: 8.6667,
+        maxReliableSpeedMps: null,
+        trackPoints: [
+            [12.9716, 77.5946, now - 3600000, 1],
+            [13.0500, 77.6400, now - 3300000, 0]
+        ]
+    });
+    await store.saveTrip({
+        id: 'trip_expired_12d',
+        startedAt: new Date(now - 12 * 86400000).toISOString(),
+        endedAt: new Date(now - 12 * 86400000 + 300000).toISOString(),
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Old Start' },
+        destination: { name: 'Old End' },
+        actualDistanceMeters: 300,
+        gnssDistanceMeters: 300,
+        drDistanceMeters: 0,
+        durationSec: 300,
+        outageDurationSec: 0,
+        trackPoints: [[12.9, 77.5, now - 12 * 86400000, 1]]
+    });
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-export-trips-csv')._trigger('click');
+    const csvExport = h.ctx.window.__lastExportedFile;
+    assert.ok(csvExport && csvExport.filename.endsWith('.csv'));
+    assert.equal(csvExport.mimeType, 'text/csv;charset=utf-8');
+    const lines = csvExport.content.trim().split('\n');
+    assert.equal(lines.length, 3);
+    assert.ok(lines[0].includes('actualDistanceMeters,gnssDistanceMeters,drDistanceMeters'));
+    assert.ok(lines[1].includes('"Home & ""Gate"""'));
+    assert.ok(lines[1].includes('"Airport, T2"'));
+    assert.ok(lines[1].endsWith(','));
+
+    await h.getEl('trips-list').children[0].querySelector('[data-act="gpx"]')._trigger('click');
+    const gpxExport = h.ctx.window.__lastExportedFile;
+    assert.ok(gpxExport && gpxExport.filename.endsWith('.gpx'));
+    assert.ok(gpxExport.content.includes('Home &amp; &quot;Gate&quot;'));
+    assert.ok(gpxExport.content.includes('<trkpt lat="12.971600" lon="77.594600">'));
+    assert.ok(gpxExport.content.includes('<source>dr</source>'));
+
+    h.getEl('setting-trip-retention').value = '7';
+    await h.getEl('setting-trip-retention')._trigger('change', { target: { value: '7' } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.listTrips()).length, 1);
+
+    h.getEl('setting-trip-recording').checked = false;
+    await h.getEl('setting-trip-recording')._trigger('change', { target: { checked: false } });
+    assert.equal(store.getTripSettings().recordingEnabled, false);
+
+    await store.saveTrip({
+        id: 'trip_old_40d',
+        startedAt: new Date(now - 40 * 86400000).toISOString(),
+        endedAt: new Date(now - 40 * 86400000 + 200000).toISOString(),
+        actualDistanceMeters: 100
+    });
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 1);
+});
