@@ -770,7 +770,7 @@
             lastPuckLat = lat;
             lastPuckLon = lon;
             const icon = L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] });
-            userMarker = L.marker([lat, lon], { icon, interactive: false, zIndexOffset: 900 }).addTo(map);
+            userMarker = L.marker([lat, lon], { icon, interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(map);
             userMarker._xmapsHtml = html;
             map.setView([lat, lon], Math.max(map.getZoom(), 16));
         } else {
@@ -1076,7 +1076,7 @@
             lon
         };
         if (destMarker) map.removeLayer(destMarker);
-        destMarker = L.marker([lat, lon]).addTo(map);
+        destMarker = L.marker([lat, lon], { interactive: false, keyboard: false }).addTo(map);
         map.panTo([lat, lon], { animate: true });
 
         $('dest-title').textContent = state.selectedDest.name;
@@ -2474,7 +2474,7 @@
         }
         voice.reset();
         if (destMarker && map) map.removeLayer(destMarker);
-        if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
+        if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon], { interactive: false, keyboard: false }).addTo(map);
         setUiMode('nav');
         lastStopNavUiKey = '';
         renderRouteStopsList();
@@ -2632,7 +2632,7 @@
         } else if (state.uiMode === 'route') {
             state.selectedDest = item;
             if (destMarker) map.removeLayer(destMarker);
-            destMarker = L.marker([item.lat, item.lon]).addTo(map);
+            destMarker = L.marker([item.lat, item.lon], { interactive: false, keyboard: false }).addTo(map);
             openRouteSelection(true);
         } else {
             setDestination(item.lat, item.lon, item.name, item.address || 'Selected place');

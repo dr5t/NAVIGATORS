@@ -999,8 +999,12 @@ body.has-sheet .bottom-fabs {
     color: var(--blue-dark);
     font-size: 14px;
     font-weight: 600;
-    padding: 9px 16px;
-    border-radius: 22px;
+    min-height: 48px;
+    padding: 10px 16px;
+    border-radius: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     white-space: nowrap;
 }
@@ -1096,11 +1100,20 @@ body.has-sheet .bottom-fabs {
 
 #search-input {
     flex: 1;
+    min-height: 48px;
     border: none;
     outline: none;
     font-size: 16px;
     background: transparent;
     color: var(--text);
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+#search-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
 }
 
 .search-action-strip {
@@ -1503,7 +1516,8 @@ body.has-sheet .bottom-fabs {
 .num-input {
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 9px 11px;
+    padding: 10px 12px;
+    min-height: 48px;
     font-size: 14px;
     background: var(--bg);
     color: var(--text);
@@ -1829,9 +1843,13 @@ body.has-sheet .bottom-fabs {
 }
 
 .setting-row input[type="checkbox"] {
-    min-width: 24px;
-    min-height: 24px;
-    margin: 12px 0;
+    min-width: 48px;
+    min-height: 48px;
+    width: 48px;
+    height: 48px;
+    padding: 12px;
+    margin: 0;
+    box-sizing: border-box;
     cursor: pointer;
 }
 

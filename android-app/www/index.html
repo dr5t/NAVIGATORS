@@ -270,7 +270,7 @@
                 <button id="btn-close-search" class="icon-circle-btn" aria-label="Back">
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
-                <input id="search-input" type="search" placeholder="Search places, roads, or coordinates" autocomplete="off" enterkeyhint="search">
+                <input id="search-input" type="search" placeholder="Search places, roads, or coordinates" aria-label="Search destinations" title="Search destinations" autocomplete="off" enterkeyhint="search">
                 <button id="btn-clear-search" class="icon-circle-btn hidden" aria-label="Clear search">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
@@ -315,7 +315,7 @@
                 <button class="saved-tab-btn" data-saved-filter="recent" type="button" role="tab" aria-selected="false">Recent</button>
             </div>
             <div id="saved-tools-bar" class="saved-tools-bar">
-                <input id="saved-search-input" class="text-input" type="text" placeholder="Filter saved places" aria-label="Filter saved places">
+                <input id="saved-search-input" class="text-input" type="text" placeholder="Filter saved places" aria-label="Filter saved places" title="Filter saved places">
                 <select id="saved-sort-select" class="select-input compact-select" aria-label="Sort saved places">
                     <option value="recent">Recent</option>
                     <option value="name">A-Z</option>
@@ -408,7 +408,7 @@
                         <button id="btn-select-on-map" class="btn-outline-sm" type="button">Select on Map</button>
                     </div>
                     <label class="field-label" for="offline-region-name">Region Name</label>
-                    <input id="offline-region-name" class="text-input" type="text" placeholder="Current area">
+                    <input id="offline-region-name" class="text-input" type="text" placeholder="Current area" aria-label="Region name" title="Region name">
                     <div class="radius-row">
                         <button class="radius-chip" data-radius="1000" type="button">1 km</button>
                         <button class="radius-chip active" data-radius="2000" type="button">2 km</button>
@@ -570,7 +570,7 @@
                 <div class="card-block">
                     <label class="field-label" for="voice-fallback-input">Offline Typed Command Fallback</label>
                     <div class="voice-fallback-row">
-                        <input id="voice-fallback-input" class="text-input" type="text" placeholder="Type English/Hindi command or place" aria-label="Typed command fallback">
+                        <input id="voice-fallback-input" class="text-input" type="text" placeholder="Type English/Hindi command or place" aria-label="Typed command fallback" title="Typed command fallback">
                         <button id="btn-voice-run-text" class="btn-primary-sm" type="button">Run</button>
                     </div>
                     <div class="voice-hints-row">
