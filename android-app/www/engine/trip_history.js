@@ -78,6 +78,16 @@
         const maxReliableSpeedMps = (rawMax !== null && rawMax !== undefined && Number.isFinite(Number(rawMax)) && Number(rawMax) >= 0)
             ? Number(rawMax)
             : null;
+        const rawEstCost = raw.estimatedCost;
+        const estimatedCost = (rawEstCost !== null && rawEstCost !== undefined && Number.isFinite(Number(rawEstCost)) && Number(rawEstCost) >= 0)
+            ? Math.round(Number(rawEstCost) * 100) / 100
+            : null;
+        const rawActual = raw.actualExpense;
+        const actualExpense = (rawActual !== null && rawActual !== undefined && Number.isFinite(Number(rawActual)) && Number(rawActual) >= 0)
+            ? Math.round(Number(rawActual) * 100) / 100
+            : null;
+        const currency = typeof raw.currency === 'string' && raw.currency.trim() ? raw.currency.trim().toUpperCase() : 'INR';
+        const fuelType = typeof raw.fuelType === 'string' && raw.fuelType.trim() ? raw.fuelType.trim().toLowerCase() : null;
         return {
             id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `trip_${endedMs}`,
             startedAt: new Date(safeStartMs).toISOString(),
@@ -94,6 +104,10 @@
             outageDurationSec,
             avgSpeedMps,
             maxReliableSpeedMps,
+            estimatedCost,
+            actualExpense,
+            currency,
+            fuelType,
             trackPoints: normalizeTrackPoints(raw.trackPoints)
         };
     }
@@ -138,6 +152,8 @@
         let completedCount = 0;
         let endedCount = 0;
         let maxReliableSpeedMps = null;
+        let estimatedCostTotal = 0;
+        let actualExpenseTotal = 0;
 
         for (let i = 0; i < filtered.length; i++) {
             const t = filtered[i];
@@ -146,6 +162,8 @@
             drDistanceMeters += nonNeg(t.drDistanceMeters, 0);
             totalDurationSec += nonNeg(t.durationSec, 0);
             outageDurationSec += nonNeg(t.outageDurationSec, 0);
+            if (Number.isFinite(t.estimatedCost) && t.estimatedCost >= 0) estimatedCostTotal += t.estimatedCost;
+            if (Number.isFinite(t.actualExpense) && t.actualExpense >= 0) actualExpenseTotal += t.actualExpense;
             if (t.status === 'completed') completedCount++;
             else endedCount++;
             if (t.maxReliableSpeedMps !== null && t.maxReliableSpeedMps !== undefined && Number.isFinite(Number(t.maxReliableSpeedMps))) {
@@ -171,7 +189,9 @@
             totalDurationSec,
             outageDurationSec,
             avgSpeedMps,
-            maxReliableSpeedMps
+            maxReliableSpeedMps,
+            estimatedCostTotal: Math.round(estimatedCostTotal * 100) / 100,
+            actualExpenseTotal: Math.round(actualExpenseTotal * 100) / 100
         };
     }
 
@@ -330,7 +350,8 @@
         const header = [
             'id', 'startedAt', 'endedAt', 'status', 'mode', 'origin', 'destination', 'stops',
             'actualDistanceMeters', 'gnssDistanceMeters', 'drDistanceMeters',
-            'durationSec', 'outageDurationSec', 'avgSpeedMps', 'maxReliableSpeedMps'
+            'durationSec', 'outageDurationSec', 'avgSpeedMps', 'maxReliableSpeedMps',
+            'currency', 'fuelType', 'estimatedCost', 'actualExpense'
         ].join(',');
         const rows = list.map(raw => {
             const t = normalizeTripRecord(raw);
@@ -351,7 +372,11 @@
                 csvCell(Math.round(t.durationSec * 10) / 10),
                 csvCell(Math.round(t.outageDurationSec * 10) / 10),
                 csvCell(t.avgSpeedMps !== null ? Math.round(t.avgSpeedMps * 1000) / 1000 : ''),
-                csvCell(t.maxReliableSpeedMps !== null ? Math.round(t.maxReliableSpeedMps * 1000) / 1000 : '')
+                csvCell(t.maxReliableSpeedMps !== null ? Math.round(t.maxReliableSpeedMps * 1000) / 1000 : ''),
+                csvCell(t.currency || 'INR'),
+                csvCell(t.fuelType || ''),
+                csvCell(t.estimatedCost !== null ? t.estimatedCost : ''),
+                csvCell(t.actualExpense !== null ? t.actualExpense : '')
             ].join(',');
         }).filter(Boolean);
         return [header, ...rows].join('\n');

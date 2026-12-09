@@ -239,6 +239,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
@@ -1126,6 +1127,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
@@ -1324,6 +1326,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
@@ -3388,7 +3391,7 @@ test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summari
     await h.bottomTrips._trigger('click');
     await new Promise(r => setTimeout(r, 20));
     assert.equal(h.getEl('trips-modal').classList.contains('hidden'), false);
-    assert.equal(h.getEl('trips-stats-grid').children.length, 6);
+    assert.equal(h.getEl('trips-stats-grid').children.length, 7);
     assert.equal(h.getEl('trips-stats-grid').children[0].querySelector('.trip-stat-val').textContent, '1 (1 done)');
     assert.equal(h.getEl('trips-list').children.length, 2);
 
@@ -4090,4 +4093,102 @@ test('Collections & Import/Export: validates CSV/GPX/GeoJSON, previews duplicate
     store.deleteCollection(cols[0].id);
     assert.equal(store.getCollections().length, 0);
     assert.equal(store.getSavedPlaces().length, 4);
+});
+
+test('Fuel, EV Routing & Trip Cost: calculates fuel/EV estimates, discovers real OSM/offline EV chargers without fake occupancy, and separates estimated vs actual trip expenses', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const mid = { lat: 12.9738, lon: 77.5946 };
+    const dest = { name: 'Airport East', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: true,
+        fetchImpl: async (url) => {
+            if (String(url).includes('overpass-api.de')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        elements: [{
+                            lat: mid.lat,
+                            lon: mid.lon + 0.0005,
+                            tags: { name: 'Bescom Fast Hub', 'socket:ccs2': '2', 'socket:ccs2:output': '60 kW' }
+                        }]
+                    })
+                };
+            }
+            if (String(url).includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [{
+                            distance: 150000,
+                            duration: 7200,
+                            geometry: { coordinates: [[origin.lon, origin.lat], [mid.lon, mid.lat], [dest.lon, dest.lat]] },
+                            legs: [{ steps: [{ name: 'NH44', distance: 150000, duration: 7200, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                        }]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+
+    const ve = h.ctx.window.XMapsVehicleEnergy;
+    const cngEst = ve.estimateRouteEnergyAndCost(22000, { fuelType: 'cng', efficiencyKmPerUnit: 22, fuelPricePerUnit: 78, currency: 'INR' }, 'driving');
+    assert.equal(cngEst.unitLabel, 'kg');
+    assert.equal(cngEst.estimatedCost, 78);
+    assert.equal(ve.estimateRouteEnergyAndCost(22000, { fuelType: 'petrol' }, 'walking').applicable, false);
+
+    h.getEl('setting-fuel-type').value = 'electric';
+    await h.getEl('setting-fuel-type')._trigger('change', { target: { value: 'electric' } });
+    h.getEl('setting-ev-soc').value = '30';
+    await h.getEl('setting-ev-soc')._trigger('change', { target: { value: '30' } });
+    assert.equal(h.getEl('ev-profile-fields').classList.contains('hidden'), false);
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'East');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    assert.equal(h.getEl('route-energy-summary').classList.contains('hidden'), false);
+    assert.ok(h.getEl('route-energy-summary').textContent.includes('kWh'));
+    assert.ok(h.getEl('route-energy-summary').textContent.includes('Charging stop recommended'));
+
+    const stations = await h.ctx.window.xmapsEnergy.findEvChargers();
+    assert.equal(stations.length, 1);
+    assert.equal(stations[0].powerKw, 60);
+    assert.ok(stations[0].availabilityStatus.includes('Unknown'));
+    await h.getEl('ev-chargers-list').children[0].querySelector('[data-act="add-ev"]')._trigger('click');
+    assert.equal(h.ctx.window.xmapsStops.getAll().length, 1);
+    assert.equal(h.ctx.window.xmapsStops.getAll()[0].name, 'Bescom Fast Hub');
+
+    await store.saveTrip({
+        id: 'trip_cost_1',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        actualDistanceMeters: 20000,
+        gnssDistanceMeters: 20000,
+        estimatedCost: 160,
+        actualExpense: null,
+        currency: 'INR',
+        fuelType: 'electric'
+    });
+    const statsBefore = h.ctx.window.XMapsTripHistory.computeAnalytics(await store.listTrips(), 'lifetime');
+    assert.equal(statsBefore.estimatedCostTotal, 160);
+    assert.equal(statsBefore.actualExpenseTotal, 0);
+
+    await store.setTripActualExpense('trip_cost_1', 210);
+    const statsAfter = h.ctx.window.XMapsTripHistory.computeAnalytics(await store.listTrips(), 'lifetime');
+    assert.equal(statsAfter.estimatedCostTotal, 160);
+    assert.equal(statsAfter.actualExpenseTotal, 210);
 });

@@ -2014,3 +2014,31 @@ body.has-sheet .bottom-fabs {
     flex-direction: column;
     gap: 8px;
 }
+
+.route-energy-banner {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--blue-soft);
+    color: var(--blue-dark);
+}
+
+.route-ev-card,
+.ev-profile-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.trip-expense-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-top: 4px;
+}
+
+.trip-expense-row .num-input {
+    width: 96px;
+}

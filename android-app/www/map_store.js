@@ -1619,6 +1619,16 @@ class XMapsMapStore {
         if (typeof localStorage === 'undefined') return;
         localStorage.removeItem('xmaps_multistop_draft');
     }
+
+    async setTripActualExpense(id, amount) {
+        const trip = await this.getTrip(id);
+        if (!trip) return null;
+        const val = amount === null || amount === '' ? null : Number(amount);
+        trip.actualExpense = (val !== null && Number.isFinite(val) && val >= 0)
+            ? Math.round(val * 100) / 100
+            : null;
+        return this.saveTrip(trip);
+    }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

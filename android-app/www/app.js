@@ -42,6 +42,9 @@
         speedPrefs: window.XMapsSpeedLimit
             ? window.XMapsSpeedLimit.normalizeSpeedPrefs(null)
             : { enabled: true, audioAlert: true, toleranceKmh: 5 },
+        vehicleProfile: window.XMapsVehicleEnergy
+            ? window.XMapsVehicleEnergy.normalizeVehicleProfile(null)
+            : { fuelType: 'petrol', currency: 'INR', fuelPricePerUnit: 105, efficiencyKmPerUnit: 15, batteryCapacityKwh: 40, currentSocPct: 80, minArrivalSocPct: 15, connectorType: 'any' },
         lastNavSpeechAt: -Infinity,
         routeCalcSeq: 0,
         routeWarnings: [],
@@ -334,6 +337,9 @@
                     ? window.XMapsSpeedLimit.normalizeSpeedPrefs(raw.speedPrefs)
                     : { ...state.speedPrefs, ...raw.speedPrefs };
             }
+            if (raw.vehicleProfile && window.XMapsVehicleEnergy) {
+                state.vehicleProfile = window.XMapsVehicleEnergy.normalizeVehicleProfile(raw.vehicleProfile);
+            }
             if (raw.voiceLang && window.XMapsVoiceCommands) {
                 state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(raw.voiceLang);
             }
@@ -359,6 +365,7 @@
         updateVoiceIcons();
         syncRoutePrefControls();
         syncSpeedPrefControls();
+        syncVehicleProfileControls();
         resolveAndApplyTheme(true);
     }
 
@@ -379,9 +386,40 @@
             themeMode: state.themeMode,
             routePrefs: state.routePrefs,
             speedPrefs: state.speedPrefs,
+            vehicleProfile: state.vehicleProfile,
             voiceLang: state.voiceLang,
             appLangPref: state.appLangPref
         }));
+    }
+
+    function syncVehicleProfileControls() {
+        const p = state.vehicleProfile;
+        if (!p) return;
+        if ($('setting-fuel-type')) $('setting-fuel-type').value = p.fuelType;
+        if ($('setting-currency')) $('setting-currency').value = p.currency;
+        if ($('setting-efficiency')) $('setting-efficiency').value = String(p.efficiencyKmPerUnit);
+        if ($('setting-fuel-price')) $('setting-fuel-price').value = String(p.fuelPricePerUnit);
+        if ($('setting-ev-battery')) $('setting-ev-battery').value = String(p.batteryCapacityKwh);
+        if ($('setting-ev-soc')) $('setting-ev-soc').value = String(p.currentSocPct);
+        if ($('setting-ev-min-soc')) $('setting-ev-min-soc').value = String(p.minArrivalSocPct);
+        if ($('setting-ev-connector')) $('setting-ev-connector').value = p.connectorType;
+        if ($('ev-profile-fields')) $('ev-profile-fields').classList.toggle('hidden', p.fuelType !== 'electric');
+    }
+
+    function updateVehicleProfile(patch = {}) {
+        const ve = window.XMapsVehicleEnergy;
+        const prevType = state.vehicleProfile?.fuelType;
+        const merged = { ...(state.vehicleProfile || {}), ...(patch || {}) };
+        if (patch && patch.fuelType && patch.fuelType !== prevType && ve) {
+            if (patch.fuelPricePerUnit === undefined) merged.fuelPricePerUnit = ve.DEFAULT_PRICES[patch.fuelType];
+            if (patch.efficiencyKmPerUnit === undefined) merged.efficiencyKmPerUnit = ve.DEFAULT_EFFICIENCY[patch.fuelType];
+        }
+        state.vehicleProfile = ve ? ve.normalizeVehicleProfile(merged) : merged;
+        syncVehicleProfileControls();
+        saveSettings();
+        if (state.uiMode === 'route' && state.routes.length) {
+            renderRouteEnergySummary();
+        }
     }
 
     async function applyAppLanguage(pref, persist = true) {
@@ -1374,6 +1412,7 @@
             else $('walk-tab-eta').textContent = `(${activeEta})`;
 
             renderRouteOptions();
+            renderRouteEnergySummary();
             drawRoutePolylines();
             fitRouteBounds(state.routes[0].coordinates);
             $('btn-start-navigation').disabled = false;
@@ -1409,6 +1448,7 @@
         if (!Number.isInteger(idx) || idx < 0 || idx >= state.routes.length || idx === state.selectedRouteIdx) return;
         state.selectedRouteIdx = idx;
         renderRouteOptions();
+        renderRouteEnergySummary();
         if (routeLines.length === state.routes.length && typeof routeLines[0]?.setStyle === 'function') {
             updateRoutePolylineColors();
         } else {
@@ -1469,6 +1509,125 @@
             container.appendChild(card);
         });
     }
+
+    function renderRouteEnergySummary() {
+        const banner = $('route-energy-summary');
+        const evCard = $('route-ev-card');
+        const ve = window.XMapsVehicleEnergy;
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!banner || !ve || !chosen || state.navMode === 'walking') {
+            if (banner) banner.classList.add('hidden');
+            if (evCard) evCard.classList.add('hidden');
+            return;
+        }
+        const est = ve.estimateRouteEnergyAndCost(chosen.distance_m, state.vehicleProfile, state.navMode);
+        if (!est.applicable) {
+            banner.classList.add('hidden');
+            if (evCard) evCard.classList.add('hidden');
+            return;
+        }
+        banner.classList.remove('hidden');
+        if (est.fuelType === 'electric') {
+            banner.textContent = `Est. Energy: ${est.consumedUnits} kWh · Est. Cost: ${est.symbol}${est.estimatedCost} · Est. Arrival Charge: ${est.arrivalSocPct}%${est.needsChargingStop ? ' (Charging stop recommended)' : ''}`;
+            if (evCard) {
+                evCard.classList.remove('hidden');
+                if ($('route-ev-note')) $('route-ev-note').textContent = est.uncertaintyNote;
+            }
+        } else {
+            banner.textContent = `Est. ${est.fuelType.toUpperCase()}: ${est.consumedUnits} ${est.unitLabel} · Est. Trip Cost: ${est.symbol}${est.estimatedCost}`;
+            if (evCard) evCard.classList.add('hidden');
+        }
+    }
+
+    async function findEvChargersAlongRoute() {
+        const ve = window.XMapsVehicleEnergy;
+        const listEl = $('ev-chargers-list');
+        const route = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!ve || !route || !Array.isArray(route.coordinates) || !route.coordinates.length) {
+            showToast('Compute a route first');
+            return [];
+        }
+        const rawStations = [];
+        const regions = await mapStore.listRegions({ validOnly: true });
+        regions.forEach(reg => {
+            const pois = reg?.data?.pois || [];
+            pois.forEach(poi => {
+                if ((poi.category || '').toLowerCase().includes('charg') || (poi.name || '').toLowerCase().includes('ev') || (poi.name || '').toLowerCase().includes('charg')) {
+                    const meta = ve.parseChargerTags(poi.tags || {});
+                    rawStations.push({ name: poi.name || 'EV Charger', lat: poi.lat, lon: poi.lon, source: 'Offline Map', ...meta });
+                }
+            });
+        });
+        if (state.online) {
+            const mid = route.coordinates[Math.floor(route.coordinates.length / 2)];
+            try {
+                const q = `[out:json][timeout:10];node["amenity"="charging_station"](around:15000,${mid[0]},${mid[1]});out body 20;`;
+                const resp = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: q });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    (data.elements || []).forEach(el => {
+                        if (!Number.isFinite(el.lat) || !Number.isFinite(el.lon)) return;
+                        const meta = ve.parseChargerTags(el.tags || {});
+                        rawStations.push({
+                            name: el.tags?.name || el.tags?.operator || 'EV Charging Station',
+                            lat: el.lat,
+                            lon: el.lon,
+                            source: 'OpenStreetMap',
+                            ...meta
+                        });
+                    });
+                }
+            } catch {}
+        }
+        const planned = ve.planEvChargingStops({
+            routeCoords: route.coordinates,
+            origin: getCurrentOrigin(),
+            profile: state.vehicleProfile,
+            stations: rawStations
+        });
+        if (listEl) {
+            listEl.innerHTML = '';
+            listEl.classList.remove('hidden');
+            if (!planned.length) {
+                const empty = document.createElement('div');
+                empty.className = 'empty-state';
+                empty.textContent = state.online ? 'No compatible charging stations found near route.' : 'Offline: no EV charging POIs found in downloaded regions.';
+                listEl.appendChild(empty);
+                return [];
+            }
+            planned.forEach(st => {
+                const card = document.createElement('div');
+                card.className = 'region-card';
+                const connLabel = st.connectors?.length ? st.connectors.join('/').toUpperCase() : 'Connector unspecified';
+                const kwLabel = st.powerKw ? ` · ${st.powerKw} kW` : '';
+                card.innerHTML = `
+                    <div class="region-head">
+                        <span class="region-name"></span>
+                        <span class="result-badge">${st.source}</span>
+                    </div>
+                    <div class="region-meta">${connLabel}${kwLabel} · ${formatDistance(st.detourMeters)} off route · ${st.availabilityStatus}</div>
+                    <div class="region-actions"><button class="btn-primary-sm" data-act="add-ev" type="button">Add Stop</button></div>
+                `;
+                card.querySelector('.region-name').textContent = st.name;
+                card.querySelector('[data-act="add-ev"]').addEventListener('click', () => {
+                    if (addIntermediateStop({ name: st.name, lat: st.lat, lon: st.lon, address: `${connLabel}${kwLabel}` })) {
+                        renderRouteStopsList();
+                        if (state.selectedDest && getCurrentOrigin()) computeRoutes();
+                        showToast(`Added ${st.name}`);
+                    }
+                });
+                listEl.appendChild(card);
+            });
+        }
+        return planned;
+    }
+
+    window.xmapsEnergy = {
+        getProfile: () => ({ ...state.vehicleProfile }),
+        setProfile: updateVehicleProfile,
+        estimate: (distMeters) => window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.estimateRouteEnergyAndCost(distMeters, state.vehicleProfile, state.navMode) : null,
+        findEvChargers: findEvChargersAlongRoute
+    };
 
     function drawRoutePolylines() {
         clearRouteLines();
@@ -1536,6 +1695,14 @@
         if (!th || !session || !mapStore.getTripSettings().recordingEnabled) return null;
         const record = th.finalizeSession(session, { status, stops: state.stops });
         if (!record) return null;
+        if (window.XMapsVehicleEnergy) {
+            const est = window.XMapsVehicleEnergy.estimateRouteEnergyAndCost(record.actualDistanceMeters, state.vehicleProfile, record.mode);
+            if (est.applicable) {
+                record.estimatedCost = est.estimatedCost;
+                record.currency = est.currency;
+                record.fuelType = est.fuelType;
+            }
+        }
         return mapStore.saveTrip(record);
     }
 
@@ -2818,13 +2985,15 @@
         if (!grid || !window.XMapsTripHistory) return;
         const stats = window.XMapsTripHistory.computeAnalytics(trips, state.tripPeriod);
         grid.innerHTML = '';
+        const sym = window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.currencySymbol(state.vehicleProfile?.currency) : '₹';
         const items = [
             { label: 'Trips', val: `${stats.tripCount} (${stats.completedCount} done)` },
             { label: 'Travelled', val: stats.tripCount ? formatDistance(stats.totalDistanceMeters) : '0 m' },
             { label: 'GNSS / Dead Reckoning', val: `${stats.gnssDistanceMeters > 0 ? formatDistance(stats.gnssDistanceMeters) : '0 m'} · ${stats.drDistanceMeters > 0 ? formatDistance(stats.drDistanceMeters) : '0 m'}` },
             { label: 'Duration / Outage', val: `${stats.totalDurationSec > 0 ? formatDuration(stats.totalDurationSec) : '0 min'} · ${stats.outageDurationSec > 0 ? `${Math.round(stats.outageDurationSec)}s` : '0s'}` },
             { label: 'Avg Speed', val: formatSpeedDisplay(stats.avgSpeedMps) },
-            { label: 'Max Reliable', val: formatSpeedDisplay(stats.maxReliableSpeedMps) }
+            { label: 'Max Reliable', val: formatSpeedDisplay(stats.maxReliableSpeedMps) },
+            { label: 'Est. Cost / Actual', val: `Est: ${sym}${stats.estimatedCostTotal || 0} · Actual: ${sym}${stats.actualExpenseTotal || 0}` }
         ];
         items.forEach(item => {
             const tile = document.createElement('div');
@@ -2863,6 +3032,10 @@
             const statusLabel = trip.status === 'completed' ? 'Completed' : 'Ended';
             const hasTrack = Array.isArray(trip.trackPoints) && trip.trackPoints.length >= 2;
 
+            const sym = window.XMapsVehicleEnergy ? window.XMapsVehicleEnergy.currencySymbol(trip.currency) : '₹';
+            const estText = trip.estimatedCost !== null ? `${sym}${trip.estimatedCost}` : '--';
+            const actText = trip.actualExpense !== null ? `${sym}${trip.actualExpense}` : 'Not logged';
+
             card.innerHTML = `
                 <div class="region-head">
                     <span class="region-name"></span>
@@ -2874,6 +3047,11 @@
                     <div class="trip-det-stops"></div>
                     <div class="trip-det-gnss">GNSS: ${trip.gnssDistanceMeters > 0 ? formatDistance(trip.gnssDistanceMeters) : '0 m'} · DR: ${trip.drDistanceMeters > 0 ? formatDistance(trip.drDistanceMeters) : '0 m'} · Outage: ${Math.round(trip.outageDurationSec || 0)}s</div>
                     <div class="trip-det-speed">Avg: ${formatSpeedDisplay(trip.avgSpeedMps)} · Max reliable: ${formatSpeedDisplay(trip.maxReliableSpeedMps)}</div>
+                    <div class="trip-det-cost">Est. Cost: ${estText} · Actual Recorded: ${actText}</div>
+                    <div class="trip-expense-row">
+                        <input class="num-input trip-expense-input" type="number" min="0" step="1" placeholder="Actual" aria-label="Actual trip expense" value="${trip.actualExpense !== null ? trip.actualExpense : ''}">
+                        <button class="btn-outline-sm" data-act="save-expense" type="button">Log Expense</button>
+                    </div>
                 </div>
                 <div class="region-actions">
                     <button class="btn-outline-sm" data-act="details" type="button">${isExpanded ? 'Hide Summary' : 'Summary'}</button>
@@ -2892,6 +3070,14 @@
                 renderTripsList(state.cachedTrips);
             });
             card.querySelector('[data-act="map"]').addEventListener('click', () => viewRecordedTripOnMap(trip));
+            if (card.querySelector('[data-act="save-expense"]')) {
+                card.querySelector('[data-act="save-expense"]').addEventListener('click', async () => {
+                    const inp = card.querySelector('.trip-expense-input');
+                    await mapStore.setTripActualExpense(trip.id, inp ? inp.value : null);
+                    await refreshTripsModal();
+                    showToast('Actual trip expense saved');
+                });
+            }
             card.querySelector('[data-act="gpx"]').addEventListener('click', () => {
                 if (!window.XMapsTripHistory) return;
                 const gpx = window.XMapsTripHistory.tripToGpx(trip);
@@ -4156,6 +4342,17 @@
             if (!state.voiceEnabled) silenceSpeech();
             else if (window.Capacitor?.Plugins?.XMapsTts) await selectVoice();
         });
+        if ($('btn-find-ev-chargers')) {
+            $('btn-find-ev-chargers').addEventListener('click', () => findEvChargersAlongRoute());
+        }
+        if ($('setting-fuel-type')) $('setting-fuel-type').addEventListener('change', (e) => updateVehicleProfile({ fuelType: e.target.value }));
+        if ($('setting-currency')) $('setting-currency').addEventListener('change', (e) => updateVehicleProfile({ currency: e.target.value }));
+        if ($('setting-efficiency')) $('setting-efficiency').addEventListener('change', (e) => updateVehicleProfile({ efficiencyKmPerUnit: e.target.value }));
+        if ($('setting-fuel-price')) $('setting-fuel-price').addEventListener('change', (e) => updateVehicleProfile({ fuelPricePerUnit: e.target.value }));
+        if ($('setting-ev-battery')) $('setting-ev-battery').addEventListener('change', (e) => updateVehicleProfile({ batteryCapacityKwh: e.target.value }));
+        if ($('setting-ev-soc')) $('setting-ev-soc').addEventListener('change', (e) => updateVehicleProfile({ currentSocPct: e.target.value }));
+        if ($('setting-ev-min-soc')) $('setting-ev-min-soc').addEventListener('change', (e) => updateVehicleProfile({ minArrivalSocPct: e.target.value }));
+        if ($('setting-ev-connector')) $('setting-ev-connector').addEventListener('change', (e) => updateVehicleProfile({ connectorType: e.target.value }));
         if ($('setting-app-lang')) {
             $('setting-app-lang').addEventListener('change', (e) => {
                 applyAppLanguage(e.target.value, true);

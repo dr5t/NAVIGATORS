@@ -185,6 +185,12 @@
                 </div>
                 <div id="route-status-text" class="route-status-banner">Finding routes...</div>
                 <div id="route-pref-warning" class="inline-warning hidden" role="status"></div>
+                <div id="route-energy-summary" class="route-energy-banner hidden"></div>
+                <div id="route-ev-card" class="route-ev-card hidden">
+                    <div id="route-ev-note" class="offline-breakdown"></div>
+                    <button id="btn-find-ev-chargers" class="btn-outline-sm" type="button">Find EV Chargers Along Route</button>
+                    <div id="ev-chargers-list" class="regions-list hidden"></div>
+                </div>
                 <div id="route-alternatives-list" class="route-alternatives-list"></div>
                 <div class="route-start-row">
                     <button id="btn-start-navigation" class="btn-primary-pill full-grow" type="button" disabled>Start</button>
@@ -626,6 +632,59 @@
                 </div>
 
                 <div class="card-block">
+                    <h3>Vehicle & Energy Profile</h3>
+                    <div class="setting-row">
+                        <label for="setting-fuel-type">Vehicle Powertrain</label>
+                        <select id="setting-fuel-type" class="select-input">
+                            <option value="petrol">Petrol</option>
+                            <option value="diesel">Diesel</option>
+                            <option value="cng">CNG</option>
+                            <option value="hybrid">Hybrid</option>
+                            <option value="electric">Electric (EV)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-currency">Currency</label>
+                        <select id="setting-currency" class="select-input">
+                            <option value="INR">INR (₹)</option>
+                            <option value="USD">USD ($)</option>
+                            <option value="EUR">EUR (€)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-efficiency">Mileage / Efficiency (km/unit)</label>
+                        <input id="setting-efficiency" type="number" min="0.5" max="200" step="0.5" value="15" class="num-input">
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-fuel-price">Fuel / Energy Price</label>
+                        <input id="setting-fuel-price" type="number" min="0" max="2000" step="1" value="105" class="num-input">
+                    </div>
+                    <div id="ev-profile-fields" class="ev-profile-fields hidden">
+                        <div class="setting-row">
+                            <label for="setting-ev-battery">Battery Capacity (kWh)</label>
+                            <input id="setting-ev-battery" type="number" min="5" max="250" step="1" value="40" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-soc">Current Charge (%)</label>
+                            <input id="setting-ev-soc" type="number" min="1" max="100" step="1" value="80" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-min-soc">Minimum Arrival Charge (%)</label>
+                            <input id="setting-ev-min-soc" type="number" min="1" max="80" step="1" value="15" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-connector">Preferred Connector</label>
+                            <select id="setting-ev-connector" class="select-input">
+                                <option value="any">Any</option>
+                                <option value="ccs2">CCS2</option>
+                                <option value="type2">Type 2</option>
+                                <option value="chademo">CHAdeMO</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-block">
                     <h3>GNSS & Inertial Diagnostics</h3>
                     <div class="diag-row"><span>GNSS State</span><strong id="diag-gnss-state">STANDBY</strong></div>
                     <div class="diag-row"><span>Fusion Mode</span><strong id="diag-nav-mode">standby</strong></div>
@@ -677,6 +736,7 @@
     <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
     <script src="./engine/trip_history.js"></script>
+    <script src="./engine/vehicle_energy.js"></script>
     <script src="./engine/collections_io.js"></script>
     <script src="./engine/i18n.js"></script>
     <script src="./engine/voice_commands.js"></script>
