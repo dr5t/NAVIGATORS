@@ -3510,3 +3510,97 @@ test('Trips PR4: offline CSV and GPX export escaping, opt-out mid-session cancel
     await new Promise(r => setTimeout(r, 30));
     assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 1);
 });
+
+test('Trips PR5: end-to-end multi-stop trip recording across restart, GNSS outage split, export, and confirmed clear history', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const mid = { name: 'Midway Cafe', lat: 12.9735, lon: 77.5946 };
+    const dest = { name: 'North Terminal', lat: 12.9760, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store1 = new h1.ctx.XMapsMapStore();
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_pr5_trip',
+        schemaVersion: 2,
+        name: 'Metro Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'r1', name: 'First Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(mid.lat, mid.lon)] },
+                { id: 'r2', name: 'Second Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(mid.lat, mid.lon), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h1.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h1.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'North');
+    h1.ctx.window.xmapsStops.add(mid);
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    for (let i = 1; i <= 15; i++) {
+        const f = i / 15;
+        await h1.pushStep(origin.lat + (mid.lat - origin.lat) * f, origin.lon, 14, 5, 1000);
+    }
+    await h1.pushStep(mid.lat, mid.lon, 10, 5, 1000);
+    assert.equal(h1.ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'completed');
+    for (let i = 1; i <= 4; i++) {
+        await h1.pushStep(mid.lat + i * 0.0001, origin.lon, 10, null, 1000);
+    }
+    for (let i = 1; i <= 6; i++) {
+        await h1.pushStep(mid.lat + 0.0004 + i * 0.0001, origin.lon, 10, 5, 1000);
+    }
+    await new Promise(r => setTimeout(r, 40));
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(h2.getEl('active-nav-bar').classList.contains('hidden'), false);
+    const startH2Lat = mid.lat + 0.0010;
+    for (let i = 1; i <= 12; i++) {
+        const f = i / 12;
+        await h2.pushStep(startH2Lat + (dest.lat - startH2Lat) * f, dest.lon, 12, 5, 1000);
+    }
+    await h2.pushStep(dest.lat, dest.lon, 5, 5, 1000);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(h2.getEl('active-nav-bar').classList.contains('hidden'), true);
+
+    const trips = await new h2.ctx.XMapsMapStore().listTrips();
+    assert.equal(trips.length, 1);
+    const saved = trips[0];
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.stops.length, 1);
+    assert.equal(saved.stops[0].name, 'Midway Cafe');
+    assert.equal(saved.actualDistanceMeters, saved.gnssDistanceMeters + saved.drDistanceMeters);
+    assert.ok(saved.gnssDistanceMeters > 100);
+    assert.ok(saved.outageDurationSec >= 0);
+
+    await h2.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    const analytics = h2.ctx.window.xmapsTrips.getAnalytics('lifetime');
+    assert.equal(analytics.tripCount, 1);
+    assert.equal(analytics.completedCount, 1);
+    assert.ok(h2.ctx.window.xmapsTrips.exportCsv().includes('Midway Cafe'));
+    assert.ok(h2.ctx.window.xmapsTrips.exportGpx(saved).includes('<trk>'));
+
+    await h2.getEl('btn-clear-trips')._trigger('click');
+    assert.equal(h2.getEl('trips-confirm-bar').classList.contains('hidden'), false);
+    await h2.getEl('btn-trips-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 0);
+});
