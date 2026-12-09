@@ -293,7 +293,46 @@
             <div id="saved-filter-tabs" class="saved-filter-tabs" role="tablist" aria-label="Saved place categories">
                 <button class="saved-tab-btn active" data-saved-filter="all" type="button" role="tab" aria-selected="true">All</button>
                 <button class="saved-tab-btn" data-saved-filter="favourites" type="button" role="tab" aria-selected="false">Favourites</button>
+                <button class="saved-tab-btn" data-saved-filter="collections" type="button" role="tab" aria-selected="false">Lists</button>
                 <button class="saved-tab-btn" data-saved-filter="recent" type="button" role="tab" aria-selected="false">Recent</button>
+            </div>
+            <div id="saved-tools-bar" class="saved-tools-bar">
+                <input id="saved-search-input" class="text-input" type="text" placeholder="Filter saved places" aria-label="Filter saved places">
+                <select id="saved-sort-select" class="select-input compact-select" aria-label="Sort saved places">
+                    <option value="recent">Recent</option>
+                    <option value="name">A-Z</option>
+                </select>
+                <button id="btn-import-saved" class="btn-outline-sm" type="button">Import</button>
+                <button id="btn-export-saved-geojson" class="btn-outline-sm" type="button">GeoJSON</button>
+                <button id="btn-export-saved-gpx" class="btn-outline-sm" type="button">GPX</button>
+                <button id="btn-export-saved-csv" class="btn-outline-sm" type="button">CSV</button>
+                <input id="saved-import-file" type="file" accept=".csv,.gpx,.json,.geojson" class="hidden" aria-label="Import saved places file">
+            </div>
+            <div id="saved-import-preview" class="offline-confirm-bar hidden" role="dialog" aria-label="Import Preview">
+                <div id="saved-import-summary" class="offline-confirm-text"></div>
+                <select id="saved-import-collection" class="select-input compact-select" aria-label="Target collection"></select>
+                <div class="offline-confirm-actions">
+                    <button id="btn-cancel-import" class="btn-outline-sm" type="button">Cancel</button>
+                    <button id="btn-confirm-import" class="btn-primary-sm" type="button">Import Places</button>
+                </div>
+            </div>
+            <div id="saved-collections-panel" class="saved-collections-panel hidden">
+                <div class="voice-fallback-row">
+                    <input id="collection-name-input" class="text-input" type="text" maxlength="48" placeholder="New list name" aria-label="Collection name">
+                    <select id="collection-icon-select" class="select-input compact-select" aria-label="Collection icon">
+                        <option value="bookmark">Bookmark</option>
+                        <option value="food">Food</option>
+                        <option value="cafe">Cafe</option>
+                        <option value="travel">Travel</option>
+                        <option value="nature">Nature</option>
+                        <option value="shopping">Shopping</option>
+                        <option value="medical">Medical</option>
+                        <option value="work">Work</option>
+                        <option value="star">Star</option>
+                    </select>
+                    <button id="btn-create-collection" class="btn-primary-sm" type="button">Create</button>
+                </div>
+                <div id="saved-collections-list" class="saved-collections-list"></div>
             </div>
             <div id="saved-rename-bar" class="saved-rename-bar hidden">
                 <input id="saved-rename-input" class="text-input" type="text" maxlength="80" placeholder="Rename saved place" aria-label="New place name">
@@ -638,6 +677,7 @@
     <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
     <script src="./engine/trip_history.js"></script>
+    <script src="./engine/collections_io.js"></script>
     <script src="./engine/i18n.js"></script>
     <script src="./engine/voice_commands.js"></script>
     <script src="./device_profiler.js"></script>

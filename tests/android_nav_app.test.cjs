@@ -239,6 +239,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js',
@@ -1125,6 +1126,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
@@ -1322,6 +1324,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/collections_io.js',
         'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
@@ -4036,4 +4039,55 @@ test('Lane & Roundabout guidance extracts real OSRM lanes/exits without fabricat
     assert.equal(h.getEl('nav-exit-badge').textContent, 'Exit 2');
     assert.equal(h.getEl('nav-lanes-bar').classList.contains('hidden'), false);
     assert.equal(h.getEl('nav-lanes-bar').children.length, 2);
+});
+
+test('Collections & Import/Export: validates CSV/GPX/GeoJSON, previews duplicates cleanly, preserves anchors/favourites, and manages custom lists offline', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome({ name: 'Home Base', lat: 12.9716, lon: 77.5946 });
+    store.savePlace({ name: 'Fav Cafe', lat: 12.9750, lon: 77.6000 }, { category: 'favourite', isFavourite: true });
+
+    const csvText = [
+        'name,lat,lon,address',
+        'Home Base,12.9716,77.5946,Duplicate Anchor',
+        'Bad Coords,120.5,77.6,Invalid Lat',
+        'City Library,12.9780,77.5990,Cubbon Park',
+        'Botanical Garden,12.9507,77.5848,Lalbagh'
+    ].join('\n');
+
+    h.getEl('collection-name-input').value = 'Weekend Spots';
+    h.getEl('collection-icon-select').value = 'nature';
+    await h.getEl('btn-create-collection')._trigger('click');
+    const cols = store.getCollections();
+    assert.equal(cols.length, 1);
+    assert.equal(cols[0].name, 'Weekend Spots');
+
+    const preview = h.ctx.window.xmapsSavedIo.previewImport(csvText, 'spots.csv');
+    assert.equal(preview.validPlaces.length, 2);
+    assert.equal(preview.duplicates.length, 1);
+    assert.equal(preview.invalidCount, 1);
+    assert.equal(h.getEl('saved-import-preview').classList.contains('hidden'), false);
+
+    await h.getEl('btn-confirm-import')._trigger('click');
+    assert.equal(h.getEl('saved-import-preview').classList.contains('hidden'), true);
+    assert.equal(store.getHome().name, 'Home Base');
+    assert.equal(store.getFavouritePlaces().length, 1);
+    const listPlaces = store.querySavedPlaces({ collectionId: cols[0].id, sortBy: 'name' });
+    assert.equal(listPlaces.length, 2);
+    assert.equal(listPlaces[0].name, 'Botanical Garden');
+
+    const gpxOut = h.ctx.window.xmapsSavedIo.exportPlaces('gpx', cols[0]);
+    const rePreviewGpx = h.ctx.window.XMapsCollectionsIo.previewPlacesImport(gpxOut, 'weekend.gpx', []);
+    assert.equal(rePreviewGpx.validPlaces.length, 2);
+
+    const geoOut = h.ctx.window.xmapsSavedIo.exportPlaces('geojson', cols[0]);
+    const rePreviewGeo = h.ctx.window.XMapsCollectionsIo.previewPlacesImport(geoOut, 'weekend.geojson', []);
+    assert.equal(rePreviewGeo.validPlaces.length, 2);
+
+    store.deleteCollection(cols[0].id);
+    assert.equal(store.getCollections().length, 0);
+    assert.equal(store.getSavedPlaces().length, 4);
 });

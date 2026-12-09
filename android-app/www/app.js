@@ -25,6 +25,10 @@
         pickTarget: 'destination',
         assignAnchorRole: null,
         savedFilter: 'all',
+        savedSearchQuery: '',
+        savedSortBy: 'recent',
+        activeCollectionId: null,
+        pendingImportPreview: null,
         renameTargetId: null,
         selectingOnMap: false,
         navFollowCamera: true,
@@ -3324,6 +3328,8 @@
         const clearRecentBtn = $('btn-clear-recent');
 
         if (filter === 'recent') {
+            if ($('saved-tools-bar')) $('saved-tools-bar').classList.add('hidden');
+            if ($('saved-collections-panel')) $('saved-collections-panel').classList.add('hidden');
             const recents = mergeRecentPlaces();
             if (clearRecentBtn) clearRecentBtn.classList.toggle('hidden', recents.length === 0);
             if (!recents.length) {
@@ -3334,8 +3340,19 @@
             return;
         }
 
+        if ($('saved-tools-bar')) $('saved-tools-bar').classList.remove('hidden');
+        if ($('saved-collections-panel')) {
+            $('saved-collections-panel').classList.toggle('hidden', filter !== 'collections');
+            if (filter === 'collections') renderCollectionsList();
+        }
         if (clearRecentBtn) clearRecentBtn.classList.add('hidden');
-        const places = filter === 'favourites' ? mapStore.getFavouritePlaces() : mapStore.getSavedPlaces();
+        const colFilter = filter === 'collections' ? state.activeCollectionId : null;
+        const places = mapStore.querySavedPlaces({
+            filter: filter === 'collections' ? 'all' : filter,
+            collectionId: colFilter,
+            query: state.savedSearchQuery,
+            sortBy: state.savedSortBy
+        });
         if (!places.length) {
             list.innerHTML = filter === 'favourites'
                 ? '<div class="empty-state">Tap Favourite on any place to star it here.</div>'
@@ -3381,6 +3398,155 @@
             list.appendChild(row);
         });
     }
+
+    function collectionIconSvg(iconName) {
+        const v = 'viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+        if (iconName === 'star') return `<svg ${v}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+        if (iconName === 'work') return `<svg ${v}><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>`;
+        if (iconName === 'medical') return `<svg ${v}><path d="M12 5v14M5 12h14"/></svg>`;
+        if (iconName === 'travel') return `<svg ${v}><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+        return `<svg ${v}><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`;
+    }
+
+    function renderCollectionsList() {
+        const list = $('saved-collections-list');
+        if (!list) return;
+        const cols = mapStore.getCollections();
+        list.innerHTML = '';
+        if (!cols.length) {
+            list.innerHTML = '<div class="empty-state">Create a custom list to organize places offline.</div>';
+            return;
+        }
+        cols.forEach(col => {
+            const count = mapStore.querySavedPlaces({ collectionId: col.id }).length;
+            const active = state.activeCollectionId === col.id;
+            const card = document.createElement('div');
+            card.className = 'region-card';
+            card.innerHTML = `
+                <div class="region-head">
+                    <span class="region-icon">${collectionIconSvg(col.icon)}</span>
+                    <span class="region-name"></span>
+                    <span class="result-badge">${count} places</span>
+                </div>
+                <div class="region-actions">
+                    <button class="btn-outline-sm" data-act="select" type="button">${active ? 'All Lists' : 'Filter'}</button>
+                    <button class="btn-outline-sm" data-act="export" type="button">Export</button>
+                    <button class="btn-outline-sm" data-act="rename" type="button">Rename</button>
+                    <button class="btn-outline-sm" data-act="delete" type="button">Delete</button>
+                </div>
+            `;
+            card.querySelector('.region-name').textContent = col.name;
+            card.querySelector('[data-act="select"]').addEventListener('click', () => {
+                state.activeCollectionId = active ? null : col.id;
+                renderSavedModal('collections');
+            });
+            card.querySelector('[data-act="export"]').addEventListener('click', () => {
+                exportSavedPlacesFormat('geojson', col);
+            });
+            card.querySelector('[data-act="rename"]').addEventListener('click', () => {
+                const next = $('collection-name-input') ? $('collection-name-input').value.trim() : '';
+                if (!next) {
+                    showToast('Enter new name in box then tap Rename');
+                    return;
+                }
+                mapStore.renameCollection(col.id, next);
+                if ($('collection-name-input')) $('collection-name-input').value = '';
+                renderSavedModal('collections');
+                showToast(`Renamed list to ${next}`);
+            });
+            card.querySelector('[data-act="delete"]').addEventListener('click', () => {
+                mapStore.deleteCollection(col.id);
+                if (state.activeCollectionId === col.id) state.activeCollectionId = null;
+                renderSavedModal('collections');
+                showToast('Collection deleted (places kept)');
+            });
+            list.appendChild(card);
+        });
+    }
+
+    function previewPlacesImportText(text, filenameHint = '') {
+        const io = window.XMapsCollectionsIo;
+        if (!io) return null;
+        const preview = io.previewPlacesImport(text, filenameHint, mapStore.getSavedPlaces());
+        state.pendingImportPreview = preview;
+        if ($('saved-import-summary')) {
+            $('saved-import-summary').textContent = `${preview.format.toUpperCase()}: ${preview.validPlaces.length} new, ${preview.duplicates.length} duplicate(s) skipped, ${preview.invalidCount} invalid.`;
+        }
+        const sel = $('saved-import-collection');
+        if (sel) {
+            sel.innerHTML = '';
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = 'No collection (Saved Places)';
+            sel.appendChild(noneOpt);
+            mapStore.getCollections().forEach(c => {
+                const opt = document.createElement('option');
+                opt.value = c.id;
+                opt.textContent = c.name;
+                sel.appendChild(opt);
+            });
+            if (state.activeCollectionId) sel.value = state.activeCollectionId;
+        }
+        if ($('saved-import-preview')) $('saved-import-preview').classList.remove('hidden');
+        return preview;
+    }
+
+    function commitPendingImport(overrideCollectionId = null) {
+        if (!state.pendingImportPreview) return { importedCount: 0, skippedDuplicates: 0 };
+        const selVal = $('saved-import-collection') ? $('saved-import-collection').value : '';
+        const colId = overrideCollectionId || selVal || null;
+        const res = mapStore.importValidatedPlaces(state.pendingImportPreview.validPlaces, {
+            skipDuplicates: true,
+            collectionId: colId
+        });
+        state.pendingImportPreview = null;
+        if ($('saved-import-preview')) $('saved-import-preview').classList.add('hidden');
+        renderSavedModal();
+        showToast(`Imported ${res.importedCount} places (${res.skippedDuplicates} duplicates skipped)`);
+        return res;
+    }
+
+    function exportSavedPlacesFormat(format = 'geojson', collectionObj = null) {
+        const io = window.XMapsCollectionsIo;
+        if (!io) return '';
+        const col = collectionObj || (state.activeCollectionId ? mapStore.getCollections().find(c => c.id === state.activeCollectionId) : null);
+        const places = mapStore.querySavedPlaces({
+            filter: state.savedFilter === 'favourites' ? 'favourites' : 'all',
+            collectionId: col ? col.id : null,
+            query: state.savedSearchQuery,
+            sortBy: state.savedSortBy
+        });
+        if (!places.length) {
+            showToast('No places to export');
+            return '';
+        }
+        const title = col ? col.name : 'X MAPS Saved Places';
+        const slug = col ? col.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') : 'saved_places';
+        if (format === 'gpx') {
+            const out = io.placesToGpx(places, title);
+            downloadTextFile(`xmaps-${slug}.gpx`, 'application/gpx+xml', out);
+            showToast(`Exported ${places.length} places to GPX`);
+            return out;
+        }
+        if (format === 'csv') {
+            const out = io.placesToCsv(places);
+            downloadTextFile(`xmaps-${slug}.csv`, 'text/csv;charset=utf-8', out);
+            showToast(`Exported ${places.length} places to CSV`);
+            return out;
+        }
+        const out = io.placesToGeoJson(places, title);
+        downloadTextFile(`xmaps-${slug}.geojson`, 'application/geo+json', out);
+        showToast(`Exported ${places.length} places to GeoJSON`);
+        return out;
+    }
+
+    window.xmapsSavedIo = {
+        previewImport: previewPlacesImportText,
+        commitImport: commitPendingImport,
+        exportPlaces: exportSavedPlacesFormat,
+        collections: () => mapStore.getCollections(),
+        collectionIconSvg
+    };
 
     function bindEvents() {
         $('btn-open-search').addEventListener('click', () => {
@@ -3768,6 +3934,60 @@
         document.querySelectorAll('.saved-tab-btn').forEach(btn => {
             btn.addEventListener('click', () => renderSavedModal(btn.dataset.savedFilter || 'all'));
         });
+        if ($('saved-search-input')) {
+            $('saved-search-input').addEventListener('input', (e) => {
+                state.savedSearchQuery = e.target.value || '';
+                renderSavedModal();
+            });
+        }
+        if ($('saved-sort-select')) {
+            $('saved-sort-select').addEventListener('change', (e) => {
+                state.savedSortBy = e.target.value || 'recent';
+                renderSavedModal();
+            });
+        }
+        if ($('btn-create-collection')) {
+            $('btn-create-collection').addEventListener('click', () => {
+                const name = $('collection-name-input') ? $('collection-name-input').value.trim() : '';
+                const icon = $('collection-icon-select') ? $('collection-icon-select').value : 'bookmark';
+                try {
+                    const col = mapStore.createCollection({ name, icon });
+                    if ($('collection-name-input')) $('collection-name-input').value = '';
+                    state.activeCollectionId = col.id;
+                    renderSavedModal('collections');
+                    showToast(`Created list ${col.name}`);
+                } catch (err) {
+                    showToast(err.message || 'Collection error');
+                }
+            });
+        }
+        if ($('btn-import-saved') && $('saved-import-file')) {
+            $('btn-import-saved').addEventListener('click', () => {
+                if (typeof $('saved-import-file').click === 'function') $('saved-import-file').click();
+            });
+            $('saved-import-file').addEventListener('change', async (e) => {
+                const file = e.target?.files?.[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    previewPlacesImportText(text, file.name);
+                } catch (err) {
+                    showToast(err.message || 'Invalid places file');
+                }
+            });
+        }
+        if ($('btn-confirm-import')) {
+            $('btn-confirm-import').addEventListener('click', () => commitPendingImport());
+        }
+        if ($('btn-cancel-import')) {
+            $('btn-cancel-import').addEventListener('click', () => {
+                state.pendingImportPreview = null;
+                if ($('saved-import-preview')) $('saved-import-preview').classList.add('hidden');
+            });
+        }
+        if ($('btn-export-saved-geojson')) $('btn-export-saved-geojson').addEventListener('click', () => exportSavedPlacesFormat('geojson'));
+        if ($('btn-export-saved-gpx')) $('btn-export-saved-gpx').addEventListener('click', () => exportSavedPlacesFormat('gpx'));
+        if ($('btn-export-saved-csv')) $('btn-export-saved-csv').addEventListener('click', () => exportSavedPlacesFormat('csv'));
         $('btn-clear-recent').addEventListener('click', () => {
             mapStore.clearRecentDestinations();
             mapStore.clearRecentSearches();

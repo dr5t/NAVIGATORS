@@ -1987,3 +1987,30 @@ body.has-sheet .bottom-fabs {
     background: #FFFFFF;
     color: var(--nav-green);
 }
+
+.saved-tools-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+    align-items: center;
+    border-bottom: 1px solid var(--border);
+}
+
+.saved-tools-bar .text-input {
+    flex: 1 1 150px;
+}
+
+.saved-collections-panel {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.saved-collections-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}

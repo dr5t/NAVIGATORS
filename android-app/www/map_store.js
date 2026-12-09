@@ -1061,6 +1061,9 @@ class XMapsMapStore {
         const rawName = typeof place.name === 'string' ? place.name.trim().slice(0, 80) : '';
         const address = typeof place.address === 'string' ? place.address.trim().slice(0, 160) : '';
         const now = Date.now();
+        const collectionIds = Array.isArray(place.collectionIds)
+            ? [...new Set(place.collectionIds.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))]
+            : [];
         return {
             id: typeof place.id === 'string' && place.id.trim() ? place.id.trim() : key,
             key,
@@ -1068,6 +1071,7 @@ class XMapsMapStore {
             address,
             category,
             isFavourite: Boolean(place.isFavourite || category === 'favourite'),
+            collectionIds,
             lat,
             lon,
             savedAt: Number.isFinite(place.savedAt) ? place.savedAt : now,
@@ -1079,7 +1083,7 @@ class XMapsMapStore {
         if (typeof localStorage === 'undefined') return;
         const anchors = list.filter(p => p.id === 'home' || p.id === 'work');
         const others = list.filter(p => p.id !== 'home' && p.id !== 'work');
-        localStorage.setItem('xmaps_saved_places', JSON.stringify([...anchors, ...others.slice(0, Math.max(0, 50 - anchors.length))]));
+        localStorage.setItem('xmaps_saved_places', JSON.stringify([...anchors, ...others.slice(0, Math.max(0, 200 - anchors.length))]));
     }
 
     getSavedPlaces() {
@@ -1137,6 +1141,7 @@ class XMapsMapStore {
                 id: existing.id,
                 category: preservedCategory,
                 isFavourite: options.isFavourite !== undefined ? Boolean(options.isFavourite) : (existing.isFavourite || normalized.isFavourite),
+                collectionIds: [...new Set([...(existing.collectionIds || []), ...(normalized.collectionIds || [])])],
                 savedAt: existing.savedAt,
                 updatedAt: now
             };
@@ -1170,6 +1175,7 @@ class XMapsMapStore {
             name: nextName,
             category: nextCategory,
             isFavourite: category === 'favourite' || nextCategory === 'favourite' ? true : prev.isFavourite,
+            collectionIds: Array.isArray(prev.collectionIds) ? [...prev.collectionIds] : [],
             updatedAt: Date.now()
         };
         this._writeSavedPlaces(list);
@@ -1177,6 +1183,129 @@ class XMapsMapStore {
             this._writeAnchorRaw(list[idx].id, list[idx]);
         }
         return list[idx];
+    }
+
+    getCollections() {
+        try {
+            if (typeof localStorage === 'undefined') return [];
+            const raw = JSON.parse(localStorage.getItem('xmaps_place_collections_v1') || '[]');
+            if (!Array.isArray(raw)) return [];
+            return raw.filter(c => c && typeof c.id === 'string' && typeof c.name === 'string' && c.name.trim());
+        } catch {
+            return [];
+        }
+    }
+
+    _writeCollections(list) {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.setItem('xmaps_place_collections_v1', JSON.stringify(list.slice(0, 40)));
+    }
+
+    createCollection({ name, icon = 'bookmark' } = {}) {
+        const clean = typeof name === 'string' ? name.trim().slice(0, 48) : '';
+        if (!clean) throw new Error('Collection name required');
+        const list = this.getCollections();
+        if (list.some(c => c.name.toLowerCase() === clean.toLowerCase())) {
+            throw new Error('Collection already exists');
+        }
+        const safeIcon = ['bookmark', 'food', 'cafe', 'nature', 'travel', 'shopping', 'medical', 'work', 'star'].includes(icon)
+            ? icon
+            : 'bookmark';
+        const col = {
+            id: `col_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: clean,
+            icon: safeIcon,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+        };
+        list.unshift(col);
+        this._writeCollections(list);
+        return col;
+    }
+
+    renameCollection(id, newName, icon) {
+        const clean = typeof newName === 'string' ? newName.trim().slice(0, 48) : '';
+        if (!clean) return null;
+        const list = this.getCollections();
+        const idx = list.findIndex(c => c.id === id);
+        if (idx < 0) return null;
+        const safeIcon = icon && ['bookmark', 'food', 'cafe', 'nature', 'travel', 'shopping', 'medical', 'work', 'star'].includes(icon)
+            ? icon
+            : list[idx].icon;
+        list[idx] = { ...list[idx], name: clean, icon: safeIcon, updatedAt: Date.now() };
+        this._writeCollections(list);
+        return list[idx];
+    }
+
+    deleteCollection(id) {
+        const list = this.getCollections();
+        const next = list.filter(c => c.id !== id);
+        if (next.length === list.length) return false;
+        this._writeCollections(next);
+        const places = this.getSavedPlaces().map(p => ({
+            ...p,
+            collectionIds: (p.collectionIds || []).filter(cid => cid !== id)
+        }));
+        this._writeSavedPlaces(places);
+        return true;
+    }
+
+    setPlaceCollection(idOrKey, collectionId, member = true) {
+        if (!collectionId) return null;
+        const list = this.getSavedPlaces();
+        const needle = String(idOrKey || '').trim();
+        const idx = list.findIndex(p => p.id === needle || p.key === needle);
+        if (idx < 0) return null;
+        const set = new Set(list[idx].collectionIds || []);
+        if (member) set.add(collectionId);
+        else set.delete(collectionId);
+        list[idx] = { ...list[idx], collectionIds: [...set], updatedAt: Date.now() };
+        this._writeSavedPlaces(list);
+        if (list[idx].id === 'home' || list[idx].id === 'work') {
+            this._writeAnchorRaw(list[idx].id, list[idx]);
+        }
+        return list[idx];
+    }
+
+    querySavedPlaces({ filter = 'all', collectionId = null, query = '', sortBy = 'recent' } = {}) {
+        let list = filter === 'favourites' ? this.getFavouritePlaces() : this.getSavedPlaces();
+        if (collectionId) {
+            list = list.filter(p => Array.isArray(p.collectionIds) && p.collectionIds.includes(collectionId));
+        }
+        const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+        if (q) {
+            list = list.filter(p =>
+                (p.name || '').toLowerCase().includes(q) ||
+                (p.address || '').toLowerCase().includes(q)
+            );
+        }
+        if (sortBy === 'name') {
+            return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        }
+        return [...list].sort((a, b) => (b.updatedAt || b.savedAt || 0) - (a.updatedAt || a.savedAt || 0));
+    }
+
+    importValidatedPlaces(validPlaces, { skipDuplicates = true, collectionId = null } = {}) {
+        const list = this.getSavedPlaces();
+        const existingKeys = new Set(list.map(p => p.key));
+        let importedCount = 0;
+        let skippedDuplicates = 0;
+        for (const raw of (validPlaces || [])) {
+            const norm = this._normalizePlace(raw, raw?.category === 'favourite' ? 'favourite' : 'saved');
+            if (!norm) continue;
+            if (existingKeys.has(norm.key)) {
+                skippedDuplicates++;
+                if (collectionId && !skipDuplicates) {
+                    this.setPlaceCollection(norm.key, collectionId, true);
+                }
+                continue;
+            }
+            if (collectionId) norm.collectionIds = [collectionId];
+            this.savePlace(norm, { category: norm.category, isFavourite: norm.isFavourite });
+            existingKeys.add(norm.key);
+            importedCount++;
+        }
+        return { importedCount, skippedDuplicates };
     }
 
     deleteSavedPlace(idOrKey) {
