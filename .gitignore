@@ -44,3 +44,5 @@ android-app/www/norm_stats.json
 data/phone_recordings/
 data/IO-VNBD/
 Important Documents/
+
+keystore.properties
