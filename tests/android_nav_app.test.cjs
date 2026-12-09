@@ -3348,7 +3348,9 @@ test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summari
         .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
-    const now = Date.now();
+    const anchor = new Date();
+    anchor.setHours(12, 0, 0, 0);
+    const now = anchor.getTime();
     await store.saveTrip({
         id: 'trip_today',
         startedAt: now - 3600000,

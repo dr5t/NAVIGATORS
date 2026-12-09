@@ -112,6 +112,11 @@
         };
     }
 
+    function timestampMs(value) {
+        if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+        return Date.parse(value || '') || 0;
+    }
+
     function periodCutoffMs(period, now = Date.now()) {
         const d = new Date(now);
         if (period === 'daily' || period === 'today') {
@@ -132,7 +137,7 @@
         const cutoff = periodCutoffMs(dateFilter, now);
         return list.filter(t => {
             if (!t) return false;
-            const tMs = Date.parse(t.endedAt || t.startedAt || '') || 0;
+            const tMs = timestampMs(t.endedAt || t.startedAt);
             if (cutoff > -Infinity && tMs < cutoff) return false;
             if (!q) return true;
             const dateStr = new Date(tMs).toISOString().slice(0, 10);
@@ -205,7 +210,7 @@
         const expiredIds = [];
         for (let i = 0; i < list.length; i++) {
             const t = list[i];
-            const ms = Date.parse(t?.endedAt || t?.startedAt || '') || 0;
+            const ms = timestampMs(t?.endedAt || t?.startedAt);
             if (ms > 0 && ms < cutoff) expiredIds.push(t.id);
             else kept.push(t);
         }

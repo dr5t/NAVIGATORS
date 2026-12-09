@@ -405,6 +405,9 @@ class XMapsNavEngine {
         this.gnssStateMachine = new GnssStateMachine();
         this.motionDetector.reset();
         this.aligner.reset();
+        if (this.navigationMode !== 'walking' && typeof localStorage !== 'undefined') {
+            this.aligner.restoreProfile(localStorage);
+        }
         this.imuFilter = new CausalIMUFilter(false);
         this.sensorBuffer = [];
         this.sensorTimes = [];
@@ -640,7 +643,11 @@ class XMapsNavEngine {
         const speed = hasGoodGNSS ? gnss.speed : null;
 
         if (hasImu) {
-            this.aligner.feed(this.currentAccel, hasGoodGNSS && gnss.speedKnown ? gnss.speed : -1, currentTime);
+            const wasAligned = this.aligner.isAligned;
+            const locked = this.aligner.feed(this.currentAccel, hasGoodGNSS && gnss.speedKnown ? gnss.speed : -1, currentTime);
+            if (locked && !wasAligned && this.navigationMode !== 'walking' && typeof localStorage !== 'undefined') {
+                this.aligner.saveProfile(localStorage);
+            }
             const alignedAccel = this.aligner.rotate(this.currentAccel);
             const alignedGyro = this.aligner.rotate(this.currentGyro);
             const pair = this._imuPair;
@@ -756,6 +763,8 @@ class XMapsNavEngine {
                 this.gnssAvailable = true;
                 this.drDuration = 0;
                 this.drDistanceTraveled = 0;
+                const trust = gnss.accuracy <= 10 ? 'trusted' : (gnss.accuracy <= 25 ? 'degraded' : 'suspicious');
+                this.ekf.applyAdaptiveNoise(trust, false);
                 const posENU = this.toENU(gnss.lat, gnss.lon);
                 const vE = gnss.speed * Math.sin(gnss.heading);
                 const vN = gnss.speed * Math.cos(gnss.heading);
@@ -768,6 +777,7 @@ class XMapsNavEngine {
             } else {
                 this.gnssAvailable = false;
                 this.drDuration = (this.drDuration || 0) + dt;
+                this.ekf.applyAdaptiveNoise('unusable', true);
                 this.ekf.setGnssDenied();
                 const vel = this.ekf.getVelocity();
                 this.drDistanceTraveled = (this.drDistanceTraveled || 0) + Math.hypot(vel[0], vel[1]) * dt;
