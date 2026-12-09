@@ -9,8 +9,11 @@
     "sync": "node scripts/sync-model.mjs && npx cap sync android"
   },
   "dependencies": {
-    "@capacitor/android": "^6.2.4",
-    "@capacitor/cli": "^6.2.4",
-    "@capacitor/core": "^6.2.4"
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
+  },
+  "overrides": {
+    "tar": "8.1.6"
   }
 }
