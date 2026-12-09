@@ -240,6 +240,10 @@ class XMapsNavEngine {
         this.gnssDistance = 0;
         this.lastGnssSample = null;
         this.lastGnssAcceptTime = 0;
+        this.bgSamples = 0;
+        this.bgInferences = 0;
+        this.lastBgInferenceAt = 0;
+        this.lastNativeStepAt = 0;
         this.powerProfile = 'explore';
         this.backgroundPaused = false;
         this._loopTick = 0;
@@ -413,6 +417,10 @@ class XMapsNavEngine {
         this.sensorTimes = [];
         this.drDuration = 0;
         this.drDistanceTraveled = 0;
+        this.bgSamples = 0;
+        this.bgInferences = 0;
+        this.lastBgInferenceAt = 0;
+        this.lastNativeStepAt = 0;
         this.walker = this.navigationMode === 'walking' ? new PedestrianTracker(this.stepLength) : null;
         this.lastTime = performance.now() / 1000.0;
 
@@ -562,6 +570,22 @@ class XMapsNavEngine {
         if (this.walker) {
             this.walker.motion({ x: this.currentAccel[0], y: this.currentAccel[1], z: this.currentAccel[2] }, now);
         }
+        const hidden = typeof document !== 'undefined' && document.hidden === true;
+        if (hidden) {
+            this.bgSamples++;
+            if (this.nativePlugin && !this.inferenceRunning && now - this.lastNativeStepAt >= 0.085) {
+                this.lastNativeStepAt = now;
+                this.runInferenceLoop();
+            }
+        }
+    }
+
+    getBackgroundMetrics() {
+        return {
+            bgSamples: this.bgSamples,
+            bgInferences: this.bgInferences,
+            lastBgInferenceAt: this.lastBgInferenceAt
+        };
     }
 
     ingestGnssFix(fix) {
@@ -747,6 +771,10 @@ class XMapsNavEngine {
                         aiVelocity = [vEast, vNorth];
                         this._cachedAiVelocity = aiVelocity;
                         aiStatus = 'ACTIVE';
+                        if (typeof document !== 'undefined' && document.hidden === true) {
+                            this.bgInferences++;
+                            this.lastBgInferenceAt = Date.now();
+                        }
                         if (!hasGoodGNSS || this.gnssOutageForced) {
                             this.ekf._updateAiVelocity(aiVelocity);
                         }

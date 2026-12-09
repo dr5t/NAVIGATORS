@@ -775,7 +775,7 @@ class NavigatorsRouter {
                         instruction: firstEdge?.roadName ? `Head on ${firstEdge.roadName}` : 'Head along the local road network',
                         type: 'depart',
                         modifier: '',
-                        roadName: firstEdge?.roadName || 'road',
+                        roadName: firstEdge?.roadName || (pathEdges.find(e => e && e.roadName)?.roadName || ''),
                         distance_m: Math.round(departDist),
                         duration_s: Math.round(departDist / departSpeed),
                         location: coords[0]

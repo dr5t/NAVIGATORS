@@ -92,8 +92,13 @@
         capabilities: null,
         permissionStatus: null,
         storageStats: null,
+        gpsProviderEnabled: true,
+        lastNotifySyncAt: 0,
+        lastNotifyMode: '',
         nav: null
     };
+
+    const isHidden = () => typeof document !== 'undefined' && document.hidden === true;
 
     const VOICE_PREF_KEY = 'xmaps_voice_pref';
     const voicePrefs = loadVoicePrefs();
@@ -848,6 +853,39 @@
         $('diag-zupt-map').textContent = zuptStr;
     }
 
+    function formatPositioningLabel(payload) {
+        if (!state.gpsProviderEnabled || (state.nav && state.nav.interrupted)) return 'Navigation Interrupted';
+        if (state.nav && state.nav.stalePosition) return 'Position Uncertain';
+        const gState = payload?.gnss_state || 'STANDBY';
+        if (gState === 'NORMAL') return 'GPS Active';
+        if (gState === 'GNSS_DEGRADED') return 'Weak GPS';
+        if (gState === 'DEAD_RECKONING') return (payload?.low_confidence || payload?.has_imu === false) ? 'Position Uncertain' : 'Dead Reckoning';
+        if (gState === 'REACQUIRING') return 'Reacquiring GNSS';
+        return 'Position Uncertain';
+    }
+
+    function syncBackgroundNotification(stepIdx, distToManeuver, remDist, remDur, payload, force = false) {
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        if (!plugin?.updateNavigationNotification || !state.nav || !state.activeRoute) return;
+        const modeLabel = formatPositioningLabel(payload);
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!force && modeLabel === state.lastNotifyMode && now - state.lastNotifySyncAt < 950) return;
+        state.lastNotifySyncAt = now;
+        state.lastNotifyMode = modeLabel;
+        const step = state.activeRoute.steps?.[stepIdx];
+        const maneuver = step ? step.instruction : 'Continue along route';
+        const maneuverDistance = step && step.type === 'arrive' ? 'Arrive' : formatDistance(distToManeuver);
+        plugin.updateNavigationNotification({
+            maneuver,
+            maneuverDistance,
+            remainingDistance: formatDistance(remDist),
+            remainingTime: formatDuration(remDur),
+            positioningMode: modeLabel,
+            destination: state.selectedDest?.name || '',
+            muted: !state.voiceEnabled
+        }).catch(() => {});
+    }
+
     let lastAutoThemeCheckAt = 0;
     function handleEngineUpdate(payload) {
         if (!payload) return;
@@ -918,14 +956,21 @@
 
         if (Number.isFinite(payload.estimated_lat) && Number.isFinite(payload.estimated_lon)) {
             state.lastFix = { lat: payload.estimated_lat, lon: payload.estimated_lon };
-            updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
-            if (!state.activeLocalMap || !state.activeLocalMap.contains(payload.estimated_lat, payload.estimated_lon)) {
+            if (!isHidden()) {
+                updateUserPuck(payload.estimated_lat, payload.estimated_lon, payload.heading, gState, payload.position_error);
+                if (!state.activeLocalMap) {
+                    loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
+                }
+            } else if (!state.activeLocalMap) {
                 loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
                 recordActiveTripTelemetry(payload);
                 updateActiveNavigationProgress(payload);
             }
+        } else if (state.uiMode === 'nav' && state.nav && state.activeRoute) {
+            const summary = RouteProgress.summary(state.nav.index, state.nav.appearance, state.navMode);
+            syncBackgroundNotification(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload, true);
         }
     }
 
@@ -1819,12 +1864,33 @@
         setRerouting(false);
         setUiMode('nav');
 
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        const tts = window.Capacitor?.Plugins?.XMapsTts;
+        if (tts?.setMuted) {
+            await tts.setMuted({ muted: !state.voiceEnabled }).catch(() => {});
+        }
+        if (plugin?.requestNotificationPermission) {
+            await plugin.requestNotificationPermission().catch(() => {});
+        }
+
         const engineMode = state.navMode === 'walking' ? 'walking' : 'vehicle';
         if (engine) {
             await engine.start(engineMode, state.stepLength);
         }
         const { index } = state.nav;
-        renderActiveStep(0, index.maneuverAlong[0] || index.total, index.total, chosen.duration_s, 0, 0);
+        const firstDist = index.maneuverAlong[0] || index.total;
+        renderActiveStep(0, firstDist, index.total, chosen.duration_s, 0, 0);
+        if (plugin?.startBackgroundNavigation) {
+            await plugin.startBackgroundNavigation({
+                maneuver: chosen.steps?.[0]?.instruction || 'Follow route',
+                maneuverDistance: formatDistance(firstDist),
+                remainingDistance: formatDistance(index.total),
+                remainingTime: formatDuration(chosen.duration_s),
+                positioningMode: formatPositioningLabel(state.lastEstimate),
+                destination: state.selectedDest?.name || '',
+                muted: !state.voiceEnabled
+            }).catch(() => {});
+        }
         speakText(chosen.steps?.[0]?.instruction ? `Start. ${chosen.steps[0].instruction}` : 'Starting navigation');
         if (state.lastFix) {
             map.setView([state.lastFix.lat, state.lastFix.lon], 17);
@@ -1847,6 +1913,10 @@
         }
         setRerouting(false);
         if (!options.preserveSpeech) silenceSpeech();
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        if (plugin?.stopBackgroundNavigation) {
+            await plugin.stopBackgroundNavigation().catch(() => {});
+        }
         await mapStore.releaseCorridors();
         await mapStore.clearNavigation('last_navigation');
         await mapStore.clearActiveRoute();
@@ -1999,7 +2069,7 @@
         const kmh = Math.round((speedMps || 0) * 3.6);
         const liveSpeedStr = state.units === 'imperial' ? `${speedText}${Math.round(kmh * 0.621371)} mph` : `${speedText}${kmh} km/h`;
         const gState = state.lastEstimate?.gnss_state || 'STANDBY';
-        const modeBadgeStr = gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline'));
+        const modeBadgeStr = state.nav?.stalePosition ? 'Uncertain' : (gState === 'DEAD_RECKONING' ? 'DR + AI' : (gState === 'REACQUIRING' ? 'REACQ' : (state.online ? 'GPS' : 'Offline')));
         const metricsKey = `${stepDistStr}|${remTimeStr}|${etaStr}|${remDistStr}|${liveSpeedStr}|${modeBadgeStr}`;
         if (metricsKey !== lastNavMetricsKey) {
             lastNavMetricsKey = metricsKey;
@@ -2153,8 +2223,11 @@
         const summary = RouteProgress.summary(nav.index, nav.appearance, state.navMode);
         const along = nav.appearance ? nav.appearance.along : 0;
         const progress = nav.index.total > 0 ? along / nav.index.total : 0;
-        renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload.speed, progress);
-        followCamera(cameraTarget());
+        if (!isHidden()) {
+            renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload.speed, progress);
+            followCamera(cameraTarget());
+        }
+        syncBackgroundNotification(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, payload, false);
 
         if (arrivalEligible(sample, summary, nav.index, along)) {
             arrive();
@@ -2468,6 +2541,7 @@
             ? saved.appearance
             : null;
         state.nav = newNavigation(state.activeRoute, restoredApp);
+        state.nav.stalePosition = true;
         state.nav.corridor = saved.corridor || null;
         if (saved.tripSession && mapStore.getTripSettings().recordingEnabled) {
             state.tripSession = saved.tripSession;
@@ -2487,7 +2561,21 @@
         const along = state.nav.appearance ? state.nav.appearance.along : 0;
         const progress = index.total > 0 ? along / index.total : 0;
         renderActiveStep(summary.maneuverIdx, summary.distToManeuver, summary.remaining, summary.remainingDuration, 0, progress);
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        const tts = window.Capacitor?.Plugins?.XMapsTts;
+        if (tts?.setMuted) await tts.setMuted({ muted: !state.voiceEnabled }).catch(() => {});
         if (engine) await engine.start(state.navMode === 'walking' ? 'walking' : 'vehicle', state.stepLength);
+        if (plugin?.startBackgroundNavigation) {
+            await plugin.startBackgroundNavigation({
+                maneuver: state.activeRoute.steps?.[summary.maneuverIdx]?.instruction || 'Follow route',
+                maneuverDistance: formatDistance(summary.distToManeuver),
+                remainingDistance: formatDistance(summary.remaining),
+                remainingTime: formatDuration(summary.remainingDuration),
+                positioningMode: 'Position Uncertain',
+                destination: state.selectedDest?.name || '',
+                muted: !state.voiceEnabled
+            }).catch(() => {});
+        }
         return true;
     }
 
@@ -4188,10 +4276,16 @@
             $('setting-voice').checked = state.voiceEnabled;
             saveSettings();
             updateVoiceIcons();
+            const tts = window.Capacitor?.Plugins?.XMapsTts;
+            if (tts?.setMuted) await tts.setMuted({ muted: !state.voiceEnabled }).catch(() => {});
             if (!state.voiceEnabled) silenceSpeech();
-            else if (window.Capacitor?.Plugins?.XMapsTts) {
+            else if (tts) {
                 await selectVoice();
                 speakText('Voice guidance on');
+            }
+            if (state.uiMode === 'nav' && state.nav) {
+                const s = RouteProgress.summary(state.nav.index, state.nav.appearance, state.navMode);
+                syncBackgroundNotification(s.maneuverIdx, s.distToManeuver, s.remaining, s.remainingDuration, state.lastEstimate, true);
             }
         });
 
@@ -4573,8 +4667,14 @@
             state.voiceEnabled = e.target.checked;
             saveSettings();
             updateVoiceIcons();
+            const tts = window.Capacitor?.Plugins?.XMapsTts;
+            if (tts?.setMuted) await tts.setMuted({ muted: !state.voiceEnabled }).catch(() => {});
             if (!state.voiceEnabled) silenceSpeech();
-            else if (window.Capacitor?.Plugins?.XMapsTts) await selectVoice();
+            else if (tts) await selectVoice();
+            if (state.uiMode === 'nav' && state.nav) {
+                const s = RouteProgress.summary(state.nav.index, state.nav.appearance, state.navMode);
+                syncBackgroundNotification(s.maneuverIdx, s.distToManeuver, s.remaining, s.remainingDuration, state.lastEstimate, true);
+            }
         });
         if ($('btn-find-ev-chargers')) {
             $('btn-find-ev-chargers').addEventListener('click', () => findEvChargersAlongRoute());
@@ -4800,6 +4900,30 @@
         if (plugin) {
             plugin.addListener('networkChange', (ev) => updateNetworkBadge(ev.online));
             plugin.addListener('carCommand', (ev) => handleAndroidAutoCommand(ev));
+            plugin.addListener('providerState', (ev) => {
+                state.gpsProviderEnabled = Boolean(ev?.enabled);
+                if (state.nav) state.nav.interrupted = !state.gpsProviderEnabled;
+                if (state.uiMode === 'nav' && state.nav) {
+                    const s = RouteProgress.summary(state.nav.index, state.nav.appearance, state.navMode);
+                    syncBackgroundNotification(s.maneuverIdx, s.distToManeuver, s.remaining, s.remainingDuration, state.lastEstimate, true);
+                }
+            });
+            plugin.addListener('navigationCommand', async (ev) => {
+                if (!ev) return;
+                if (ev.action === 'toggleMute') {
+                    state.voiceEnabled = !ev.muted;
+                    $('setting-voice').checked = state.voiceEnabled;
+                    saveSettings();
+                    updateVoiceIcons();
+                    if (!state.voiceEnabled) silenceSpeech();
+                } else if (ev.action === 'end') {
+                    await exitTurnByTurnNavigation();
+                } else if (ev.action === 'interrupted') {
+                    if (state.nav) state.nav.interrupted = true;
+                    state.gpsProviderEnabled = false;
+                    showToast('Location permission or service interrupted');
+                }
+            });
         }
 
         const voiceTask = (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled)
