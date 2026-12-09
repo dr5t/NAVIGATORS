@@ -69,6 +69,9 @@
         pendingTripsConfirm: null,
         cachedTrips: [],
         voiceLang: 'en-IN',
+        appLangPref: 'auto',
+        appLang: 'en',
+        ttsVoices: [],
         pendingVoiceEndConfirm: false,
         lastFix: null,
         lastEstimate: null,
@@ -330,16 +333,38 @@
             if (raw.voiceLang && window.XMapsVoiceCommands) {
                 state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(raw.voiceLang);
             }
+            if (raw.appLangPref && window.XMapsI18n) {
+                state.appLangPref = window.XMapsI18n.normalizePreference(raw.appLangPref);
+            }
         } catch (e) {
+        }
+        state.appLang = window.XMapsI18n
+            ? window.XMapsI18n.resolveUiLanguage(state.appLangPref)
+            : 'en';
+        if ($('setting-app-lang')) $('setting-app-lang').value = state.appLangPref;
+        if (!rawLoadedHasVoiceLang(state.appLangPref) && window.XMapsI18n) {
+            state.voiceLang = window.XMapsI18n.toBcp47(state.appLang);
         }
         $('setting-units').value = state.units;
         $('setting-voice').checked = state.voiceEnabled;
         $('setting-step-length').value = state.stepLength.toFixed(2);
         if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if (window.XMapsI18n && typeof document !== 'undefined') {
+            window.XMapsI18n.applyTranslations(document, state.appLang);
+        }
         updateVoiceIcons();
         syncRoutePrefControls();
         syncSpeedPrefControls();
         resolveAndApplyTheme(true);
+    }
+
+    function rawLoadedHasVoiceLang(pref) {
+        try {
+            const raw = JSON.parse(localStorage.getItem('xmaps_prefs') || '{}');
+            return Boolean(raw.voiceLang) && pref === 'auto';
+        } catch {
+            return false;
+        }
     }
 
     function saveSettings() {
@@ -350,9 +375,37 @@
             themeMode: state.themeMode,
             routePrefs: state.routePrefs,
             speedPrefs: state.speedPrefs,
-            voiceLang: state.voiceLang
+            voiceLang: state.voiceLang,
+            appLangPref: state.appLangPref
         }));
     }
+
+    async function applyAppLanguage(pref, persist = true) {
+        const i18n = window.XMapsI18n;
+        state.appLangPref = i18n ? i18n.normalizePreference(pref) : (pref || 'auto');
+        state.appLang = i18n ? i18n.resolveUiLanguage(state.appLangPref) : (state.appLangPref === 'hi' ? 'hi' : 'en');
+        state.voiceLang = i18n ? i18n.toBcp47(state.appLang) : (state.appLang === 'hi' ? 'hi-IN' : 'en-IN');
+        if ($('setting-app-lang')) $('setting-app-lang').value = state.appLangPref;
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if (i18n && typeof document !== 'undefined') i18n.applyTranslations(document, state.appLang);
+        lastNavStepKey = '';
+        if (persist) saveSettings();
+        if (window.Capacitor?.Plugins?.XMapsTts) await selectVoice(true);
+    }
+
+    window.xmapsI18n = {
+        setLanguage: (pref) => applyAppLanguage(pref, true),
+        getLanguage: () => ({ pref: state.appLangPref, resolved: state.appLang }),
+        t: (key, params) => (window.XMapsI18n ? window.XMapsI18n.t(key, params, state.appLang) : key),
+        listVoices: () => [...state.ttsVoices],
+        previewTts: () => {
+            const phrase = window.XMapsI18n
+                ? window.XMapsI18n.t('voice_preview_phrase', {}, state.appLang)
+                : 'X MAPS voice guidance ready';
+            speakText(phrase, true);
+            return phrase;
+        }
+    };
 
     function showToast(msg, ms = 2600) {
         $('toast').textContent = msg;
@@ -1635,8 +1688,11 @@
     function arrive() {
         if (!state.nav || state.nav.arrived) return;
         state.nav.arrived = true;
-        speakText('You have arrived at your destination');
-        showToast('Arrived at destination');
+        const msg = state.appLang === 'hi' && window.XMapsI18n
+            ? window.XMapsI18n.t('arrived_dest', { dest: state.selectedDest?.name || 'गंतव्य' }, 'hi')
+            : 'You have arrived at your destination';
+        speakText(msg);
+        showToast(state.appLang === 'hi' ? 'गंतव्य पर पहुंच गए' : 'Arrived at destination');
         exitTurnByTurnNavigation({ preserveSpeech: true, tripStatus: 'completed' });
     }
 
@@ -1647,14 +1703,20 @@
         const step = steps[stepIdx];
         const nextStep = steps[stepIdx + 1];
         const stepDistStr = step && step.type === 'arrive' ? 'Destination' : formatDistance(distToManeuver);
-        const stepKey = `${stepIdx}:${step?.instruction || ''}:${nextStep?.instruction || ''}`;
+        const stepText = step
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(step, 'hi') : step.instruction)
+            : (window.XMapsI18n ? window.XMapsI18n.t('follow_route', {}, state.appLang) : 'Continue along route');
+        const nextText = nextStep
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(nextStep, 'hi') : nextStep.instruction)
+            : '';
+        const stepKey = `${stepIdx}:${stepText}:${nextText}`;
         if (stepKey !== lastNavStepKey) {
             lastNavStepKey = stepKey;
-            $('nav-step-instruction').textContent = step ? step.instruction : 'Continue along route';
+            $('nav-step-instruction').textContent = stepText;
             $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
             if (nextStep) {
                 $('nav-next-step-strip').classList.remove('hidden');
-                $('nav-next-step-text').textContent = nextStep.instruction;
+                $('nav-next-step-text').textContent = nextText;
             } else {
                 $('nav-next-step-strip').classList.add('hidden');
             }
@@ -1798,15 +1860,17 @@
         maybeVoice(payload, sample, advanced, summary);
     }
 
-    function speakText(text) {
-        if (!state.voiceEnabled || !text || typeof window === 'undefined') return;
+    function speakText(text, forceSpeak = false) {
+        if ((!state.voiceEnabled && !forceSpeak) || !text || typeof window === 'undefined') return;
+        const bcp = window.XMapsI18n ? window.XMapsI18n.toBcp47(state.appLang) : 'en-IN';
         const tts = window.Capacitor?.Plugins?.XMapsTts;
         if (tts) {
-            tts.speak({ text }).catch(() => {});
+            tts.speak({ text, lang: bcp }).catch(() => {});
         } else if (window.speechSynthesis) {
             try {
                 window.speechSynthesis.cancel();
                 const utt = new SpeechSynthesisUtterance(text);
+                utt.lang = bcp;
                 utt.rate = 1.02;
                 window.speechSynthesis.speak(utt);
             } catch (e) {
@@ -1832,18 +1896,44 @@
         localStorage.setItem(VOICE_PREF_KEY, JSON.stringify(voicePrefs));
     }
 
-    async function selectVoice() {
+    function syncTtsVoiceSelect(voices) {
+        const sel = $('setting-tts-voice');
+        if (!sel) return;
+        sel.innerHTML = '';
+        const defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = 'System Default';
+        sel.appendChild(defOpt);
+        (voices || []).forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v.id;
+            opt.textContent = `${v.locale} (${v.networkRequired === false ? 'Offline' : 'Network'})`;
+            sel.appendChild(opt);
+        });
+        if (voicePrefs.voiceId) sel.value = voicePrefs.voiceId;
+    }
+
+    async function selectVoice(preferCurrentLang = false) {
         const tts = window.Capacitor?.Plugins?.XMapsTts;
         if (!tts) return;
         const installed = await tts.getVoices().catch(() => ({ voices: [] }));
         const voices = installed.voices || [];
-        const preferred = voices.find(v => v.id === voicePrefs.voiceId) || voices.find(v => v.networkRequired === false);
+        state.ttsVoices = voices;
+        const langPrefix = state.appLang === 'hi' ? 'hi' : 'en';
+        const matchingLang = voices.filter(v => String(v.locale || '').toLowerCase().startsWith(langPrefix));
+        const pool = matchingLang.length ? matchingLang : voices;
+        const current = !preferCurrentLang && voicePrefs.voiceId ? voices.find(v => v.id === voicePrefs.voiceId) : null;
+        const preferred = current
+            || pool.find(v => v.networkRequired === false)
+            || pool[0]
+            || voices.find(v => v.networkRequired === false);
         const voiceId = preferred ? preferred.id : '';
         if (voicePrefs.voiceId !== voiceId) {
             voicePrefs.voiceId = voiceId;
             persistVoicePrefs();
-            await tts.setVoice({ voiceId }).catch(() => {});
+            if (voiceId) await tts.setVoice({ voiceId }).catch(() => {});
         }
+        syncTtsVoiceSelect(voices);
     }
 
     function maybeVoice(payload, sample, advanced, summary) {
@@ -1854,16 +1944,23 @@
         const now = Date.now();
         const route = state.activeRoute;
         const steps = route.steps || [];
+        const step = steps[summary.maneuverIdx];
+        const i18n = window.XMapsI18n;
+        const isHi = state.appLang === 'hi';
         const off = advanced.offRoute && sample.reliable;
+        const finalPhrase = summary.distToManeuver <= 12 && summary.maneuverIdx < steps.length
+            ? (isHi && i18n ? i18n.formatNavigationSpeech({ step, units: state.units, lang: 'hi', mode: 'final' }) : step.instruction)
+            : '';
+        const upcomingPhrase = summary.distToManeuver > 12 && summary.distToManeuver <= voice.reminderDistance(summary.distToManeuver, payload.speed, state.navMode) && step
+            ? (isHi && i18n
+                ? i18n.formatNavigationSpeech({ step, distMeters: summary.distToManeuver, units: state.units, lang: 'hi', mode: 'upcoming' })
+                : `In ${formatDistance(summary.distToManeuver)}, ${step.instruction || ''}`)
+            : '';
         const phrase = voice.select({
-            final: summary.distToManeuver <= 12 && summary.maneuverIdx < steps.length
-                ? { key: `final:${summary.maneuverIdx}`, phrase: steps[summary.maneuverIdx].instruction }
-                : null,
-            instruction: summary.distToManeuver > 12 && summary.distToManeuver <= voice.reminderDistance(summary.distToManeuver, payload.speed, state.navMode)
-                ? { key: `near:${summary.maneuverIdx}`, phrase: `In ${formatDistance(summary.distToManeuver)}, ${steps[summary.maneuverIdx]?.instruction || ''}` }
-                : null,
+            final: finalPhrase ? { key: `final:${summary.maneuverIdx}`, phrase: finalPhrase } : null,
+            instruction: upcomingPhrase ? { key: `near:${summary.maneuverIdx}`, phrase: upcomingPhrase } : null,
             off: off && (!state.nav.offAnnounced || now - state.nav.offAnnounced > 20000)
-                ? { key: `off:${Math.floor(now / 20000)}`, phrase: 'You have left the route' }
+                ? { key: `off:${Math.floor(now / 20000)}`, phrase: isHi ? 'आप मार्ग से हट गए हैं' : 'You have left the route' }
                 : null
         }, now);
         if (off) state.nav.offAnnounced = now;
@@ -3797,6 +3894,26 @@
             if (!state.voiceEnabled) silenceSpeech();
             else if (window.Capacitor?.Plugins?.XMapsTts) await selectVoice();
         });
+        if ($('setting-app-lang')) {
+            $('setting-app-lang').addEventListener('change', (e) => {
+                applyAppLanguage(e.target.value, true);
+            });
+        }
+        if ($('setting-tts-voice')) {
+            $('setting-tts-voice').addEventListener('change', async (e) => {
+                voicePrefs.voiceId = e.target.value || '';
+                persistVoicePrefs();
+                if (voicePrefs.voiceId && window.Capacitor?.Plugins?.XMapsTts) {
+                    await window.Capacitor.Plugins.XMapsTts.setVoice({ voiceId: voicePrefs.voiceId }).catch(() => {});
+                }
+            });
+        }
+        if ($('btn-tts-preview')) {
+            $('btn-tts-preview').addEventListener('click', () => {
+                const phrase = window.xmapsI18n.previewTts();
+                showToast(phrase);
+            });
+        }
         $('setting-step-length').addEventListener('change', (e) => {
             const val = parseFloat(e.target.value);
             if (Number.isFinite(val)) {

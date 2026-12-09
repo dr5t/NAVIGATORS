@@ -18,7 +18,7 @@
                     <img src="./assets/logo.webp" alt="X MAPS" class="brand-logo">
                 </button>
                 <button id="btn-open-search" class="search-trigger" type="button">
-                    <span id="search-placeholder-text">Search here</span>
+                    <span id="search-placeholder-text" data-i18n="search_placeholder">Search here</span>
                 </button>
                 <button id="btn-voice-search" class="pill-icon-btn" type="button" aria-label="Voice search and commands" title="Voice search & commands">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
@@ -57,7 +57,7 @@
                 <span>Then</span>
                 <span id="nav-next-step-text">Continue</span>
             </div>
-            <div id="nav-rerouting" class="nav-rerouting hidden">Rerouting...</div>
+            <div id="nav-rerouting" class="nav-rerouting hidden" data-i18n="rerouting">Rerouting...</div>
         </header>
 
         <header id="route-top-card" class="route-top-card hidden">
@@ -227,19 +227,19 @@
         <nav id="bottom-nav" class="bottom-nav" aria-label="Main tabs">
             <button class="bottom-tab active" data-tab="explore" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-                <span>Explore</span>
+                <span data-i18n="tab_explore">Explore</span>
             </button>
             <button class="bottom-tab" data-tab="saved" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                <span>Saved</span>
+                <span data-i18n="tab_saved">Saved</span>
             </button>
             <button class="bottom-tab" data-tab="offline" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>Offline</span>
+                <span data-i18n="tab_offline">Offline</span>
             </button>
             <button class="bottom-tab" data-tab="trips" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H13a3 3 0 0 0 3-3V9.5"/></svg>
-                <span>Trips</span>
+                <span data-i18n="tab_trips">Trips</span>
             </button>
         </nav>
 
@@ -508,7 +508,7 @@
                 <button id="btn-close-settings" class="icon-circle-btn" aria-label="Back">
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
-                <h2>Settings & About</h2>
+                <h2 data-i18n="settings_title">Settings & About</h2>
             </div>
             <div class="modal-scroll-body">
                 <div class="about-card">
@@ -521,7 +521,25 @@
                 </div>
 
                 <div class="card-block">
-                    <h3>Navigation Preferences</h3>
+                    <h3 data-i18n="nav_prefs_title">Navigation Preferences</h3>
+                    <div class="setting-row">
+                        <label for="setting-app-lang" data-i18n="app_language">App & Voice Language</label>
+                        <select id="setting-app-lang" class="select-input">
+                            <option value="auto">Auto (System)</option>
+                            <option value="en">English</option>
+                            <option value="hi">हिन्दी (Hindi)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-tts-voice" data-i18n="tts_voice">Guidance Voice</label>
+                        <select id="setting-tts-voice" class="select-input">
+                            <option value="">System Default</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <span>TTS Test</span>
+                        <button id="btn-tts-preview" class="btn-outline-sm" type="button" data-i18n="tts_preview">Preview Voice</button>
+                    </div>
                     <div class="setting-row">
                         <label for="setting-theme">Map & UI Theme</label>
                         <select id="setting-theme" class="select-input">
@@ -616,6 +634,7 @@
     <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
     <script src="./engine/trip_history.js"></script>
+    <script src="./engine/i18n.js"></script>
     <script src="./engine/voice_commands.js"></script>
     <script src="./device_profiler.js"></script>
     <script src="./local_map.js"></script>

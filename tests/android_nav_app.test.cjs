@@ -239,6 +239,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js',
         'local_map.js',
@@ -1124,6 +1125,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
@@ -1320,6 +1322,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/i18n.js',
         'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
@@ -3899,4 +3902,54 @@ test('Voice PR5: native speech plugin disclosure, Back cancels single-shot mic, 
     speechEvents.speechResult({ text: 'नेविगेशन शुरू करो' });
     await new Promise(r => setTimeout(r, 40));
     assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+});
+
+test('I18n & Multilingual TTS: translates EN/HI interface and turn instructions, prefers offline TTS voice, previews, and persists language preference', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+
+    const spokenCalls = [];
+    const selectedVoices = [];
+    h.ctx.Capacitor.Plugins.XMapsTts = {
+        async getVoices() {
+            return {
+                voices: [
+                    { id: 'hi-net', locale: 'hi-IN', networkRequired: true },
+                    { id: 'hi-off', locale: 'hi-IN', networkRequired: false },
+                    { id: 'en-off', locale: 'en-IN', networkRequired: false }
+                ]
+            };
+        },
+        async setVoice({ voiceId }) { selectedVoices.push(voiceId); },
+        async speak({ text, lang }) { spokenCalls.push({ text, lang }); },
+        async stop() {}
+    };
+
+    const i18n = h.ctx.window.XMapsI18n;
+    assert.equal(i18n.resolveUiLanguage('auto', 'hi-IN'), 'hi');
+    assert.equal(i18n.resolveUiLanguage('auto', 'en-US'), 'en');
+    const hiTurn = i18n.formatNavigationSpeech({
+        step: { type: 'roundabout', exit: 2, roadName: 'MG Road' },
+        distMeters: 250,
+        lang: 'hi'
+    });
+    assert.ok(hiTurn.includes('250 मीटर') && hiTurn.includes('एग्ज़िट 2') && hiTurn.includes('MG Road'));
+
+    h.getEl('setting-app-lang').value = 'hi';
+    await h.getEl('setting-app-lang')._trigger('change', { target: { value: 'hi' } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.ctx.window.xmapsI18n.getLanguage().resolved, 'hi');
+    assert.equal(selectedVoices[selectedVoices.length - 1], 'hi-off');
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
+
+    await h.getEl('btn-tts-preview')._trigger('click');
+    assert.equal(spokenCalls[0].lang, 'hi-IN');
+    assert.ok(spokenCalls[0].text.includes('हिंदी'));
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h2.ctx.window.xmapsI18n.getLanguage().pref, 'hi');
+    assert.equal(h2.ctx.window.xmapsI18n.getLanguage().resolved, 'hi');
 });

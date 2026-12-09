@@ -1939,3 +1939,12 @@ body.has-sheet .bottom-fabs {
     background: var(--red) !important;
     color: #FFFFFF !important;
 }
+
+.modal-header-bar h2,
+.setting-row > label,
+.setting-row > span,
+.maneuver-instruction,
+.bottom-tab span {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
