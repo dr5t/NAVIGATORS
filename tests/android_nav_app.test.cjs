@@ -3068,7 +3068,7 @@ test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirt
     }
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
-    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
         .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
@@ -3153,6 +3153,8 @@ test('QA fixes: back handler dismisses overlays cleanly and destination sheet hi
     h.getEl('saved-rename-bar').classList.add('hidden');
     h.getEl('trips-confirm-bar').classList.add('hidden');
     h.getEl('trips-modal').classList.add('hidden');
+    h.getEl('voice-confirm-bar').classList.add('hidden');
+    h.getEl('voice-modal').classList.add('hidden');
     h.getEl('offline-modal').classList.add('hidden');
     h.getEl('saved-modal').classList.add('hidden');
     h.getEl('search-modal').classList.add('hidden');
@@ -3264,7 +3266,7 @@ test('Trips PR2: live telemetry recording separates GNSS vs DR distance, outage 
     const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
-    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
         .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
@@ -3330,7 +3332,7 @@ test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summari
     const sharedStorage = new Map();
     const sharedIdb = createMockIndexedDb();
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
-    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
         .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
@@ -3717,4 +3719,104 @@ test('Voice PR2: speech controller handles mic permissions, single-shot native s
 
     await ctrl.stop();
     assert.equal(stopCalls, 1);
+});
+
+test('Voice PR3 & PR4: offline voice integration handles search, Home/Work shortcuts, stops, route select, recenter, mute, language persistence, and end-nav confirmation', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const stopPlace = { name: 'Bakery Hub', lat: 12.9735, lon: 77.5946 };
+    const homePlace = { name: 'My Home', lat: 12.9716, lon: 77.5946 };
+    const workPlace = { name: 'Tech Park', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome(homePlace);
+    store.setWork(workPlace);
+    store.savePlace(stopPlace);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_voice_city',
+        schemaVersion: 2,
+        name: 'Voice City',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 1,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'v1', name: 'Main Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stopPlace.lat, stopPlace.lon)] },
+                { id: 'v2', name: 'Park Blvd', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(stopPlace.lat, stopPlace.lon), toLocal(workPlace.lat, workPlace.lon)] }
+            ],
+            pois: [{ name: 'Central Hospital', category: 'hospital', lat: 12.9742, lon: 77.5950 }]
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('voice-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('voice-disclosure-box').textContent.includes('works 100% offline'));
+
+    h.getEl('voice-lang-select').value = 'hi-IN';
+    await h.getEl('voice-lang-select')._trigger('change', { target: { value: 'hi-IN' } });
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
+
+    h.getEl('voice-fallback-input').value = 'search Central Hospital';
+    await h.getEl('btn-voice-run-text')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('voice-modal').classList.contains('hidden'), true);
+    assert.equal(h.getEl('search-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('search-results-list').children.length >= 1);
+
+    await h.ctx.window.xmapsVoice.runText('दफ्तर चलो');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('dest-title').textContent, 'Tech Park');
+
+    await h.ctx.window.xmapsVoice.runText('add stop Bakery Hub');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.ctx.window.xmapsStops.getAll().length, 1);
+    assert.equal(h.ctx.window.xmapsStops.getAll()[0].name, 'Bakery Hub');
+
+    await h.ctx.window.xmapsVoice.runText('mute voice');
+    assert.equal(h.getEl('setting-voice').checked, false);
+    await h.ctx.window.xmapsVoice.runText('आवाज़ चालू करो');
+    assert.equal(h.getEl('setting-voice').checked, true);
+
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('recenter map');
+    assert.equal(h.getEl('btn-nav-recenter').classList.contains('hidden'), true);
+
+    await h.ctx.window.xmapsVoice.runText('नेविगेशन बंद करो');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), false);
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('नहीं');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), true);
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('end navigation');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), false);
+    await h.getEl('btn-voice-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), true);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h2.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
 });

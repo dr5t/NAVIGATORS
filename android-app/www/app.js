@@ -12,6 +12,7 @@
     let routeLines = [];
     let stopMarkers = [];
     let tripRouteGroup = null;
+    let speechController = null;
 
     const state = {
         online: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -67,6 +68,8 @@
         expandedTripId: null,
         pendingTripsConfirm: null,
         cachedTrips: [],
+        voiceLang: 'en-IN',
+        pendingVoiceEndConfirm: false,
         lastFix: null,
         lastEstimate: null,
         lastBannerState: 'STANDBY',
@@ -324,11 +327,15 @@
                     ? window.XMapsSpeedLimit.normalizeSpeedPrefs(raw.speedPrefs)
                     : { ...state.speedPrefs, ...raw.speedPrefs };
             }
+            if (raw.voiceLang && window.XMapsVoiceCommands) {
+                state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(raw.voiceLang);
+            }
         } catch (e) {
         }
         $('setting-units').value = state.units;
         $('setting-voice').checked = state.voiceEnabled;
         $('setting-step-length').value = state.stepLength.toFixed(2);
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
         updateVoiceIcons();
         syncRoutePrefControls();
         syncSpeedPrefControls();
@@ -342,7 +349,8 @@
             stepLength: state.stepLength,
             themeMode: state.themeMode,
             routePrefs: state.routePrefs,
-            speedPrefs: state.speedPrefs
+            speedPrefs: state.speedPrefs,
+            voiceLang: state.voiceLang
         }));
     }
 
@@ -2139,6 +2147,16 @@
         }
 
         const lower = trimmed.toLowerCase();
+        mapStore.getSavedPlaces().forEach(p => {
+            if ((p.name || '').toLowerCase().includes(lower) || (p.address || '').toLowerCase().includes(lower)) {
+                results.push({ name: p.name, address: p.address || 'Saved place', lat: p.lat, lon: p.lon, badge: 'Saved' });
+            }
+        });
+        mapStore.getRecentDestinations().forEach(p => {
+            if ((p.name || '').toLowerCase().includes(lower) || (p.address || '').toLowerCase().includes(lower)) {
+                results.push({ name: p.name, address: p.address || 'Recent destination', lat: p.lat, lon: p.lon, badge: 'Recent' });
+            }
+        });
         const regions = await mapStore.listRegions({ validOnly: true });
         for (const reg of regions) {
             const lm = reg.data ? new LocalMap(reg.data) : null;
@@ -2181,16 +2199,18 @@
         list.innerHTML = '';
         if (!results.length) {
             list.innerHTML = `<div class="empty-state">${state.online ? 'No matching places found.' : 'Offline: no local matches in downloaded regions.'}</div>`;
-            return;
+            return [];
         }
 
         const seen = new Set();
-        results.filter(r => {
+        const unique = results.filter(r => {
             const k = `${r.name}:${r.lat.toFixed(4)}:${r.lon.toFixed(4)}`;
             if (seen.has(k)) return false;
             seen.add(k);
             return true;
-        }).slice(0, 20).forEach(r => appendSearchResultRow(list, r));
+        }).slice(0, 20);
+        unique.forEach(r => appendSearchResultRow(list, r));
+        return unique;
     }
 
     function selectPlaceFromList(item) {
@@ -2797,6 +2817,258 @@
         clearOverlay: clearRecordedTripLayer
     };
 
+    function recenterMapFromAction() {
+        if (state.uiMode === 'nav') {
+            state.navFollowCamera = true;
+            if ($('btn-nav-recenter')) $('btn-nav-recenter').classList.add('hidden');
+            if (typeof followCamera === 'function' && typeof cameraTarget === 'function') {
+                followCamera(cameraTarget());
+            } else if (state.lastFix && map) {
+                map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 17));
+            }
+            return true;
+        }
+        if (state.lastFix && map) {
+            map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 16));
+            return true;
+        }
+        showToast('Waiting for GNSS location');
+        return false;
+    }
+
+    function setVoiceUiState(listening, statusLabel, transcriptText) {
+        const badge = $('voice-status-badge');
+        const btn = $('btn-voice-listen');
+        if (badge) {
+            badge.textContent = statusLabel || (listening ? 'Listening...' : 'Tap Mic to Speak');
+            badge.className = `status-pill ${listening ? 'status-downloading' : 'status-ready'}`;
+        }
+        if (btn) {
+            btn.textContent = listening ? 'Stop Listening' : 'Tap to Speak (Single Shot)';
+            btn.classList.toggle('btn-voice-active', Boolean(listening));
+        }
+        if ($('btn-nav-mic')) $('btn-nav-mic').classList.toggle('btn-voice-active', Boolean(listening));
+        if ($('btn-voice-search')) $('btn-voice-search').classList.toggle('btn-voice-active', Boolean(listening));
+        if (transcriptText !== undefined && $('voice-transcript-box')) {
+            $('voice-transcript-box').textContent = transcriptText;
+        }
+    }
+
+    function clearVoiceEndConfirm() {
+        state.pendingVoiceEndConfirm = false;
+        if ($('voice-confirm-bar')) $('voice-confirm-bar').classList.add('hidden');
+    }
+
+    function ensureSpeechController() {
+        if (speechController || !window.XMapsVoiceCommands?.createSpeechController) return speechController;
+        const nativeSpeech = window.Capacitor?.Plugins?.XMapsSpeech || null;
+        const webCtor = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
+        speechController = window.XMapsVoiceCommands.createSpeechController({
+            nativePlugin: nativeSpeech,
+            webRecognitionCtor: webCtor,
+            onState: ({ listening }) => {
+                setVoiceUiState(listening, listening ? 'Listening (Single Shot)...' : 'Tap Mic to Speak');
+            },
+            onPartial: (text) => {
+                setVoiceUiState(true, 'Listening...', text);
+            },
+            onResult: (text) => {
+                setVoiceUiState(false, 'Recognized', text || 'Nothing captured');
+                if (text) executeVoiceText(text);
+                else showToast('No speech matched');
+            },
+            onError: (msg) => {
+                setVoiceUiState(false, 'Unavailable', msg);
+                showToast(msg);
+            }
+        });
+        return speechController;
+    }
+
+    async function refreshVoiceDisclosure() {
+        const ctrl = ensureSpeechController();
+        if (!ctrl || !$('voice-disclosure-box')) return null;
+        const info = await ctrl.getCapabilities();
+        $('voice-disclosure-box').textContent = info.disclosure;
+        return info;
+    }
+
+    async function openVoiceModal(autoListen = false) {
+        if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+        if ($('voice-modal')) $('voice-modal').classList.remove('hidden');
+        await refreshVoiceDisclosure();
+        if (autoListen) {
+            const ctrl = ensureSpeechController();
+            if (ctrl) await ctrl.start(state.voiceLang);
+        }
+    }
+
+    async function closeVoiceModal() {
+        if (speechController) await speechController.stop();
+        clearVoiceEndConfirm();
+        if ($('voice-modal')) $('voice-modal').classList.add('hidden');
+    }
+
+    async function confirmAndEndNavigationFromVoice() {
+        clearVoiceEndConfirm();
+        if (speechController) await speechController.stop();
+        if ($('voice-modal')) $('voice-modal').classList.add('hidden');
+        if (state.uiMode !== 'nav') {
+            showToast('No active navigation to end');
+            return false;
+        }
+        await exitTurnByTurnNavigation();
+        showToast('Navigation ended');
+        return true;
+    }
+
+    async function executeVoiceText(rawText) {
+        const vc = window.XMapsVoiceCommands;
+        if (!vc) return { action: 'unsupported' };
+        const cmd = vc.parseVoiceCommand(rawText, {
+            lang: state.voiceLang,
+            hasPendingEndConfirm: state.pendingVoiceEndConfirm
+        });
+
+        if (cmd.action === 'empty') {
+            showToast('Enter or speak a destination or command');
+            return cmd;
+        }
+        if (cmd.action === 'clarify') {
+            const msg = cmd.reason === 'missing_stop_query'
+                ? 'Specify stop name, e.g. "Add stop Central Mall"'
+                : 'Specify a destination name to search';
+            setVoiceUiState(false, 'Needs Details', msg);
+            showToast(msg);
+            return cmd;
+        }
+        if (cmd.action === 'confirm_end') {
+            await confirmAndEndNavigationFromVoice();
+            return cmd;
+        }
+        if (cmd.action === 'cancel_end') {
+            clearVoiceEndConfirm();
+            setVoiceUiState(false, 'Cancelled', 'Continuing navigation');
+            showToast('Navigation continues');
+            return cmd;
+        }
+        if (cmd.action === 'end_nav') {
+            if (state.uiMode !== 'nav') {
+                setVoiceUiState(false, 'Idle', 'No active navigation to end');
+                showToast('No active navigation to end');
+                return cmd;
+            }
+            state.pendingVoiceEndConfirm = true;
+            if ($('voice-confirm-text')) $('voice-confirm-text').textContent = 'End active navigation? Say yes or tap End Navigation.';
+            if ($('voice-confirm-bar')) $('voice-confirm-bar').classList.remove('hidden');
+            if ($('voice-modal')) $('voice-modal').classList.remove('hidden');
+            if (state.voiceEnabled) speakText('Confirm ending navigation?');
+            return cmd;
+        }
+        if (cmd.action === 'mute') {
+            state.voiceEnabled = false;
+            if ($('setting-voice')) $('setting-voice').checked = false;
+            saveSettings();
+            updateVoiceIcons();
+            silenceSpeech();
+            await closeVoiceModal();
+            showToast('Voice guidance muted');
+            return cmd;
+        }
+        if (cmd.action === 'unmute') {
+            state.voiceEnabled = true;
+            if ($('setting-voice')) $('setting-voice').checked = true;
+            saveSettings();
+            updateVoiceIcons();
+            await closeVoiceModal();
+            speakText('Voice guidance enabled');
+            showToast('Voice guidance enabled');
+            return cmd;
+        }
+        if (cmd.action === 'recenter') {
+            await closeVoiceModal();
+            recenterMapFromAction();
+            showToast('Map recentered');
+            return cmd;
+        }
+        if (cmd.action === 'home' || cmd.action === 'work') {
+            await closeVoiceModal();
+            await navigateToAnchor(cmd.action);
+            return cmd;
+        }
+        if (cmd.action === 'select_route') {
+            if (!state.routes.length || cmd.routeIndex >= state.routes.length) {
+                showToast(`Route ${cmd.routeIndex + 1} unavailable`);
+                return cmd;
+            }
+            selectRouteOption(cmd.routeIndex);
+            await closeVoiceModal();
+            showToast(`Selected route ${cmd.routeIndex + 1}`);
+            return cmd;
+        }
+        if (cmd.action === 'start_nav') {
+            if (!state.routes.length || !state.selectedDest) {
+                showToast('Select a destination and route first');
+                return cmd;
+            }
+            await closeVoiceModal();
+            await startTurnByTurnNavigation();
+            return cmd;
+        }
+        if (cmd.action === 'add_stop') {
+            await closeVoiceModal();
+            state.pickTarget = 'stop';
+            state.editingStopIdx = null;
+            if ($('search-input')) $('search-input').value = cmd.query;
+            if ($('btn-clear-search')) $('btn-clear-search').classList.remove('hidden');
+            const matches = await searchPlaces(cmd.query);
+            if (matches.length) {
+                selectPlaceFromList(matches[0]);
+            } else {
+                updateAnchorShortcuts();
+                if ($('search-modal')) $('search-modal').classList.remove('hidden');
+                showToast(`No exact stop match for "${cmd.query}"`);
+            }
+            return cmd;
+        }
+        if (cmd.action === 'search') {
+            await closeVoiceModal();
+            state.pickTarget = 'destination';
+            state.assignAnchorRole = null;
+            if ($('search-input')) $('search-input').value = cmd.query;
+            if ($('btn-clear-search')) $('btn-clear-search').classList.remove('hidden');
+            const matches = await searchPlaces(cmd.query);
+            if (cmd.autoNavigate && matches.length) {
+                selectPlaceFromList(matches[0]);
+            } else {
+                updateAnchorShortcuts();
+                if ($('search-modal')) $('search-modal').classList.remove('hidden');
+            }
+            return cmd;
+        }
+        return cmd;
+    }
+
+    window.xmapsVoice = {
+        parse: (t, opts) => window.XMapsVoiceCommands ? window.XMapsVoiceCommands.parseVoiceCommand(t, { lang: state.voiceLang, hasPendingEndConfirm: state.pendingVoiceEndConfirm, ...(opts || {}) }) : null,
+        runText: executeVoiceText,
+        setLanguage: (lang) => {
+            if (!window.XMapsVoiceCommands) return state.voiceLang;
+            state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(lang);
+            if ($('voice-lang-select')) $('voice-lang-select').value = state.voiceLang;
+            saveSettings();
+            return state.voiceLang;
+        },
+        openModal: openVoiceModal,
+        startListening: () => ensureSpeechController()?.start(state.voiceLang),
+        stopListening: () => ensureSpeechController()?.stop(),
+        getStatus: () => ({
+            language: state.voiceLang,
+            listening: Boolean(speechController && speechController.isListening()),
+            pendingEndConfirm: state.pendingVoiceEndConfirm
+        })
+    };
+
     async function startRegionDownload(lat, lon, name, radiusMeters, id = null) {
         if (!state.online) {
             showToast('Offline: internet required to download region');
@@ -3031,13 +3303,73 @@
         });
 
         $('btn-recenter').addEventListener('click', () => {
-            if (state.lastFix) {
-                map.setView([state.lastFix.lat, state.lastFix.lon], Math.max(map.getZoom(), 16));
-            } else {
-                showToast('Waiting for GNSS location');
+            if (!recenterMapFromAction()) {
                 checkPermissionsAndCapabilities();
             }
         });
+
+        if ($('btn-voice-search')) {
+            $('btn-voice-search').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-search-modal-voice')) {
+            $('btn-search-modal-voice').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-nav-mic')) {
+            $('btn-nav-mic').addEventListener('click', () => openVoiceModal(false));
+        }
+        if ($('btn-close-voice')) {
+            $('btn-close-voice').addEventListener('click', () => closeVoiceModal());
+        }
+        if ($('voice-lang-select')) {
+            $('voice-lang-select').addEventListener('change', (e) => {
+                window.xmapsVoice.setLanguage(e.target.value);
+                refreshVoiceDisclosure();
+            });
+        }
+        if ($('btn-voice-listen')) {
+            $('btn-voice-listen').addEventListener('click', async () => {
+                const ctrl = ensureSpeechController();
+                if (!ctrl) return;
+                if (ctrl.isListening()) await ctrl.stop();
+                else await ctrl.start(state.voiceLang);
+            });
+        }
+        if ($('btn-voice-run-text')) {
+            $('btn-voice-run-text').addEventListener('click', async () => {
+                const val = $('voice-fallback-input') ? $('voice-fallback-input').value : '';
+                if (!val.trim()) {
+                    showToast('Enter a command or destination');
+                    return;
+                }
+                if ($('voice-fallback-input')) $('voice-fallback-input').value = '';
+                await executeVoiceText(val);
+            });
+        }
+        if ($('voice-fallback-input')) {
+            $('voice-fallback-input').addEventListener('keydown', async (e) => {
+                if (e.key === 'Enter') {
+                    const val = $('voice-fallback-input').value;
+                    if (!val.trim()) return;
+                    $('voice-fallback-input').value = '';
+                    await executeVoiceText(val);
+                }
+            });
+        }
+        document.querySelectorAll('.voice-hint-chip').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const cmd = btn.dataset.cmd || '';
+                if (cmd) executeVoiceText(cmd);
+            });
+        });
+        if ($('btn-voice-confirm-no')) {
+            $('btn-voice-confirm-no').addEventListener('click', () => {
+                clearVoiceEndConfirm();
+                setVoiceUiState(false, 'Cancelled', 'Navigation continues');
+            });
+        }
+        if ($('btn-voice-confirm-yes')) {
+            $('btn-voice-confirm-yes').addEventListener('click', () => confirmAndEndNavigationFromVoice());
+        }
 
         $('btn-directions-fab').addEventListener('click', () => {
             if (state.selectedDest) openRouteSelection(true);
@@ -3536,6 +3868,14 @@
             if ($('saved-rename-bar') && !$('saved-rename-bar').classList.contains('hidden')) {
                 state.renameTargetId = null;
                 $('saved-rename-bar').classList.add('hidden');
+                return true;
+            }
+            if ($('voice-confirm-bar') && !$('voice-confirm-bar').classList.contains('hidden')) {
+                clearVoiceEndConfirm();
+                return true;
+            }
+            if ($('voice-modal') && !$('voice-modal').classList.contains('hidden')) {
+                closeVoiceModal();
                 return true;
             }
             if ($('trips-confirm-bar') && !$('trips-confirm-bar').classList.contains('hidden')) {
