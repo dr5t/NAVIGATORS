@@ -467,6 +467,44 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     }
 
 
+    private void startSensorsInternal() {
+        if (sensorsActive) return;
+        sensorsActive = true;
+        hasAccelSample = false;
+        hasGyroSample = false;
+
+        registerSensorsForProfile();
+
+        if (imuEmitRunnable == null) {
+            imuEmitRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    if (!sensorsActive) return;
+                    if (hasAccelSample || hasGyroSample) {
+                        JSObject data = new JSObject();
+                        data.put("ax", lastAccel[0]);
+                        data.put("ay", lastAccel[1]);
+                        data.put("az", lastAccel[2]);
+                        data.put("gx", lastGyro[0]);
+                        data.put("gy", lastGyro[1]);
+                        data.put("gz", lastGyro[2]);
+                        data.put("hasAccel", hasAccelSample);
+                        data.put("hasGyro", hasGyroSample);
+                        if (!Float.isNaN(lastHeadingRad)) {
+                            data.put("headingRad", lastHeadingRad);
+                        }
+                        data.put("timestamp", System.currentTimeMillis());
+                        notifyListeners("imuSample", data, false);
+                    }
+                    emitterHandler.postDelayed(this, emitIntervalForProfile());
+                }
+            };
+        }
+        emitterHandler.removeCallbacks(imuEmitRunnable);
+        emitterHandler.post(imuEmitRunnable);
+        startLocationUpdates();
+    }
+
     @PluginMethod
     public void startSensors(PluginCall call) {
         startSensorsInternal();
