@@ -188,6 +188,132 @@
         return { kept, expiredIds };
     }
 
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const p1 = lat1 * Math.PI / 180;
+        const p2 = lat2 * Math.PI / 180;
+        const dp = (lat2 - lat1) * Math.PI / 180;
+        const dl = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dp / 2) * Math.sin(dp / 2)
+            + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function createSession({ mode = 'driving', origin = null, destination = null, stops = [], startedAt = null, initialFix = null } = {}) {
+        const startMs = startedAt ? (Date.parse(startedAt) || Date.now()) : Date.now();
+        const safeOrigin = normalizePointPlace(origin || (initialFix ? { name: 'Current location', lat: initialFix.lat, lon: initialFix.lon } : null), 'Current location');
+        const safeDest = normalizePointPlace(destination, 'Destination');
+        const hasInitFix = initialFix && Number.isFinite(Number(initialFix.lat)) && Number.isFinite(Number(initialFix.lon));
+        const trackPoints = hasInitFix ? [[Number(initialFix.lat), Number(initialFix.lon), startMs, 1]] : [];
+        return {
+            id: `trip_${startMs}`,
+            startedAt: new Date(startMs).toISOString(),
+            startMs,
+            mode: mode === 'walking' ? 'walking' : 'driving',
+            origin: safeOrigin,
+            destination: safeDest,
+            stops: normalizeStops(stops),
+            gnssDistanceMeters: 0,
+            drDistanceMeters: 0,
+            outageDurationSec: 0,
+            maxReliableSpeedMps: null,
+            trackPoints,
+            _lastLat: hasInitFix ? Number(initialFix.lat) : null,
+            _lastLon: hasInitFix ? Number(initialFix.lon) : null,
+            _lastTsMs: hasInitFix ? startMs : null,
+            _lastTrackLat: hasInitFix ? Number(initialFix.lat) : null,
+            _lastTrackLon: hasInitFix ? Number(initialFix.lon) : null,
+            _lastTrackTsMs: hasInitFix ? startMs : 0,
+            _lastGnssFlag: hasInitFix ? 1 : null
+        };
+    }
+
+    function recordStep(session, payload, nowMs = Date.now()) {
+        if (!session || !payload) return session;
+        const lat = Number(payload.estimated_lat);
+        const lon = Number(payload.estimated_lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
+            return session;
+        }
+        const tsMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+        const isGnss = Boolean(payload.gnss_available && payload.gnss_state !== 'DEAD_RECKONING');
+        const gnssFlag = isGnss ? 1 : 0;
+
+        if (session._lastLat !== null && session._lastLon !== null && session._lastTsMs !== null) {
+            const dtSec = Math.max(0, (tsMs - session._lastTsMs) / 1000);
+            const dist = haversineMeters(session._lastLat, session._lastLon, lat, lon);
+            if (dtSec > 0 && dist <= Math.max(80, dtSec * 120)) {
+                if (isGnss) {
+                    session.gnssDistanceMeters += dist;
+                } else {
+                    session.drDistanceMeters += dist;
+                }
+            }
+            if (!isGnss && dtSec > 0 && dtSec <= 30) {
+                session.outageDurationSec += dtSec;
+            }
+        }
+        session._lastLat = lat;
+        session._lastLon = lon;
+        session._lastTsMs = tsMs;
+
+        const speedVal = Number(payload.speed);
+        const speedTrusted = Boolean(
+            !payload.walking
+                ? (payload.speed_confident || (payload.gnss_available && Number.isFinite(payload.gnss_accuracy) && payload.gnss_accuracy <= 25))
+                : (payload.gnss_available && Number.isFinite(payload.gnss_accuracy) && payload.gnss_accuracy <= 20)
+        );
+        if (speedTrusted && Number.isFinite(speedVal) && speedVal >= 0 && speedVal <= 100) {
+            if (session.maxReliableSpeedMps === null || speedVal > session.maxReliableSpeedMps) {
+                session.maxReliableSpeedMps = speedVal;
+            }
+        }
+
+        const shouldAppendPoint = session.trackPoints.length === 0
+            || session._lastGnssFlag !== gnssFlag
+            || (tsMs - (session._lastTrackTsMs || 0)) >= 5000
+            || (session._lastTrackLat !== null && haversineMeters(session._lastTrackLat, session._lastTrackLon, lat, lon) >= 8);
+
+        if (shouldAppendPoint && session.trackPoints.length < MAX_TRACK_POINTS) {
+            session.trackPoints.push([lat, lon, Math.round(tsMs), gnssFlag]);
+            session._lastTrackLat = lat;
+            session._lastTrackLon = lon;
+            session._lastTrackTsMs = tsMs;
+            session._lastGnssFlag = gnssFlag;
+        }
+        return session;
+    }
+
+    function finalizeSession(session, { status = 'ended', stops = null, endedAt = null } = {}) {
+        if (!session) return null;
+        const endMs = endedAt ? (Date.parse(endedAt) || Date.now()) : Date.now();
+        const safeEndMs = Math.max(session.startMs || endMs, endMs);
+        if (session._lastLat !== null && session._lastLon !== null && session.trackPoints.length < MAX_TRACK_POINTS) {
+            const lastPt = session.trackPoints[session.trackPoints.length - 1];
+            if (!lastPt || lastPt[0] !== session._lastLat || lastPt[1] !== session._lastLon) {
+                session.trackPoints.push([session._lastLat, session._lastLon, Math.round(safeEndMs), session._lastGnssFlag ?? 1]);
+            }
+        }
+        const durationSec = Math.max(0, (safeEndMs - (session.startMs || safeEndMs)) / 1000);
+        return normalizeTripRecord({
+            id: session.id,
+            startedAt: session.startedAt,
+            endedAt: new Date(safeEndMs).toISOString(),
+            status: status === 'completed' ? 'completed' : 'ended',
+            mode: session.mode,
+            origin: session.origin,
+            destination: session.destination,
+            stops: stops || session.stops,
+            gnssDistanceMeters: session.gnssDistanceMeters,
+            drDistanceMeters: session.drDistanceMeters,
+            actualDistanceMeters: session.gnssDistanceMeters + session.drDistanceMeters,
+            durationSec,
+            outageDurationSec: Math.min(durationSec, session.outageDurationSec),
+            maxReliableSpeedMps: session.maxReliableSpeedMps,
+            trackPoints: session.trackPoints
+        });
+    }
+
     return {
         MAX_TRACK_POINTS,
         ALLOWED_RETENTION_DAYS,
@@ -195,6 +321,9 @@
         normalizeTripRecord,
         filterTrips,
         computeAnalytics,
-        filterExpiredTrips
+        filterExpiredTrips,
+        createSession,
+        recordStep,
+        finalizeSession
     };
 });

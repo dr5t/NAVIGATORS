@@ -3240,3 +3240,72 @@ test('Trips PR1: trip history model, GNSS/DR metrics, analytics periods, retenti
     const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
     assert.deepEqual({ ...new h2.ctx.XMapsMapStore().getTripSettings() }, { recordingEnabled: false, retentionDays: 30 });
 });
+
+test('Trips PR2: live telemetry recording separates GNSS vs DR distance, outage duration, reliable max speed, and respects opt-out', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'North Plaza', lat: 12.9760, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_trip_rec',
+        schemaVersion: 2,
+        name: 'Trip City',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 't1', name: 'Main St', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(12.9735, 77.5946)] },
+                { id: 't2', name: 'Main St', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(12.9735, 77.5946), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.pushStep(12.9725, 77.5946, 14, 5, 1000);
+    await h.pushStep(12.9735, 77.5946, 12, 6, 1000);
+    await h.pushStep(12.9740, 77.5946, 0, null, 2000);
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    const trips = await store.listTrips();
+    assert.equal(trips.length, 1);
+    const t = trips[0];
+    assert.equal(t.status, 'ended');
+    assert.equal(t.destination.name, 'North Plaza');
+    assert.ok(t.gnssDistanceMeters > 100 && t.gnssDistanceMeters < 400, `Expected real GNSS dist >100m, got ${t.gnssDistanceMeters}`);
+    assert.equal(t.actualDistanceMeters, t.gnssDistanceMeters + t.drDistanceMeters);
+    assert.ok(t.actualDistanceMeters < 480, 'Actual travelled distance must NOT copy planned route distance (~489m)');
+    assert.ok(t.trackPoints.length >= 2);
+    assert.ok(t.maxReliableSpeedMps >= 13.5 && t.maxReliableSpeedMps <= 15.0);
+
+    store.setTripSettings({ recordingEnabled: false });
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.pushStep(12.9742, 77.5946, 8, 5, 500);
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store.listTrips()).length, 1);
+});

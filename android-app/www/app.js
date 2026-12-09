@@ -59,6 +59,7 @@
         pendingOfflineConfirm: null,
         activeRegionId: null,
         activeLocalMap: null,
+        tripSession: null,
         lastFix: null,
         lastEstimate: null,
         lastBannerState: 'STANDBY',
@@ -786,6 +787,7 @@
                 loadMatchingOfflineRegion(payload.estimated_lat, payload.estimated_lon);
             }
             if (state.uiMode === 'nav' && state.nav) {
+                recordActiveTripTelemetry(payload);
                 updateActiveNavigationProgress(payload);
             }
         }
@@ -1426,6 +1428,44 @@
         map.fitBounds(L.latLngBounds(coords), { padding: [70, 180] });
     }
 
+    function startTripSession() {
+        const th = window.XMapsTripHistory;
+        if (!th || !mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = null;
+            return null;
+        }
+        const originPlace = state.selectedOrigin
+            || (state.lastFix ? { name: 'Current location', lat: state.lastFix.lat, lon: state.lastFix.lon } : { name: 'Current location', lat: null, lon: null });
+        state.tripSession = th.createSession({
+            mode: state.navMode,
+            origin: originPlace,
+            destination: state.selectedDest,
+            stops: state.stops,
+            initialFix: state.lastFix
+        });
+        return state.tripSession;
+    }
+
+    function recordActiveTripTelemetry(payload) {
+        const th = window.XMapsTripHistory;
+        if (!th || !state.tripSession) return;
+        if (!mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = null;
+            return;
+        }
+        th.recordStep(state.tripSession, payload, Date.now());
+    }
+
+    async function finalizeActiveTrip(status) {
+        const th = window.XMapsTripHistory;
+        const session = state.tripSession;
+        state.tripSession = null;
+        if (!th || !session || !mapStore.getTripSettings().recordingEnabled) return null;
+        const record = th.finalizeSession(session, { status, stops: state.stops });
+        if (!record) return null;
+        return mapStore.saveTrip(record);
+    }
+
     async function startTurnByTurnNavigation() {
         const chosen = state.routes[state.selectedRouteIdx];
         if (!chosen || !NavigatorsRouter.isValid(chosen, null, state.selectedDest)) {
@@ -1435,6 +1475,7 @@
         state.activeRoute = chosen;
         if (state.selectedDest) mapStore.recordRecentDestination(state.selectedDest);
         state.nav = newNavigation(chosen, null);
+        startTripSession();
         voice.reset();
         if (overspeedMonitor) overspeedMonitor.reset();
         lastSpeedHudKey = '';
@@ -1457,6 +1498,8 @@
     }
 
     async function exitTurnByTurnNavigation(options = {}) {
+        const wasArrived = Boolean(state.nav?.arrived);
+        await finalizeActiveTrip(options.tripStatus || (wasArrived ? 'completed' : 'ended'));
         state.activeRoute = null;
         state.nav = null;
         state.navFollowCamera = true;
@@ -1578,7 +1621,7 @@
         state.nav.arrived = true;
         speakText('You have arrived at your destination');
         showToast('Arrived at destination');
-        exitTurnByTurnNavigation({ preserveSpeech: true });
+        exitTurnByTurnNavigation({ preserveSpeech: true, tripStatus: 'completed' });
     }
 
     function renderActiveStep(stepIdx, distToManeuver, remDist, remDur, speedMps, progress) {
@@ -1902,7 +1945,8 @@
             selectedRouteIdx: state.selectedRouteIdx,
             activeRoute: activeIdx >= 0 ? activeIdx : 0,
             appearance: nav.appearance,
-            corridor: nav.corridor
+            corridor: nav.corridor,
+            tripSession: state.tripSession
         };
     }
 
@@ -2001,6 +2045,11 @@
             : null;
         state.nav = newNavigation(state.activeRoute, restoredApp);
         state.nav.corridor = saved.corridor || null;
+        if (saved.tripSession && mapStore.getTripSettings().recordingEnabled) {
+            state.tripSession = saved.tripSession;
+        } else {
+            startTripSession();
+        }
         voice.reset();
         if (destMarker && map) map.removeLayer(destMarker);
         if (map) destMarker = L.marker([saved.destination.lat, saved.destination.lon]).addTo(map);
