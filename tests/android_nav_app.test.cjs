@@ -4339,3 +4339,58 @@ test('Offline Auto-Updates & Real-Time Traffic: respects Wi-Fi/battery/nav guard
     await h.getEl('btn-accept-faster-route')._trigger('click');
     assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), true);
 });
+
+test('Android Auto integration syncs route/maneuver/saved-places state and executes head-unit commands cleanly', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'Central Plaza', lat: 12.9760, lon: 77.5946 };
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+
+    const syncedStates = [];
+    h.ctx.Capacitor.Plugins.XMapsNative.syncCarState = async (payload) => {
+        syncedStates.push(payload);
+    };
+
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome({ name: 'Home Base', lat: 12.9716, lon: 77.5946 });
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_car_auto',
+        schemaVersion: 2,
+        name: 'Car Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{ id: 'c1', name: 'Ring Rd', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'select_destination', label: dest.name, lat: dest.lat, lon: dest.lon });
+    await new Promise(r => setTimeout(r, 40));
+    assert.ok(syncedStates.some(s => s.uiMode === 'route' && s.destinationName === 'Central Plaza' && s.savedPlaces.length >= 1));
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'start_navigation' });
+    await new Promise(r => setTimeout(r, 40));
+    await h.pushStep(12.9735, 77.5946, 10, 5, 1000);
+    assert.ok(syncedStates.some(s => s.uiMode === 'nav' && s.destinationName === 'Central Plaza'));
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'toggle_mute' });
+    assert.equal(h.getEl('setting-voice').checked, false);
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'stop_navigation' });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), true);
+});

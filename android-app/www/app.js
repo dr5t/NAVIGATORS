@@ -1223,6 +1223,7 @@
         if (mode !== 'route' && mode !== 'nav') {
             clearRouteLines();
         }
+        syncAndroidAutoState();
     }
 
     function setSheetHeight(snap) {
@@ -2011,6 +2012,7 @@
         }
         updateStopNavUi();
         updateSpeedLimitHud(speedMps, distToManeuver);
+        syncAndroidAutoState(step, nextStep, distToManeuver, remDist, remDur);
     }
 
     function laneArrowSvg(indication) {
@@ -3039,6 +3041,66 @@
         getPrefs: () => mapStore.getOfflineUpdatePrefs(),
         setPrefs: (p) => mapStore.setOfflineUpdatePrefs(p),
         runCheck: runSafeAutoOfflineUpdates
+    };
+
+    function syncAndroidAutoState(step = null, nextStep = null, stepDist = 0, remDist = 0, remDur = 0) {
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        if (!plugin || typeof plugin.syncCarState !== 'function') return;
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        const saved = mapStore.getSavedPlaces().slice(0, 6).map(p => ({
+            name: p.name,
+            address: p.address || '',
+            lat: p.lat,
+            lon: p.lon
+        }));
+        const stepText = step
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(step, 'hi') : step.instruction)
+            : '';
+        const nextText = nextStep
+            ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(nextStep, 'hi') : nextStep.instruction)
+            : '';
+        plugin.syncCarState({
+            uiMode: state.uiMode,
+            destinationName: state.selectedDest?.name || '',
+            destinationLat: state.selectedDest?.lat,
+            destinationLon: state.selectedDest?.lon,
+            instruction: stepText,
+            nextInstruction: nextText,
+            maneuverType: step?.type || 'turn',
+            maneuverModifier: step?.modifier || '',
+            roundaboutExit: Number.isInteger(step?.exit) ? step.exit : 0,
+            stepDistanceMeters: Number.isFinite(stepDist) ? stepDist : 0,
+            remainingMeters: state.uiMode === 'nav' ? remDist : (chosen?.distance_m || 0),
+            remainingSeconds: Math.round(state.uiMode === 'nav' ? remDur : (chosen?.duration_s || 0)),
+            muted: !state.voiceEnabled,
+            savedPlaces: saved
+        }).catch(() => {});
+    }
+
+    function handleAndroidAutoCommand(ev) {
+        if (!ev || !ev.action) return;
+        if (ev.action === 'select_destination' && Number.isFinite(ev.lat) && Number.isFinite(ev.lon)) {
+            setDestination(ev.lat, ev.lon, ev.label || 'Selected Destination', '');
+            if (getCurrentOrigin()) openRouteSelection(true);
+        } else if (ev.action === 'start_navigation') {
+            if (state.routes.length && state.selectedDest) startTurnByTurnNavigation();
+        } else if (ev.action === 'stop_navigation') {
+            if (state.uiMode === 'nav') exitTurnByTurnNavigation();
+        } else if (ev.action === 'toggle_mute') {
+            state.voiceEnabled = !state.voiceEnabled;
+            if ($('setting-voice')) $('setting-voice').checked = state.voiceEnabled;
+            saveSettings();
+            updateVoiceIcons();
+            if (!state.voiceEnabled) silenceSpeech();
+            syncAndroidAutoState();
+        } else if (ev.action === 'voice_command') {
+            openVoiceModal(true);
+        }
+    }
+
+    window.xmapsCarAuto = {
+        sync: () => syncAndroidAutoState(),
+        dispatchCommand: handleAndroidAutoCommand
     };
 
     function formatSpeedDisplay(mps) {
@@ -4709,6 +4771,7 @@
         const plugin = window.Capacitor?.Plugins?.XMapsNative;
         if (plugin) {
             plugin.addListener('networkChange', (ev) => updateNetworkBadge(ev.online));
+            plugin.addListener('carCommand', (ev) => handleAndroidAutoCommand(ev));
         }
 
         const voiceTask = (window.Capacitor?.Plugins?.XMapsTts && state.voiceEnabled)

@@ -28,6 +28,8 @@ import android.provider.Settings;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 
+import app.xmaps.nav.car.XMapsCarBridge;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -89,6 +91,16 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         }
         emitterHandler = new Handler(Looper.getMainLooper());
         registerNetworkMonitor();
+        XMapsCarBridge.getInstance().setCommandListener((action, label, lat, lon) -> {
+            JSObject ev = new JSObject();
+            ev.put("action", action);
+            ev.put("label", label != null ? label : "");
+            if (!Double.isNaN(lat) && !Double.isNaN(lon)) {
+                ev.put("lat", lat);
+                ev.put("lon", lon);
+            }
+            notifyListeners("carCommand", ev);
+        });
     }
 
     private void registerNetworkMonitor() {
@@ -268,6 +280,51 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     @PluginMethod
     public void getStorageStats(PluginCall call) {
         call.resolve(readStorageStats());
+    }
+
+    @PluginMethod
+    public void syncCarState(PluginCall call) {
+        XMapsCarBridge.NavState ns = new XMapsCarBridge.NavState();
+        ns.uiMode = call.getString("uiMode", "explore");
+        ns.destinationName = call.getString("destinationName", "");
+        Double dLat = call.getDouble("destinationLat");
+        Double dLon = call.getDouble("destinationLon");
+        ns.destinationLat = dLat != null ? dLat : Double.NaN;
+        ns.destinationLon = dLon != null ? dLon : Double.NaN;
+        ns.instruction = call.getString("instruction", "");
+        ns.nextInstruction = call.getString("nextInstruction", "");
+        ns.maneuverType = call.getString("maneuverType", "turn");
+        ns.maneuverModifier = call.getString("maneuverModifier", "");
+        Integer exitNum = call.getInt("roundaboutExit", 0);
+        ns.roundaboutExit = exitNum != null ? exitNum : 0;
+        Double stepD = call.getDouble("stepDistanceMeters");
+        ns.stepDistanceMeters = stepD != null ? stepD : 0d;
+        Double remD = call.getDouble("remainingMeters");
+        ns.remainingMeters = remD != null ? remD : 0d;
+        Integer remS = call.getInt("remainingSeconds", 0);
+        ns.remainingSeconds = remS != null ? remS : 0L;
+        ns.speedLimitLabel = call.getString("speedLimitLabel", "");
+        ns.muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+
+        JSArray placesArr = call.getArray("savedPlaces");
+        if (placesArr != null) {
+            java.util.List<XMapsCarBridge.QuickPlace> qps = new java.util.ArrayList<>();
+            for (int i = 0; i < placesArr.length() && qps.size() < 6; i++) {
+                try {
+                    org.json.JSONObject obj = placesArr.getJSONObject(i);
+                    double lat = obj.optDouble("lat", Double.NaN);
+                    double lon = obj.optDouble("lon", Double.NaN);
+                    String name = obj.optString("name", "");
+                    if (!Double.isNaN(lat) && !Double.isNaN(lon) && !name.isEmpty()) {
+                        qps.add(new XMapsCarBridge.QuickPlace(name, obj.optString("address", ""), lat, lon));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            ns.savedPlaces = qps;
+        }
+        XMapsCarBridge.getInstance().updateState(ns);
+        call.resolve();
     }
 
     private int sensorDelayForProfile() {
