@@ -4,7 +4,7 @@ const url = new URL(process.env.SITE_URL || '');
 if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/' || url.search || url.hash || /^(localhost|127\.|\[::1\])/.test(url.hostname)) {
   throw new Error('SITE_URL must be the public HTTPS origin, with no path, credentials or query.');
 }
-const files = ['index.html', 'privacy.html', 'terms.html', 'contact.html', 'app.js', 'styles.css',
+const files = ['index.html', 'privacy.html', 'terms.html', 'contact.html', 'analytics.js', 'app.js', 'styles.css',
   'robots.txt', 'sitemap.xml', 'site.webmanifest', 'favicon.ico', 'favicon-16x16.png',
   'favicon-32x32.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'og-image.png', 'og-image.webp'];
 await rm('dist', { recursive: true, force: true });
