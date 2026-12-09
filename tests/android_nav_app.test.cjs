@@ -14,7 +14,8 @@ function createMockIndexedDb() {
         tiles: new Map(),
         regions: new Map(),
         routes: new Map(),
-        corridors: new Map()
+        corridors: new Map(),
+        trips: new Map()
     };
 
     function makeReq(executor) {
@@ -906,7 +907,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1121,7 +1122,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1310,7 +1311,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -3154,4 +3155,88 @@ test('QA fixes: back handler dismisses overlays cleanly and destination sheet hi
     assert.equal(h.getEl('bottom-fabs').classList.contains('hidden'), true);
     assert.equal(h.ctx.window.__xmapsHandleBack(), true);
     assert.equal(h.getEl('destination-sheet').classList.contains('hidden'), true);
+});
+
+test('Trips PR1: trip history model, GNSS/DR metrics, analytics periods, retention pruning, and settings persistence', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store = new h.ctx.XMapsMapStore();
+    const th = h.ctx.XMapsTripHistory;
+
+    assert.deepEqual({ ...store.getTripSettings() }, { recordingEnabled: true, retentionDays: 90 });
+    store.setTripSettings({ recordingEnabled: false, retentionDays: 30 });
+    assert.deepEqual({ ...store.getTripSettings() }, { recordingEnabled: false, retentionDays: 30 });
+
+    const nowMs = Date.now();
+    await store.saveTrip({
+        id: 'trip_today',
+        startedAt: new Date(nowMs - 600_000).toISOString(),
+        endedAt: new Date(nowMs - 10_000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home', lat: 12.97, lon: 77.59 },
+        destination: { name: 'Office Park', lat: 12.99, lon: 77.61 },
+        stops: [{ name: 'Coffee Shop', lat: 12.98, lon: 77.60, status: 'completed' }],
+        gnssDistanceMeters: 3000,
+        drDistanceMeters: 800,
+        durationSec: 590,
+        outageDurationSec: 90,
+        maxReliableSpeedMps: 16.5,
+        trackPoints: [[12.97, 77.59, nowMs - 600_000, 1], [12.98, 77.60, nowMs - 300_000, 0], [12.99, 77.61, nowMs - 10_000, 1]]
+    });
+    await store.saveTrip({
+        id: 'trip_week_ago',
+        startedAt: new Date(nowMs - 4 * 86400_000 - 300_000).toISOString(),
+        endedAt: new Date(nowMs - 4 * 86400_000).toISOString(),
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Park Gate', lat: 12.97, lon: 77.59 },
+        destination: { name: 'Station', lat: 12.975, lon: 77.595 },
+        gnssDistanceMeters: 900,
+        drDistanceMeters: 0,
+        durationSec: 600,
+        outageDurationSec: 0,
+        maxReliableSpeedMps: null
+    });
+    await store.saveTrip({
+        id: 'trip_expired',
+        startedAt: new Date(nowMs - 45 * 86400_000 - 300_000).toISOString(),
+        endedAt: new Date(nowMs - 45 * 86400_000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        gnssDistanceMeters: 5000,
+        drDistanceMeters: 0,
+        durationSec: 400
+    });
+
+    const kept = await store.listTrips();
+    assert.equal(kept.length, 2);
+    assert.equal(kept.some(t => t.id === 'trip_expired'), false);
+    assert.equal(kept[0].actualDistanceMeters, 3800);
+    assert.equal(kept[1].maxReliableSpeedMps, null);
+
+    const daily = th.computeAnalytics(kept, 'daily', nowMs);
+    assert.equal(daily.tripCount, 1);
+    assert.equal(daily.gnssDistanceMeters, 3000);
+    assert.equal(daily.drDistanceMeters, 800);
+    assert.equal(daily.outageDurationSec, 90);
+    assert.equal(daily.maxReliableSpeedMps, 16.5);
+
+    const weekly = th.computeAnalytics(kept, 'weekly', nowMs);
+    assert.equal(weekly.tripCount, 2);
+    assert.equal(weekly.totalDistanceMeters, 4700);
+    assert.equal(weekly.completedCount, 1);
+    assert.equal(weekly.endedCount, 1);
+
+    assert.equal(th.filterTrips(kept, { query: 'Coffee' }).length, 1);
+    assert.equal(th.filterTrips(kept, { dateFilter: 'today', now: nowMs }).length, 1);
+
+    await store.deleteTrip('trip_week_ago');
+    assert.equal((await store.listTrips()).length, 1);
+    await store.clearTrips();
+    assert.equal((await store.listTrips()).length, 0);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    assert.deepEqual({ ...new h2.ctx.XMapsMapStore().getTripSettings() }, { recordingEnabled: false, retentionDays: 30 });
 });

@@ -7,7 +7,7 @@ const XMAPS_PREFS_KEY = 'xmaps_prefs';
 class XMapsMapStore {
     constructor(tileLimitBytes = 50 * 1024 * 1024, totalQuotaBytes = null) {
         this.dbName = 'xmaps_storage_v1';
-        this.dbVersion = 1;
+        this.dbVersion = 2;
         this.baseTileLimitBytes = tileLimitBytes;
         this.tileLimitBytes = tileLimitBytes;
         this.corridorLimitBytes = 8 * 1024 * 1024;
@@ -106,6 +106,9 @@ class XMapsMapStore {
                 if (!db.objectStoreNames.contains('corridors')) {
                     db.createObjectStore('corridors', { keyPath: 'key' });
                 }
+                if (!db.objectStoreNames.contains('trips')) {
+                    db.createObjectStore('trips', { keyPath: 'id' });
+                }
             };
             req.onsuccess = () => {
                 this.db = req.result;
@@ -196,6 +199,8 @@ class XMapsMapStore {
             corridorCount: 0,
             routeBytes: 0,
             routeCount: 0,
+            tripBytes: 0,
+            tripCount: 0,
             totalBytes: 0,
             totalQuotaBytes,
             remainingQuotaBytes: totalQuotaBytes,
@@ -203,7 +208,7 @@ class XMapsMapStore {
         };
         const db = await this.open();
         if (!db) return empty;
-        const storeNames = ['tiles', 'regions', 'corridors', 'routes'].filter(
+        const storeNames = ['tiles', 'regions', 'corridors', 'routes', 'trips'].filter(
             name => !db.objectStoreNames?.contains || db.objectStoreNames.contains(name)
         );
         if (!storeNames.length) return empty;
@@ -213,6 +218,7 @@ class XMapsMapStore {
             let regionBytes = 0, regionCount = 0, readyRegionCount = 0;
             let corridorBytes = 0, corridorCount = 0;
             let routeBytes = 0, routeCount = 0;
+            let tripBytes = 0, tripCount = 0;
             const self = this;
 
             if (storeNames.includes('tiles')) {
@@ -259,8 +265,19 @@ class XMapsMapStore {
                     }
                 };
             }
+            if (storeNames.includes('trips')) {
+                tx.objectStore('trips').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        const val = cursor.value || {};
+                        tripBytes += Number.isFinite(val.bytes) ? val.bytes : self._measureJsonBytes(val);
+                        tripCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
             const finish = () => {
-                const totalBytes = tileBytes + regionBytes + corridorBytes + routeBytes;
+                const totalBytes = tileBytes + regionBytes + corridorBytes + routeBytes + tripBytes;
                 const remainingQuotaBytes = Math.max(0, totalQuotaBytes - totalBytes);
                 resolve({
                     tileBytes,
@@ -272,6 +289,8 @@ class XMapsMapStore {
                     corridorCount,
                     routeBytes,
                     routeCount,
+                    tripBytes,
+                    tripCount,
                     totalBytes,
                     totalQuotaBytes,
                     remainingQuotaBytes,
@@ -940,6 +959,86 @@ class XMapsMapStore {
 
     async clearActiveRoute() {
         await this._tx('routes', 'readwrite', s => s.delete('active_route')).catch(() => {});
+    }
+
+    getTripSettings() {
+        const prefs = this._readPrefs();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        return api
+            ? api.normalizeTripSettings(prefs)
+            : { recordingEnabled: prefs.tripRecordingEnabled !== false, retentionDays: Number.isFinite(Number(prefs.tripRetentionDays)) ? Number(prefs.tripRetentionDays) : 90 };
+    }
+
+    setTripSettings(patch = {}) {
+        const current = this.getTripSettings();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        const merged = api
+            ? api.normalizeTripSettings({
+                tripRecordingEnabled: patch.recordingEnabled !== undefined ? patch.recordingEnabled : current.recordingEnabled,
+                tripRetentionDays: patch.retentionDays !== undefined ? patch.retentionDays : current.retentionDays
+            })
+            : {
+                recordingEnabled: patch.recordingEnabled !== undefined ? Boolean(patch.recordingEnabled) : current.recordingEnabled,
+                retentionDays: patch.retentionDays !== undefined ? Number(patch.retentionDays) : current.retentionDays
+            };
+        this._writePrefs({
+            tripRecordingEnabled: merged.recordingEnabled,
+            tripRetentionDays: merged.retentionDays
+        });
+        return merged;
+    }
+
+    async saveTrip(rawTrip) {
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        const normalized = api ? api.normalizeTripRecord(rawTrip) : rawTrip;
+        if (!normalized) return null;
+        const record = { ...normalized };
+        record.bytes = this._measureJsonBytes(record);
+        await this._tx('trips', 'readwrite', s => s.put(record));
+        await this.pruneExpiredTrips();
+        return record;
+    }
+
+    async listTrips() {
+        try {
+            const all = await this._tx('trips', 'readonly', s => s.getAll());
+            const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+            const list = (all || [])
+                .map(r => (api ? api.normalizeTripRecord(r) : r))
+                .filter(Boolean)
+                .sort((a, b) => (Date.parse(b.endedAt) || 0) - (Date.parse(a.endedAt) || 0));
+            return list;
+        } catch (e) {
+            return [];
+        }
+    }
+
+    async getTrip(id) {
+        const raw = await this._tx('trips', 'readonly', s => s.get(id)).catch(() => null);
+        if (!raw) return null;
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        return api ? api.normalizeTripRecord(raw) : raw;
+    }
+
+    async deleteTrip(id) {
+        await this._tx('trips', 'readwrite', s => s.delete(id));
+    }
+
+    async clearTrips() {
+        await this._tx('trips', 'readwrite', s => s.clear());
+    }
+
+    async pruneExpiredTrips(now = Date.now()) {
+        const { retentionDays } = this.getTripSettings();
+        if (!retentionDays || retentionDays <= 0) return [];
+        const all = await this.listTrips();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        if (!api) return [];
+        const { expiredIds } = api.filterExpiredTrips(all, retentionDays, now);
+        for (const id of expiredIds) {
+            await this._tx('trips', 'readwrite', s => s.delete(id)).catch(() => {});
+        }
+        return expiredIds;
     }
 
     _coordKey(lat, lon) {
