@@ -7,7 +7,7 @@ const XMAPS_PREFS_KEY = 'xmaps_prefs';
 class XMapsMapStore {
     constructor(tileLimitBytes = 50 * 1024 * 1024, totalQuotaBytes = null) {
         this.dbName = 'xmaps_storage_v1';
-        this.dbVersion = 1;
+        this.dbVersion = 2;
         this.baseTileLimitBytes = tileLimitBytes;
         this.tileLimitBytes = tileLimitBytes;
         this.corridorLimitBytes = 8 * 1024 * 1024;
@@ -106,6 +106,9 @@ class XMapsMapStore {
                 if (!db.objectStoreNames.contains('corridors')) {
                     db.createObjectStore('corridors', { keyPath: 'key' });
                 }
+                if (!db.objectStoreNames.contains('trips')) {
+                    db.createObjectStore('trips', { keyPath: 'id' });
+                }
             };
             req.onsuccess = () => {
                 this.db = req.result;
@@ -196,6 +199,8 @@ class XMapsMapStore {
             corridorCount: 0,
             routeBytes: 0,
             routeCount: 0,
+            tripBytes: 0,
+            tripCount: 0,
             totalBytes: 0,
             totalQuotaBytes,
             remainingQuotaBytes: totalQuotaBytes,
@@ -203,7 +208,7 @@ class XMapsMapStore {
         };
         const db = await this.open();
         if (!db) return empty;
-        const storeNames = ['tiles', 'regions', 'corridors', 'routes'].filter(
+        const storeNames = ['tiles', 'regions', 'corridors', 'routes', 'trips'].filter(
             name => !db.objectStoreNames?.contains || db.objectStoreNames.contains(name)
         );
         if (!storeNames.length) return empty;
@@ -213,6 +218,7 @@ class XMapsMapStore {
             let regionBytes = 0, regionCount = 0, readyRegionCount = 0;
             let corridorBytes = 0, corridorCount = 0;
             let routeBytes = 0, routeCount = 0;
+            let tripBytes = 0, tripCount = 0;
             const self = this;
 
             if (storeNames.includes('tiles')) {
@@ -259,8 +265,19 @@ class XMapsMapStore {
                     }
                 };
             }
+            if (storeNames.includes('trips')) {
+                tx.objectStore('trips').openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (cursor) {
+                        const val = cursor.value || {};
+                        tripBytes += Number.isFinite(val.bytes) ? val.bytes : self._measureJsonBytes(val);
+                        tripCount += 1;
+                        cursor.continue();
+                    }
+                };
+            }
             const finish = () => {
-                const totalBytes = tileBytes + regionBytes + corridorBytes + routeBytes;
+                const totalBytes = tileBytes + regionBytes + corridorBytes + routeBytes + tripBytes;
                 const remainingQuotaBytes = Math.max(0, totalQuotaBytes - totalBytes);
                 resolve({
                     tileBytes,
@@ -272,6 +289,8 @@ class XMapsMapStore {
                     corridorCount,
                     routeBytes,
                     routeCount,
+                    tripBytes,
+                    tripCount,
                     totalBytes,
                     totalQuotaBytes,
                     remainingQuotaBytes,
@@ -695,7 +714,7 @@ class XMapsMapStore {
                 });
             }
 
-            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
+            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|charging_station|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
             const resp = await fetch('https://overpass-api.de/api/interpreter', {
                 method: 'POST',
                 body: new URLSearchParams({ data: query }),
@@ -942,6 +961,86 @@ class XMapsMapStore {
         await this._tx('routes', 'readwrite', s => s.delete('active_route')).catch(() => {});
     }
 
+    getTripSettings() {
+        const prefs = this._readPrefs();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        return api
+            ? api.normalizeTripSettings(prefs)
+            : { recordingEnabled: prefs.tripRecordingEnabled !== false, retentionDays: Number.isFinite(Number(prefs.tripRetentionDays)) ? Number(prefs.tripRetentionDays) : 90 };
+    }
+
+    setTripSettings(patch = {}) {
+        const current = this.getTripSettings();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        const merged = api
+            ? api.normalizeTripSettings({
+                tripRecordingEnabled: patch.recordingEnabled !== undefined ? patch.recordingEnabled : current.recordingEnabled,
+                tripRetentionDays: patch.retentionDays !== undefined ? patch.retentionDays : current.retentionDays
+            })
+            : {
+                recordingEnabled: patch.recordingEnabled !== undefined ? Boolean(patch.recordingEnabled) : current.recordingEnabled,
+                retentionDays: patch.retentionDays !== undefined ? Number(patch.retentionDays) : current.retentionDays
+            };
+        this._writePrefs({
+            tripRecordingEnabled: merged.recordingEnabled,
+            tripRetentionDays: merged.retentionDays
+        });
+        return merged;
+    }
+
+    async saveTrip(rawTrip) {
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        const normalized = api ? api.normalizeTripRecord(rawTrip) : rawTrip;
+        if (!normalized) return null;
+        const record = { ...normalized };
+        record.bytes = this._measureJsonBytes(record);
+        await this._tx('trips', 'readwrite', s => s.put(record));
+        await this.pruneExpiredTrips();
+        return record;
+    }
+
+    async listTrips() {
+        try {
+            const all = await this._tx('trips', 'readonly', s => s.getAll());
+            const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+            const list = (all || [])
+                .map(r => (api ? api.normalizeTripRecord(r) : r))
+                .filter(Boolean)
+                .sort((a, b) => (Date.parse(b.endedAt) || 0) - (Date.parse(a.endedAt) || 0));
+            return list;
+        } catch (e) {
+            return [];
+        }
+    }
+
+    async getTrip(id) {
+        const raw = await this._tx('trips', 'readonly', s => s.get(id)).catch(() => null);
+        if (!raw) return null;
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        return api ? api.normalizeTripRecord(raw) : raw;
+    }
+
+    async deleteTrip(id) {
+        await this._tx('trips', 'readwrite', s => s.delete(id));
+    }
+
+    async clearTrips() {
+        await this._tx('trips', 'readwrite', s => s.clear());
+    }
+
+    async pruneExpiredTrips(now = Date.now()) {
+        const { retentionDays } = this.getTripSettings();
+        if (!retentionDays || retentionDays <= 0) return [];
+        const all = await this.listTrips();
+        const api = typeof globalThis !== 'undefined' ? (globalThis.XMapsTripHistory || globalThis.window?.XMapsTripHistory) : null;
+        if (!api) return [];
+        const { expiredIds } = api.filterExpiredTrips(all, retentionDays, now);
+        for (const id of expiredIds) {
+            await this._tx('trips', 'readwrite', s => s.delete(id)).catch(() => {});
+        }
+        return expiredIds;
+    }
+
     _coordKey(lat, lon) {
         return `${Number(lat).toFixed(5)},${Number(lon).toFixed(5)}`;
     }
@@ -962,6 +1061,9 @@ class XMapsMapStore {
         const rawName = typeof place.name === 'string' ? place.name.trim().slice(0, 80) : '';
         const address = typeof place.address === 'string' ? place.address.trim().slice(0, 160) : '';
         const now = Date.now();
+        const collectionIds = Array.isArray(place.collectionIds)
+            ? [...new Set(place.collectionIds.filter(id => typeof id === 'string' && id.trim()).map(id => id.trim()))]
+            : [];
         return {
             id: typeof place.id === 'string' && place.id.trim() ? place.id.trim() : key,
             key,
@@ -969,6 +1071,7 @@ class XMapsMapStore {
             address,
             category,
             isFavourite: Boolean(place.isFavourite || category === 'favourite'),
+            collectionIds,
             lat,
             lon,
             savedAt: Number.isFinite(place.savedAt) ? place.savedAt : now,
@@ -980,7 +1083,7 @@ class XMapsMapStore {
         if (typeof localStorage === 'undefined') return;
         const anchors = list.filter(p => p.id === 'home' || p.id === 'work');
         const others = list.filter(p => p.id !== 'home' && p.id !== 'work');
-        localStorage.setItem('xmaps_saved_places', JSON.stringify([...anchors, ...others.slice(0, Math.max(0, 50 - anchors.length))]));
+        localStorage.setItem('xmaps_saved_places', JSON.stringify([...anchors, ...others.slice(0, Math.max(0, 200 - anchors.length))]));
     }
 
     getSavedPlaces() {
@@ -1038,6 +1141,7 @@ class XMapsMapStore {
                 id: existing.id,
                 category: preservedCategory,
                 isFavourite: options.isFavourite !== undefined ? Boolean(options.isFavourite) : (existing.isFavourite || normalized.isFavourite),
+                collectionIds: [...new Set([...(existing.collectionIds || []), ...(normalized.collectionIds || [])])],
                 savedAt: existing.savedAt,
                 updatedAt: now
             };
@@ -1071,6 +1175,7 @@ class XMapsMapStore {
             name: nextName,
             category: nextCategory,
             isFavourite: category === 'favourite' || nextCategory === 'favourite' ? true : prev.isFavourite,
+            collectionIds: Array.isArray(prev.collectionIds) ? [...prev.collectionIds] : [],
             updatedAt: Date.now()
         };
         this._writeSavedPlaces(list);
@@ -1078,6 +1183,129 @@ class XMapsMapStore {
             this._writeAnchorRaw(list[idx].id, list[idx]);
         }
         return list[idx];
+    }
+
+    getCollections() {
+        try {
+            if (typeof localStorage === 'undefined') return [];
+            const raw = JSON.parse(localStorage.getItem('xmaps_place_collections_v1') || '[]');
+            if (!Array.isArray(raw)) return [];
+            return raw.filter(c => c && typeof c.id === 'string' && typeof c.name === 'string' && c.name.trim());
+        } catch {
+            return [];
+        }
+    }
+
+    _writeCollections(list) {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.setItem('xmaps_place_collections_v1', JSON.stringify(list.slice(0, 40)));
+    }
+
+    createCollection({ name, icon = 'bookmark' } = {}) {
+        const clean = typeof name === 'string' ? name.trim().slice(0, 48) : '';
+        if (!clean) throw new Error('Collection name required');
+        const list = this.getCollections();
+        if (list.some(c => c.name.toLowerCase() === clean.toLowerCase())) {
+            throw new Error('Collection already exists');
+        }
+        const safeIcon = ['bookmark', 'food', 'cafe', 'nature', 'travel', 'shopping', 'medical', 'work', 'star'].includes(icon)
+            ? icon
+            : 'bookmark';
+        const col = {
+            id: `col_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: clean,
+            icon: safeIcon,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+        };
+        list.unshift(col);
+        this._writeCollections(list);
+        return col;
+    }
+
+    renameCollection(id, newName, icon) {
+        const clean = typeof newName === 'string' ? newName.trim().slice(0, 48) : '';
+        if (!clean) return null;
+        const list = this.getCollections();
+        const idx = list.findIndex(c => c.id === id);
+        if (idx < 0) return null;
+        const safeIcon = icon && ['bookmark', 'food', 'cafe', 'nature', 'travel', 'shopping', 'medical', 'work', 'star'].includes(icon)
+            ? icon
+            : list[idx].icon;
+        list[idx] = { ...list[idx], name: clean, icon: safeIcon, updatedAt: Date.now() };
+        this._writeCollections(list);
+        return list[idx];
+    }
+
+    deleteCollection(id) {
+        const list = this.getCollections();
+        const next = list.filter(c => c.id !== id);
+        if (next.length === list.length) return false;
+        this._writeCollections(next);
+        const places = this.getSavedPlaces().map(p => ({
+            ...p,
+            collectionIds: (p.collectionIds || []).filter(cid => cid !== id)
+        }));
+        this._writeSavedPlaces(places);
+        return true;
+    }
+
+    setPlaceCollection(idOrKey, collectionId, member = true) {
+        if (!collectionId) return null;
+        const list = this.getSavedPlaces();
+        const needle = String(idOrKey || '').trim();
+        const idx = list.findIndex(p => p.id === needle || p.key === needle);
+        if (idx < 0) return null;
+        const set = new Set(list[idx].collectionIds || []);
+        if (member) set.add(collectionId);
+        else set.delete(collectionId);
+        list[idx] = { ...list[idx], collectionIds: [...set], updatedAt: Date.now() };
+        this._writeSavedPlaces(list);
+        if (list[idx].id === 'home' || list[idx].id === 'work') {
+            this._writeAnchorRaw(list[idx].id, list[idx]);
+        }
+        return list[idx];
+    }
+
+    querySavedPlaces({ filter = 'all', collectionId = null, query = '', sortBy = 'recent' } = {}) {
+        let list = filter === 'favourites' ? this.getFavouritePlaces() : this.getSavedPlaces();
+        if (collectionId) {
+            list = list.filter(p => Array.isArray(p.collectionIds) && p.collectionIds.includes(collectionId));
+        }
+        const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+        if (q) {
+            list = list.filter(p =>
+                (p.name || '').toLowerCase().includes(q) ||
+                (p.address || '').toLowerCase().includes(q)
+            );
+        }
+        if (sortBy === 'name') {
+            return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        }
+        return [...list].sort((a, b) => (b.updatedAt || b.savedAt || 0) - (a.updatedAt || a.savedAt || 0));
+    }
+
+    importValidatedPlaces(validPlaces, { skipDuplicates = true, collectionId = null } = {}) {
+        const list = this.getSavedPlaces();
+        const existingKeys = new Set(list.map(p => p.key));
+        let importedCount = 0;
+        let skippedDuplicates = 0;
+        for (const raw of (validPlaces || [])) {
+            const norm = this._normalizePlace(raw, raw?.category === 'favourite' ? 'favourite' : 'saved');
+            if (!norm) continue;
+            if (existingKeys.has(norm.key)) {
+                skippedDuplicates++;
+                if (collectionId && !skipDuplicates) {
+                    this.setPlaceCollection(norm.key, collectionId, true);
+                }
+                continue;
+            }
+            if (collectionId) norm.collectionIds = [collectionId];
+            this.savePlace(norm, { category: norm.category, isFavourite: norm.isFavourite });
+            existingKeys.add(norm.key);
+            importedCount++;
+        }
+        return { importedCount, skippedDuplicates };
     }
 
     deleteSavedPlace(idOrKey) {
@@ -1390,6 +1618,101 @@ class XMapsMapStore {
     clearStopsDraft() {
         if (typeof localStorage === 'undefined') return;
         localStorage.removeItem('xmaps_multistop_draft');
+    }
+
+    async setTripActualExpense(id, amount) {
+        const trip = await this.getTrip(id);
+        if (!trip) return null;
+        const val = amount === null || amount === '' ? null : Number(amount);
+        trip.actualExpense = (val !== null && Number.isFinite(val) && val >= 0)
+            ? Math.round(val * 100) / 100
+            : null;
+        return this.saveTrip(trip);
+    }
+
+    getOfflineUpdatePrefs() {
+        const defaults = { autoUpdateEnabled: false, wifiOnly: true, maxAgeDays: 14, minBatteryPct: 20 };
+        try {
+            if (typeof localStorage === 'undefined') return defaults;
+            const raw = JSON.parse(localStorage.getItem('xmaps_offline_update_prefs_v1') || 'null');
+            if (!raw || typeof raw !== 'object') return defaults;
+            const days = [7, 14, 30].includes(Number(raw.maxAgeDays)) ? Number(raw.maxAgeDays) : 14;
+            const minBat = Number.isFinite(Number(raw.minBatteryPct)) ? Math.min(80, Math.max(10, Number(raw.minBatteryPct))) : 20;
+            return {
+                autoUpdateEnabled: Boolean(raw.autoUpdateEnabled),
+                wifiOnly: raw.wifiOnly !== false,
+                maxAgeDays: days,
+                minBatteryPct: minBat
+            };
+        } catch {
+            return defaults;
+        }
+    }
+
+    setOfflineUpdatePrefs(patch = {}) {
+        const cur = this.getOfflineUpdatePrefs();
+        const merged = {
+            ...cur,
+            ...(patch && typeof patch === 'object' ? patch : {})
+        };
+        const days = [7, 14, 30].includes(Number(merged.maxAgeDays)) ? Number(merged.maxAgeDays) : cur.maxAgeDays;
+        const next = {
+            autoUpdateEnabled: Boolean(merged.autoUpdateEnabled),
+            wifiOnly: merged.wifiOnly !== false,
+            maxAgeDays: days,
+            minBatteryPct: Number.isFinite(Number(merged.minBatteryPct)) ? Math.min(80, Math.max(10, Number(merged.minBatteryPct))) : 20
+        };
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('xmaps_offline_update_prefs_v1', JSON.stringify(next));
+        }
+        return next;
+    }
+
+    detectOutdatedRegions(regions = [], maxAgeDays = null, now = Date.now()) {
+        const days = Number.isFinite(Number(maxAgeDays)) ? Number(maxAgeDays) : this.getOfflineUpdatePrefs().maxAgeDays;
+        const cutoffMs = Math.max(1, days) * 86400000;
+        return (regions || []).filter(reg => {
+            if (!reg || (reg.status && reg.status !== 'ready')) return false;
+            const ts = Date.parse(reg.downloadedAt || '') || 0;
+            return ts > 0 && (now - ts) >= cutoffMs;
+        });
+    }
+
+    async runAutoOfflineUpdates({ capabilities = {}, isNavigating = false, signal = null, onProgress = null, forceCheck = false } = {}) {
+        const prefs = this.getOfflineUpdatePrefs();
+        if (isNavigating) return { skipped: true, reason: 'active_navigation', updatedIds: [], failedIds: [] };
+        if (!prefs.autoUpdateEnabled && !forceCheck) return { skipped: true, reason: 'disabled', updatedIds: [], failedIds: [] };
+        if (capabilities.online === false) return { skipped: true, reason: 'offline', updatedIds: [], failedIds: [] };
+        if (prefs.wifiOnly && capabilities.unmetered === false) return { skipped: true, reason: 'wifi_required', updatedIds: [], failedIds: [] };
+        const batPct = Number(capabilities.battery?.pct);
+        const charging = Boolean(capabilities.battery?.charging);
+        if (Number.isFinite(batPct) && batPct < prefs.minBatteryPct && !charging) {
+            return { skipped: true, reason: 'low_battery', updatedIds: [], failedIds: [] };
+        }
+        const regions = await this.listRegions({ validOnly: true });
+        const outdated = this.detectOutdatedRegions(regions, prefs.maxAgeDays);
+        if (!outdated.length) return { skipped: false, outdatedCount: 0, updatedIds: [], failedIds: [] };
+        const updatedIds = [];
+        const failedIds = [];
+        for (const reg of outdated) {
+            if (signal?.aborted || this.isRegionProtected(reg.id)) continue;
+            try {
+                await this.downloadRegion({
+                    id: reg.id,
+                    name: reg.name,
+                    lat: reg.origin.lat,
+                    lon: reg.origin.lon,
+                    radiusMeters: reg.radiusMeters,
+                    overwrite: true,
+                    signal,
+                    onProgress
+                });
+                updatedIds.push(reg.id);
+            } catch {
+                failedIds.push(reg.id);
+            }
+        }
+        return { skipped: false, outdatedCount: outdated.length, updatedIds, failedIds };
     }
 }
 

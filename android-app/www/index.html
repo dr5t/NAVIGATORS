@@ -18,7 +18,10 @@
                     <img src="./assets/logo.webp" alt="X MAPS" class="brand-logo">
                 </button>
                 <button id="btn-open-search" class="search-trigger" type="button">
-                    <span id="search-placeholder-text">Search here</span>
+                    <span id="search-placeholder-text" data-i18n="search_placeholder">Search here</span>
+                </button>
+                <button id="btn-voice-search" class="pill-icon-btn" type="button" aria-label="Voice search and commands" title="Voice search & commands">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                 </button>
                 <button id="btn-offline-shortcut" class="pill-icon-btn" aria-label="Offline maps" title="Offline maps">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -46,15 +49,19 @@
                     <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                 </div>
                 <div class="maneuver-copy">
-                    <div id="nav-step-distance" class="maneuver-distance">-- m</div>
+                    <div class="maneuver-top-line">
+                        <div id="nav-step-distance" class="maneuver-distance">-- m</div>
+                        <span id="nav-exit-badge" class="nav-exit-badge hidden"></span>
+                    </div>
                     <div id="nav-step-instruction" class="maneuver-instruction">Follow route</div>
                 </div>
             </div>
+            <div id="nav-lanes-bar" class="nav-lanes-bar hidden" aria-label="Lane guidance"></div>
             <div id="nav-next-step-strip" class="maneuver-next hidden">
                 <span>Then</span>
                 <span id="nav-next-step-text">Continue</span>
             </div>
-            <div id="nav-rerouting" class="nav-rerouting hidden">Rerouting...</div>
+            <div id="nav-rerouting" class="nav-rerouting hidden" data-i18n="rerouting">Rerouting...</div>
         </header>
 
         <header id="route-top-card" class="route-top-card hidden">
@@ -178,6 +185,20 @@
                 </div>
                 <div id="route-status-text" class="route-status-banner">Finding routes...</div>
                 <div id="route-pref-warning" class="inline-warning hidden" role="status"></div>
+                <div id="route-traffic-banner" class="route-traffic-banner hidden" role="status"></div>
+                <div id="traffic-faster-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="traffic-faster-text" class="offline-confirm-text">Faster route available</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-dismiss-faster-route" class="btn-outline-sm" type="button">Keep Current</button>
+                        <button id="btn-accept-faster-route" class="btn-primary-sm" type="button">Switch Route</button>
+                    </div>
+                </div>
+                <div id="route-energy-summary" class="route-energy-banner hidden"></div>
+                <div id="route-ev-card" class="route-ev-card hidden">
+                    <div id="route-ev-note" class="offline-breakdown"></div>
+                    <button id="btn-find-ev-chargers" class="btn-outline-sm" type="button">Find EV Chargers Along Route</button>
+                    <div id="ev-chargers-list" class="regions-list hidden"></div>
+                </div>
                 <div id="route-alternatives-list" class="route-alternatives-list"></div>
                 <div class="route-start-row">
                     <button id="btn-start-navigation" class="btn-primary-pill full-grow" type="button" disabled>Start</button>
@@ -212,6 +233,9 @@
                     <svg id="icon-voice-on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                     <svg id="icon-voice-off" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
                 </button>
+                <button id="btn-nav-mic" class="icon-circle-btn" type="button" aria-label="Hands-free voice command" title="Voice command">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </button>
                 <button id="btn-nav-skip-stop" class="btn-outline-sm hidden" type="button">Skip Stop</button>
                 <button id="btn-nav-overview" class="btn-outline-sm" type="button">Overview</button>
                 <button id="btn-exit-navigation" class="btn-danger-pill" type="button">Exit</button>
@@ -221,15 +245,23 @@
         <nav id="bottom-nav" class="bottom-nav" aria-label="Main tabs">
             <button class="bottom-tab active" data-tab="explore" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-                <span>Explore</span>
+                <span data-i18n="tab_explore">Explore</span>
             </button>
             <button class="bottom-tab" data-tab="saved" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                <span>Saved</span>
+                <span data-i18n="tab_saved">Saved</span>
             </button>
             <button class="bottom-tab" data-tab="offline" type="button">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>Offline</span>
+                <span data-i18n="tab_offline">Offline</span>
+            </button>
+            <button class="bottom-tab" data-tab="trips" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H13a3 3 0 0 0 3-3V9.5"/></svg>
+                <span data-i18n="tab_trips">Trips</span>
+            </button>
+            <button class="bottom-tab" data-tab="settings" type="button">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span data-i18n="tab_settings">Settings</span>
             </button>
         </nav>
 
@@ -238,26 +270,29 @@
                 <button id="btn-close-search" class="icon-circle-btn" aria-label="Back">
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
-                <input id="search-input" type="search" placeholder="Search places, roads, or coordinates" autocomplete="off" enterkeyhint="search">
+                <input id="search-input" type="search" placeholder="Search places, roads, or coordinates" aria-label="Search destinations" title="Search destinations" autocomplete="off" enterkeyhint="search">
                 <button id="btn-clear-search" class="icon-circle-btn hidden" aria-label="Clear search">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+                <button id="btn-search-modal-voice" class="icon-circle-btn" type="button" aria-label="Voice destination search">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                 </button>
             </div>
             <div class="search-action-strip">
                 <button id="btn-shortcut-home" class="list-action-row" type="button">
-                    <span class="row-icon blue">⌂</span>
+                    <span class="row-icon blue"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span>
                     <span id="shortcut-home-label">Home</span>
                 </button>
                 <button id="btn-shortcut-work" class="list-action-row" type="button">
-                    <span class="row-icon blue">▤</span>
+                    <span class="row-icon blue"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg></span>
                     <span id="shortcut-work-label">Work</span>
                 </button>
                 <button id="btn-choose-on-map" class="list-action-row" type="button">
-                    <span class="row-icon blue">◎</span>
+                    <span class="row-icon blue"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></span>
                     <span>Choose on map</span>
                 </button>
                 <button id="btn-use-my-location" class="list-action-row hidden" type="button">
-                    <span class="row-icon blue">⌖</span>
+                    <span class="row-icon blue"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></span>
                     <span>Your current location</span>
                 </button>
             </div>
@@ -276,7 +311,46 @@
             <div id="saved-filter-tabs" class="saved-filter-tabs" role="tablist" aria-label="Saved place categories">
                 <button class="saved-tab-btn active" data-saved-filter="all" type="button" role="tab" aria-selected="true">All</button>
                 <button class="saved-tab-btn" data-saved-filter="favourites" type="button" role="tab" aria-selected="false">Favourites</button>
+                <button class="saved-tab-btn" data-saved-filter="collections" type="button" role="tab" aria-selected="false">Lists</button>
                 <button class="saved-tab-btn" data-saved-filter="recent" type="button" role="tab" aria-selected="false">Recent</button>
+            </div>
+            <div id="saved-tools-bar" class="saved-tools-bar">
+                <input id="saved-search-input" class="text-input" type="text" placeholder="Filter saved places" aria-label="Filter saved places" title="Filter saved places">
+                <select id="saved-sort-select" class="select-input compact-select" aria-label="Sort saved places">
+                    <option value="recent">Recent</option>
+                    <option value="name">A-Z</option>
+                </select>
+                <button id="btn-import-saved" class="btn-outline-sm" type="button">Import</button>
+                <button id="btn-export-saved-geojson" class="btn-outline-sm" type="button">GeoJSON</button>
+                <button id="btn-export-saved-gpx" class="btn-outline-sm" type="button">GPX</button>
+                <button id="btn-export-saved-csv" class="btn-outline-sm" type="button">CSV</button>
+                <input id="saved-import-file" type="file" accept=".csv,.gpx,.json,.geojson" class="hidden" aria-label="Import saved places file">
+            </div>
+            <div id="saved-import-preview" class="offline-confirm-bar hidden" role="dialog" aria-label="Import Preview">
+                <div id="saved-import-summary" class="offline-confirm-text"></div>
+                <select id="saved-import-collection" class="select-input compact-select" aria-label="Target collection"></select>
+                <div class="offline-confirm-actions">
+                    <button id="btn-cancel-import" class="btn-outline-sm" type="button">Cancel</button>
+                    <button id="btn-confirm-import" class="btn-primary-sm" type="button">Import Places</button>
+                </div>
+            </div>
+            <div id="saved-collections-panel" class="saved-collections-panel hidden">
+                <div class="voice-fallback-row">
+                    <input id="collection-name-input" class="text-input" type="text" maxlength="48" placeholder="New list name" aria-label="Collection name">
+                    <select id="collection-icon-select" class="select-input compact-select" aria-label="Collection icon">
+                        <option value="bookmark">Bookmark</option>
+                        <option value="food">Food</option>
+                        <option value="cafe">Cafe</option>
+                        <option value="travel">Travel</option>
+                        <option value="nature">Nature</option>
+                        <option value="shopping">Shopping</option>
+                        <option value="medical">Medical</option>
+                        <option value="work">Work</option>
+                        <option value="star">Star</option>
+                    </select>
+                    <button id="btn-create-collection" class="btn-primary-sm" type="button">Create</button>
+                </div>
+                <div id="saved-collections-list" class="saved-collections-list"></div>
             </div>
             <div id="saved-rename-bar" class="saved-rename-bar hidden">
                 <input id="saved-rename-input" class="text-input" type="text" maxlength="80" placeholder="Rename saved place" aria-label="New place name">
@@ -334,7 +408,7 @@
                         <button id="btn-select-on-map" class="btn-outline-sm" type="button">Select on Map</button>
                     </div>
                     <label class="field-label" for="offline-region-name">Region Name</label>
-                    <input id="offline-region-name" class="text-input" type="text" placeholder="Current area">
+                    <input id="offline-region-name" class="text-input" type="text" placeholder="Current area" aria-label="Region name" title="Region name">
                     <div class="radius-row">
                         <button class="radius-chip" data-radius="1000" type="button">1 km</button>
                         <button class="radius-chip active" data-radius="2000" type="button">2 km</button>
@@ -369,7 +443,144 @@
                 </div>
 
                 <div class="section-heading">Downloaded Regions</div>
+                <div id="offline-outdated-banner" class="offline-breakdown hidden"></div>
+                <div class="card-block">
+                    <div class="setting-row">
+                        <label for="setting-offline-auto-update">Automatic Background Map Updates</label>
+                        <input id="setting-offline-auto-update" type="checkbox" aria-label="Automatic Background Map Updates">
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-offline-wifi-only">Wi-Fi Only Updates</label>
+                        <input id="setting-offline-wifi-only" type="checkbox" aria-label="Wi-Fi Only Updates" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-offline-update-days">Outdated Threshold</label>
+                        <select id="setting-offline-update-days" class="select-input compact-select">
+                            <option value="7">7 Days</option>
+                            <option value="14" selected>14 Days</option>
+                            <option value="30">30 Days</option>
+                        </select>
+                    </div>
+                    <button id="btn-check-region-updates" class="btn-outline-sm" type="button">Check & Update Outdated</button>
+                </div>
                 <div id="offline-regions-list" class="regions-list"></div>
+            </div>
+        </div>
+
+        <div id="trips-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Trip History and Analytics">
+            <div class="modal-header-bar">
+                <button id="btn-close-trips" class="icon-circle-btn" aria-label="Back" type="button">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Trip History & Analytics</h2>
+            </div>
+            <div class="modal-scroll-body">
+                <div class="card-block">
+                    <div class="setting-row">
+                        <label for="setting-trip-recording">Record Navigation Trips</label>
+                        <input id="setting-trip-recording" type="checkbox" aria-label="Record Navigation Trips" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-trip-retention">History Retention</label>
+                        <select id="setting-trip-retention" class="select-input compact-select">
+                            <option value="7">7 Days</option>
+                            <option value="30">30 Days</option>
+                            <option value="90" selected>90 Days</option>
+                            <option value="365">1 Year</option>
+                            <option value="0">Unlimited</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="trips-confirm-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="trips-confirm-text" class="offline-confirm-text">Confirm action?</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-trips-confirm-no" class="btn-outline-sm" type="button">Cancel</button>
+                        <button id="btn-trips-confirm-yes" class="btn-danger-sm" type="button">Delete</button>
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <div class="trip-period-row" role="tablist" aria-label="Analytics period">
+                        <button class="trip-period-btn active" data-period="daily" type="button">Daily</button>
+                        <button class="trip-period-btn" data-period="weekly" type="button">Weekly</button>
+                        <button class="trip-period-btn" data-period="monthly" type="button">Monthly</button>
+                        <button class="trip-period-btn" data-period="lifetime" type="button">Lifetime</button>
+                    </div>
+                    <div id="trips-stats-grid" class="trips-stats-grid"></div>
+                </div>
+
+                <div class="card-block">
+                    <div class="trip-filter-row">
+                        <input id="trip-search-input" class="text-input" type="text" placeholder="Search origin, destination, stop" aria-label="Search recorded trips">
+                        <select id="trip-date-filter" class="select-input compact-select" aria-label="Filter trips by date">
+                            <option value="all">All Time</option>
+                            <option value="today">Today</option>
+                            <option value="week">Last 7 Days</option>
+                            <option value="month">Last 30 Days</option>
+                        </select>
+                    </div>
+                    <div class="trip-toolbar-actions">
+                        <button id="btn-export-trips-csv" class="btn-outline-sm" type="button">Export CSV</button>
+                        <button id="btn-clear-trip-overlay" class="btn-outline-sm hidden" type="button">Hide Map Track</button>
+                        <button id="btn-clear-trips" class="btn-outline-sm" type="button">Clear History</button>
+                    </div>
+                </div>
+
+                <div class="section-heading">Recorded Trips</div>
+                <div id="trips-list" class="regions-list"></div>
+            </div>
+        </div>
+
+        <div id="voice-modal" class="fullscreen-modal hidden" role="dialog" aria-label="Voice Search and Hands-Free Commands">
+            <div class="modal-header-bar">
+                <button id="btn-close-voice" class="icon-circle-btn" aria-label="Back" type="button">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <h2>Voice & Hands-Free</h2>
+            </div>
+            <div class="modal-scroll-body">
+                <div class="card-block">
+                    <div class="setting-row">
+                        <label for="voice-lang-select">Recognition Language</label>
+                        <select id="voice-lang-select" class="select-input compact-select">
+                            <option value="en-IN">English (India)</option>
+                            <option value="hi-IN">हिन्दी (Hindi)</option>
+                        </select>
+                    </div>
+                    <p id="voice-disclosure-box" class="offline-breakdown">Offline recognition is preferred when installed on device; network may be required if absent. Typed commands always work offline.</p>
+                </div>
+
+                <div class="card-block">
+                    <div class="storage-row">
+                        <span id="voice-status-badge" class="status-pill status-ready">Tap Mic to Speak</span>
+                    </div>
+                    <div id="voice-transcript-box" class="voice-transcript-box" aria-live="polite">Say a destination or command (e.g. "Navigate home", "घर ले चलो", "Add stop ...", "Mute", "Recenter", "End navigation").</div>
+                    <button id="btn-voice-listen" class="btn-primary-pill full-width" type="button">Tap to Speak (Single Shot)</button>
+                </div>
+
+                <div id="voice-confirm-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="voice-confirm-text" class="offline-confirm-text">End active navigation?</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-voice-confirm-no" class="btn-outline-sm" type="button">Cancel</button>
+                        <button id="btn-voice-confirm-yes" class="btn-danger-sm" type="button">End Navigation</button>
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <label class="field-label" for="voice-fallback-input">Offline Typed Command Fallback</label>
+                    <div class="voice-fallback-row">
+                        <input id="voice-fallback-input" class="text-input" type="text" placeholder="Type English/Hindi command or place" aria-label="Typed command fallback" title="Typed command fallback">
+                        <button id="btn-voice-run-text" class="btn-primary-sm" type="button">Run</button>
+                    </div>
+                    <div class="voice-hints-row">
+                        <button class="chip-btn voice-hint-chip" data-cmd="Navigate home" type="button">Navigate home</button>
+                        <button class="chip-btn voice-hint-chip" data-cmd="Navigate to work" type="button">Work</button>
+                        <button class="chip-btn voice-hint-chip" data-cmd="Recenter map" type="button">Recenter</button>
+                        <button class="chip-btn voice-hint-chip" data-cmd="Select second route" type="button">Route 2</button>
+                        <button class="chip-btn voice-hint-chip" data-cmd="End navigation" type="button">End Nav</button>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -378,7 +589,7 @@
                 <button id="btn-close-settings" class="icon-circle-btn" aria-label="Back">
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
                 </button>
-                <h2>Settings & About</h2>
+                <h2 data-i18n="settings_title">Settings & About</h2>
             </div>
             <div class="modal-scroll-body">
                 <div class="about-card">
@@ -391,7 +602,25 @@
                 </div>
 
                 <div class="card-block">
-                    <h3>Navigation Preferences</h3>
+                    <h3 data-i18n="nav_prefs_title">Navigation Preferences</h3>
+                    <div class="setting-row">
+                        <label for="setting-app-lang" data-i18n="app_language">App & Voice Language</label>
+                        <select id="setting-app-lang" class="select-input">
+                            <option value="auto">Auto (System)</option>
+                            <option value="en">English</option>
+                            <option value="hi">हिन्दी (Hindi)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-tts-voice" data-i18n="tts_voice">Guidance Voice</label>
+                        <select id="setting-tts-voice" class="select-input">
+                            <option value="">System Default</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <span>TTS Test</span>
+                        <button id="btn-tts-preview" class="btn-outline-sm" type="button" data-i18n="tts_preview">Preview Voice</button>
+                    </div>
                     <div class="setting-row">
                         <label for="setting-theme">Map & UI Theme</label>
                         <select id="setting-theme" class="select-input">
@@ -409,7 +638,7 @@
                     </div>
                     <div class="setting-row">
                         <span>Voice Guidance</span>
-                        <input id="setting-voice" type="checkbox" checked>
+                        <input id="setting-voice" type="checkbox" aria-label="Voice Guidance" checked>
                     </div>
                     <div class="setting-row">
                         <label for="setting-step-length">Walking Step Length (m)</label>
@@ -417,11 +646,11 @@
                     </div>
                     <div class="setting-row">
                         <span>Speed Limit Visual Alerts</span>
-                        <input id="setting-overspeed-visual" type="checkbox" checked>
+                        <input id="setting-overspeed-visual" type="checkbox" aria-label="Speed Limit Visual Alerts" checked>
                     </div>
                     <div class="setting-row">
                         <span>Overspeed Audio Chimes</span>
-                        <input id="setting-overspeed-audio" type="checkbox" checked>
+                        <input id="setting-overspeed-audio" type="checkbox" aria-label="Overspeed Audio Chimes" checked>
                     </div>
                     <div class="setting-row">
                         <label for="setting-overspeed-tolerance">Overspeed Alert Tolerance</label>
@@ -432,6 +661,71 @@
                             <option value="15">+15 km/h</option>
                         </select>
                     </div>
+                </div>
+
+                <div class="card-block">
+                    <h3>Vehicle & Energy Profile</h3>
+                    <div class="setting-row">
+                        <label for="setting-fuel-type">Vehicle Powertrain</label>
+                        <select id="setting-fuel-type" class="select-input">
+                            <option value="petrol">Petrol</option>
+                            <option value="diesel">Diesel</option>
+                            <option value="cng">CNG</option>
+                            <option value="hybrid">Hybrid</option>
+                            <option value="electric">Electric (EV)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-currency">Currency</label>
+                        <select id="setting-currency" class="select-input">
+                            <option value="INR">INR (₹)</option>
+                            <option value="USD">USD ($)</option>
+                            <option value="EUR">EUR (€)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-efficiency">Mileage / Efficiency (km/unit)</label>
+                        <input id="setting-efficiency" type="number" min="0.5" max="200" step="0.5" value="15" class="num-input">
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-fuel-price">Fuel / Energy Price</label>
+                        <input id="setting-fuel-price" type="number" min="0" max="2000" step="1" value="105" class="num-input">
+                    </div>
+                    <div id="ev-profile-fields" class="ev-profile-fields hidden">
+                        <div class="setting-row">
+                            <label for="setting-ev-battery">Battery Capacity (kWh)</label>
+                            <input id="setting-ev-battery" type="number" min="5" max="250" step="1" value="40" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-soc">Current Charge (%)</label>
+                            <input id="setting-ev-soc" type="number" min="1" max="100" step="1" value="80" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-min-soc">Minimum Arrival Charge (%)</label>
+                            <input id="setting-ev-min-soc" type="number" min="1" max="80" step="1" value="15" class="num-input">
+                        </div>
+                        <div class="setting-row">
+                            <label for="setting-ev-connector">Preferred Connector</label>
+                            <select id="setting-ev-connector" class="select-input">
+                                <option value="any">Any</option>
+                                <option value="ccs2">CCS2</option>
+                                <option value="type2">Type 2</option>
+                                <option value="chademo">CHAdeMO</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-block">
+                    <h3>Traffic Feed (Optional Authorized Endpoint)</h3>
+                    <div class="setting-row">
+                        <label for="setting-traffic-enabled">Show Live Traffic Overlays</label>
+                        <input id="setting-traffic-enabled" type="checkbox" aria-label="Show Live Traffic Overlays">
+                    </div>
+                    <label class="field-label" for="setting-traffic-endpoint">Traffic Flow Endpoint URL (HTTPS)</label>
+                    <input id="setting-traffic-endpoint" class="text-input" type="url" placeholder="https://your-traffic-provider.example/flow">
+                    <label class="field-label" for="setting-traffic-apikey">Bearer API Key (Optional, stored locally)</label>
+                    <input id="setting-traffic-apikey" class="text-input" type="password" placeholder="Optional API token">
                 </div>
 
                 <div class="card-block">
@@ -485,6 +779,12 @@
     <script src="./engine/route_prefs.js"></script>
     <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
+    <script src="./engine/trip_history.js"></script>
+    <script src="./engine/traffic_service.js"></script>
+    <script src="./engine/vehicle_energy.js"></script>
+    <script src="./engine/collections_io.js"></script>
+    <script src="./engine/i18n.js"></script>
+    <script src="./engine/voice_commands.js"></script>
     <script src="./device_profiler.js"></script>
     <script src="./local_map.js"></script>
     <script src="./map_store.js"></script>

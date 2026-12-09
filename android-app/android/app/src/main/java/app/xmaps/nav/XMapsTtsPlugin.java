@@ -55,9 +55,19 @@ public class XMapsTtsPlugin extends Plugin implements TextToSpeech.OnInitListene
     @PluginMethod
     public synchronized void speak(PluginCall call) {
         String text = call.getString("text", "");
+        String lang = call.getString("lang", "");
         if (text == null || text.isEmpty() || engine == null) {
             call.resolve();
             return;
+        }
+        if (ready && lang != null && !lang.isEmpty()) {
+            Locale loc = Locale.forLanguageTag(lang);
+            if (loc != null) {
+                int r = engine.setLanguage(loc);
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine.setLanguage(Locale.forLanguageTag("hi".equalsIgnoreCase(loc.getLanguage()) ? "hi-IN" : "en-IN"));
+                }
+            }
         }
         if (!ready) {
             pendingText = text;

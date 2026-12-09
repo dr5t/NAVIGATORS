@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(XMapsNativePlugin.class);
         registerPlugin(XMapsTtsPlugin.class);
+        registerPlugin(XMapsSpeechPlugin.class);
         super.onCreate(savedInstanceState);
         View content = findViewById(android.R.id.content);
         if (content != null) {

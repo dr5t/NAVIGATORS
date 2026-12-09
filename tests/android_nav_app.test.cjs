@@ -14,7 +14,8 @@ function createMockIndexedDb() {
         tiles: new Map(),
         regions: new Map(),
         routes: new Map(),
-        corridors: new Map()
+        corridors: new Map(),
+        trips: new Map()
     };
 
     function makeReq(executor) {
@@ -238,6 +239,11 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/traffic_service.js',
+        'engine/vehicle_energy.js',
+        'engine/collections_io.js',
+        'engine/i18n.js',
+        'engine/voice_commands.js',
         'device_profiler.js',
         'local_map.js',
         'map_store.js',
@@ -805,7 +811,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
             marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {} }),
             divIcon: () => ({}),
             canvas: () => ({}),
-            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            featureGroup: (items = []) => ({ addTo() { (items || []).forEach(it => { if (it && it.color) polylineObjects.push(it); }); return this; }, bringToBack() {}, bringToFront() {} }),
             latLngBounds: (c) => c
         };
 
@@ -906,7 +912,7 @@ test('app.js prevents forceOffline reroutes, async race overwrites, premature st
         const ctx = vm.createContext(sb);
         for (const rel of [
             'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+            'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
             'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
         ]) {
             vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), ctx, { filename: rel });
@@ -1121,7 +1127,12 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/traffic_service.js',
+        'engine/vehicle_energy.js',
+        'engine/collections_io.js',
+        'engine/i18n.js',
+        'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1206,6 +1217,11 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     const savedTabRec = mk('saved-tab-rec'); savedTabRec.dataset.savedFilter = 'recent';
     const bottomSaved = mk('bottom-saved'); bottomSaved.dataset.tab = 'saved';
     const bottomExplore = mk('bottom-explore'); bottomExplore.dataset.tab = 'explore';
+    const bottomTrips = mk('bottom-trips'); bottomTrips.dataset.tab = 'trips';
+    const tripPeriodDaily = mk('trip-period-daily'); tripPeriodDaily.dataset.period = 'daily';
+    const tripPeriodWeekly = mk('trip-period-weekly'); tripPeriodWeekly.dataset.period = 'weekly';
+    const tripPeriodMonthly = mk('trip-period-monthly'); tripPeriodMonthly.dataset.period = 'monthly';
+    const tripPeriodLifetime = mk('trip-period-lifetime'); tripPeriodLifetime.dataset.period = 'lifetime';
     const modeDrive = getEl('mode-drive-btn'); modeDrive.dataset.mode = 'driving';
     const modeWalk = getEl('mode-walk-btn'); modeWalk.dataset.mode = 'walking';
     const themeAuto = getEl('theme-opt-auto'); themeAuto.dataset.themeMode = 'auto';
@@ -1237,7 +1253,8 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             getElementById: getEl,
             querySelectorAll: (sel) => {
                 if (sel === '.saved-tab-btn') return [savedTabAll, savedTabFav, savedTabRec];
-                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved];
+                if (sel === '.bottom-tab') return [bottomExplore, bottomSaved, bottomTrips];
+                if (sel === '.trip-period-btn') return [tripPeriodDaily, tripPeriodWeekly, tripPeriodMonthly, tripPeriodLifetime];
                 if (sel === '.mode-tab') return [modeDrive, modeWalk];
                 if (sel === '.theme-option') return [themeAuto, themeLight, themeDark];
                 return [];
@@ -1299,7 +1316,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
             },
             circleMarker: () => ({ addTo() { return this; }, setLatLng() {} }),
             marker: () => ({ addTo() { return this; }, setLatLng() {}, setIcon() {}, on() {} }),
-            featureGroup: () => ({ addTo() { return this; }, bringToBack() {}, bringToFront() {} }),
+            featureGroup: (items = []) => ({ addTo() { (items || []).forEach(it => { if (it && it.color) polylineObjects.push(it); }); return this; }, bringToBack() {}, bringToFront() {} }),
             divIcon: () => ({}), canvas: () => ({}), latLngBounds: c => c
         },
         ort: { env: { wasm: {} }, InferenceSession: { create: async () => ({ run: async () => ({}) }) }, Tensor: class {} },
@@ -1310,7 +1327,12 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     vmContext.globalThis = vmContext;
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
-        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js',
+        'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/traffic_service.js',
+        'engine/vehicle_energy.js',
+        'engine/collections_io.js',
+        'engine/i18n.js',
+        'engine/voice_commands.js',
         'device_profiler.js', 'local_map.js', 'map_store.js', 'nav_engine.js', 'app.js'
     ]) {
         vm.runInContext(fs.readFileSync(path.join(WWW, rel), 'utf8'), vmContext, { filename: rel });
@@ -1331,7 +1353,8 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
         for (const fn of [...intervalFns]) await fn();
     }
     return {
-        ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, ttsCalls, mapHandlers, pushStep,
+        ctx: vmContext, getEl, savedTabAll, savedTabFav, savedTabRec, bottomSaved, bottomTrips,
+        tripPeriodDaily, tripPeriodWeekly, tripPeriodMonthly, tripPeriodLifetime, ttsCalls, mapHandlers, pushStep,
         sharedStorage, sharedIdb, systemUiCalls, polylineStyles, polylineObjects, getMapInitCount: () => mapInitCount,
         triggerSystemDark: (d) => { currentSystemDark = Boolean(d); mediaListeners.forEach(fn => fn({ matches: currentSystemDark })); }
     };
@@ -3057,6 +3080,8 @@ test('Perf Stage 5: adaptive GNSS/ONNX gating, batched vector polyline, and dirt
     }
 
     const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
     await new Promise(r => setTimeout(r, 20));
     const store = new h.ctx.XMapsMapStore();
     await store._tx('regions', 'readwrite', s => s.put({
@@ -3138,6 +3163,10 @@ test('QA fixes: back handler dismisses overlays cleanly and destination sheet hi
     h.getEl('offline-confirm-bar').classList.add('hidden');
     h.getEl('offline-rename-bar').classList.add('hidden');
     h.getEl('saved-rename-bar').classList.add('hidden');
+    h.getEl('trips-confirm-bar').classList.add('hidden');
+    h.getEl('trips-modal').classList.add('hidden');
+    h.getEl('voice-confirm-bar').classList.add('hidden');
+    h.getEl('voice-modal').classList.add('hidden');
     h.getEl('offline-modal').classList.add('hidden');
     h.getEl('saved-modal').classList.add('hidden');
     h.getEl('search-modal').classList.add('hidden');
@@ -3154,4 +3183,1231 @@ test('QA fixes: back handler dismisses overlays cleanly and destination sheet hi
     assert.equal(h.getEl('bottom-fabs').classList.contains('hidden'), true);
     assert.equal(h.ctx.window.__xmapsHandleBack(), true);
     assert.equal(h.getEl('destination-sheet').classList.contains('hidden'), true);
+});
+
+test('Trips PR1: trip history model, GNSS/DR metrics, analytics periods, retention pruning, and settings persistence', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    const store = new h.ctx.XMapsMapStore();
+    const th = h.ctx.XMapsTripHistory;
+
+    assert.deepEqual({ ...store.getTripSettings() }, { recordingEnabled: true, retentionDays: 90 });
+    store.setTripSettings({ recordingEnabled: false, retentionDays: 30 });
+    assert.deepEqual({ ...store.getTripSettings() }, { recordingEnabled: false, retentionDays: 30 });
+
+    const nowMs = Date.now();
+    await store.saveTrip({
+        id: 'trip_today',
+        startedAt: new Date(nowMs - 600_000).toISOString(),
+        endedAt: new Date(nowMs - 10_000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home', lat: 12.97, lon: 77.59 },
+        destination: { name: 'Office Park', lat: 12.99, lon: 77.61 },
+        stops: [{ name: 'Coffee Shop', lat: 12.98, lon: 77.60, status: 'completed' }],
+        gnssDistanceMeters: 3000,
+        drDistanceMeters: 800,
+        durationSec: 590,
+        outageDurationSec: 90,
+        maxReliableSpeedMps: 16.5,
+        trackPoints: [[12.97, 77.59, nowMs - 600_000, 1], [12.98, 77.60, nowMs - 300_000, 0], [12.99, 77.61, nowMs - 10_000, 1]]
+    });
+    await store.saveTrip({
+        id: 'trip_week_ago',
+        startedAt: new Date(nowMs - 4 * 86400_000 - 300_000).toISOString(),
+        endedAt: new Date(nowMs - 4 * 86400_000).toISOString(),
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Park Gate', lat: 12.97, lon: 77.59 },
+        destination: { name: 'Station', lat: 12.975, lon: 77.595 },
+        gnssDistanceMeters: 900,
+        drDistanceMeters: 0,
+        durationSec: 600,
+        outageDurationSec: 0,
+        maxReliableSpeedMps: null
+    });
+    await store.saveTrip({
+        id: 'trip_expired',
+        startedAt: new Date(nowMs - 45 * 86400_000 - 300_000).toISOString(),
+        endedAt: new Date(nowMs - 45 * 86400_000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        gnssDistanceMeters: 5000,
+        drDistanceMeters: 0,
+        durationSec: 400
+    });
+
+    const kept = await store.listTrips();
+    assert.equal(kept.length, 2);
+    assert.equal(kept.some(t => t.id === 'trip_expired'), false);
+    assert.equal(kept[0].actualDistanceMeters, 3800);
+    assert.equal(kept[1].maxReliableSpeedMps, null);
+
+    const daily = th.computeAnalytics(kept, 'daily', nowMs);
+    assert.equal(daily.tripCount, 1);
+    assert.equal(daily.gnssDistanceMeters, 3000);
+    assert.equal(daily.drDistanceMeters, 800);
+    assert.equal(daily.outageDurationSec, 90);
+    assert.equal(daily.maxReliableSpeedMps, 16.5);
+
+    const weekly = th.computeAnalytics(kept, 'weekly', nowMs);
+    assert.equal(weekly.tripCount, 2);
+    assert.equal(weekly.totalDistanceMeters, 4700);
+    assert.equal(weekly.completedCount, 1);
+    assert.equal(weekly.endedCount, 1);
+
+    assert.equal(th.filterTrips(kept, { query: 'Coffee' }).length, 1);
+    assert.equal(th.filterTrips(kept, { dateFilter: 'today', now: nowMs }).length, 1);
+
+    await store.deleteTrip('trip_week_ago');
+    assert.equal((await store.listTrips()).length, 1);
+    await store.clearTrips();
+    assert.equal((await store.listTrips()).length, 0);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb });
+    assert.deepEqual({ ...new h2.ctx.XMapsMapStore().getTripSettings() }, { recordingEnabled: false, retentionDays: 30 });
+});
+
+test('Trips PR2: live telemetry recording separates GNSS vs DR distance, outage duration, reliable max speed, and respects opt-out', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'North Plaza', lat: 12.9760, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_trip_rec',
+        schemaVersion: 2,
+        name: 'Trip City',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 't1', name: 'Main St', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(12.9735, 77.5946)] },
+                { id: 't2', name: 'Main St', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(12.9735, 77.5946), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.pushStep(12.9725, 77.5946, 14, 5, 1000);
+    await h.pushStep(12.9735, 77.5946, 12, 6, 1000);
+    await h.pushStep(12.9740, 77.5946, 0, null, 2000);
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    const trips = await store.listTrips();
+    assert.equal(trips.length, 1);
+    const t = trips[0];
+    assert.equal(t.status, 'ended');
+    assert.equal(t.destination.name, 'North Plaza');
+    assert.ok(t.gnssDistanceMeters > 100 && t.gnssDistanceMeters < 400, `Expected real GNSS dist >100m, got ${t.gnssDistanceMeters}`);
+    assert.equal(t.actualDistanceMeters, t.gnssDistanceMeters + t.drDistanceMeters);
+    assert.ok(t.actualDistanceMeters < 480, 'Actual travelled distance must NOT copy planned route distance (~489m)');
+    assert.ok(t.trackPoints.length >= 2);
+    assert.ok(t.maxReliableSpeedMps >= 13.5 && t.maxReliableSpeedMps <= 15.0);
+
+    store.setTripSettings({ recordingEnabled: false });
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.pushStep(12.9742, 77.5946, 8, 5, 500);
+    await h.getEl('btn-exit-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await store.listTrips()).length, 1);
+});
+
+test('Trips PR3: trips UI renders analytics tabs, filters trips, expands summaries, plots GNSS/DR track on map, and handles deletion/Back', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    const anchor = new Date();
+    anchor.setHours(12, 0, 0, 0);
+    const now = anchor.getTime();
+    await store.saveTrip({
+        id: 'trip_today',
+        startedAt: now - 3600000,
+        endedAt: now - 3300000,
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home Base', lat: 12.9716, lon: 77.5946 },
+        destination: { name: 'Tech Park', lat: 12.9800, lon: 77.6100 },
+        stops: [{ name: 'Fuel Stop', lat: 12.9750, lon: 77.6000 }],
+        actualDistanceMeters: 2400,
+        gnssDistanceMeters: 1800,
+        drDistanceMeters: 600,
+        durationSec: 300,
+        outageDurationSec: 45,
+        avgSpeedMps: 8,
+        maxReliableSpeedMps: 14,
+        trackPoints: [
+            [12.9716, 77.5946, now - 3600000, 1],
+            [12.9750, 77.6000, now - 3450000, 1],
+            [12.9775, 77.6050, now - 3380000, 0],
+            [12.9800, 77.6100, now - 3300000, 0]
+        ]
+    });
+    await store.saveTrip({
+        id: 'trip_old_walk',
+        startedAt: now - 15 * 86400000,
+        endedAt: now - 15 * 86400000 + 600000,
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Park Gate', lat: 12.9600, lon: 77.5800 },
+        destination: { name: 'Library', lat: 12.9650, lon: 77.5850 },
+        stops: [],
+        actualDistanceMeters: 750,
+        gnssDistanceMeters: 750,
+        drDistanceMeters: 0,
+        durationSec: 600,
+        outageDurationSec: 0,
+        avgSpeedMps: 1.25,
+        maxReliableSpeedMps: null,
+        trackPoints: [[12.9600, 77.5800, now - 15 * 86400000, 1], [12.9650, 77.5850, now - 15 * 86400000 + 600000, 1]]
+    });
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), false);
+    assert.equal(h.getEl('trips-stats-grid').children.length, 7);
+    assert.equal(h.getEl('trips-stats-grid').children[0].querySelector('.trip-stat-val').textContent, '1 (1 done)');
+    assert.equal(h.getEl('trips-list').children.length, 2);
+
+    await h.tripPeriodMonthly._trigger('click');
+    assert.equal(h.getEl('trips-stats-grid').children[0].querySelector('.trip-stat-val').textContent, '2 (1 done)');
+
+    h.getEl('trip-search-input').value = 'Fuel';
+    await h.getEl('trip-search-input')._trigger('input', { target: { value: 'Fuel' } });
+    assert.equal(h.getEl('trips-list').children.length, 1);
+
+    h.getEl('trip-search-input').value = '';
+    await h.getEl('trip-search-input')._trigger('input', { target: { value: '' } });
+    h.getEl('trip-date-filter').value = 'today';
+    await h.getEl('trip-date-filter')._trigger('change', { target: { value: 'today' } });
+    assert.equal(h.getEl('trips-list').children.length, 1);
+
+    h.getEl('trip-date-filter').value = 'all';
+    await h.getEl('trip-date-filter')._trigger('change', { target: { value: 'all' } });
+    const secondCard = h.getEl('trips-list').children[1];
+    await secondCard.querySelector('[data-act="details"]')._trigger('click');
+    const expandedHtml = h.getEl('trips-list').children[1].innerHTML;
+    assert.ok(expandedHtml.includes('Hide Summary'));
+    assert.ok(!expandedHtml.includes('trip-detail-box hidden'));
+    assert.ok(expandedHtml.includes('Max reliable: --'));
+
+    const beforePolylines = h.polylineObjects.length;
+    await h.getEl('trips-list').children[0].querySelector('[data-act="map"]')._trigger('click');
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), true);
+    assert.equal(h.getEl('btn-clear-trip-overlay').classList.contains('hidden'), false);
+    const addedPolylines = h.polylineObjects.slice(beforePolylines);
+    assert.equal(addedPolylines.length, 2);
+    assert.deepEqual(addedPolylines.map(p => p.color), ['#1A73E8', '#F59E0B']);
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('trips-list').children[1].querySelector('[data-act="delete"]')._trigger('click');
+    assert.equal(h.getEl('trips-confirm-bar').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('trips-confirm-bar').classList.contains('hidden'), true);
+    assert.equal((await store.listTrips()).length, 2);
+
+    await h.getEl('trips-list').children[1].querySelector('[data-act="delete"]')._trigger('click');
+    await h.getEl('btn-trips-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.listTrips()).length, 1);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('trips-modal').classList.contains('hidden'), true);
+});
+
+test('Trips PR4: offline CSV and GPX export escaping, opt-out mid-session cancellation, and retention pruning on change and startup', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    const now = Date.now();
+    await store.saveTrip({
+        id: 'trip_csv_1',
+        startedAt: new Date(now - 3600000).toISOString(),
+        endedAt: new Date(now - 3000000).toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        origin: { name: 'Home & "Gate"', lat: 12.9716, lon: 77.5946 },
+        destination: { name: 'Airport, T2', lat: 13.1986, lon: 77.7066 },
+        stops: [{ name: 'Coffee "Stop"' }],
+        actualDistanceMeters: 5200,
+        gnssDistanceMeters: 4800,
+        drDistanceMeters: 400,
+        durationSec: 600,
+        outageDurationSec: 30,
+        avgSpeedMps: 8.6667,
+        maxReliableSpeedMps: null,
+        trackPoints: [
+            [12.9716, 77.5946, now - 3600000, 1],
+            [13.0500, 77.6400, now - 3300000, 0]
+        ]
+    });
+    await store.saveTrip({
+        id: 'trip_expired_12d',
+        startedAt: new Date(now - 12 * 86400000).toISOString(),
+        endedAt: new Date(now - 12 * 86400000 + 300000).toISOString(),
+        status: 'ended',
+        mode: 'walking',
+        origin: { name: 'Old Start' },
+        destination: { name: 'Old End' },
+        actualDistanceMeters: 300,
+        gnssDistanceMeters: 300,
+        drDistanceMeters: 0,
+        durationSec: 300,
+        outageDurationSec: 0,
+        trackPoints: [[12.9, 77.5, now - 12 * 86400000, 1]]
+    });
+
+    await h.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-export-trips-csv')._trigger('click');
+    const csvExport = h.ctx.window.__lastExportedFile;
+    assert.ok(csvExport && csvExport.filename.endsWith('.csv'));
+    assert.equal(csvExport.mimeType, 'text/csv;charset=utf-8');
+    const lines = csvExport.content.trim().split('\n');
+    assert.equal(lines.length, 3);
+    assert.ok(lines[0].includes('actualDistanceMeters,gnssDistanceMeters,drDistanceMeters'));
+    assert.ok(lines[1].includes('"Home & ""Gate"""'));
+    assert.ok(lines[1].includes('"Airport, T2"'));
+    assert.ok(lines[1].endsWith(','));
+
+    await h.getEl('trips-list').children[0].querySelector('[data-act="gpx"]')._trigger('click');
+    const gpxExport = h.ctx.window.__lastExportedFile;
+    assert.ok(gpxExport && gpxExport.filename.endsWith('.gpx'));
+    assert.ok(gpxExport.content.includes('Home &amp; &quot;Gate&quot;'));
+    assert.ok(gpxExport.content.includes('<trkpt lat="12.971600" lon="77.594600">'));
+    assert.ok(gpxExport.content.includes('<source>dr</source>'));
+
+    h.getEl('setting-trip-retention').value = '7';
+    await h.getEl('setting-trip-retention')._trigger('change', { target: { value: '7' } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal((await store.listTrips()).length, 1);
+
+    h.getEl('setting-trip-recording').checked = false;
+    await h.getEl('setting-trip-recording')._trigger('change', { target: { checked: false } });
+    assert.equal(store.getTripSettings().recordingEnabled, false);
+
+    await store.saveTrip({
+        id: 'trip_old_40d',
+        startedAt: new Date(now - 40 * 86400000).toISOString(),
+        endedAt: new Date(now - 40 * 86400000 + 200000).toISOString(),
+        actualDistanceMeters: 100
+    });
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 1);
+});
+
+test('Trips PR5: end-to-end multi-stop trip recording across restart, GNSS outage split, export, and confirmed clear history', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const scale = 6371000 * Math.PI / 180;
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const mid = { name: 'Midway Cafe', lat: 12.9735, lon: 77.5946 };
+    const dest = { name: 'North Terminal', lat: 12.9760, lon: 77.5946 };
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h1 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store1 = new h1.ctx.XMapsMapStore();
+    await store1._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_pr5_trip',
+        schemaVersion: 2,
+        name: 'Metro Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'r1', name: 'First Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(mid.lat, mid.lon)] },
+                { id: 'r2', name: 'Second Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(mid.lat, mid.lon), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h1.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h1.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'North');
+    h1.ctx.window.xmapsStops.add(mid);
+    await h1.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h1.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+
+    for (let i = 1; i <= 15; i++) {
+        const f = i / 15;
+        await h1.pushStep(origin.lat + (mid.lat - origin.lat) * f, origin.lon, 14, 5, 1000);
+    }
+    await h1.pushStep(mid.lat, mid.lon, 10, 5, 1000);
+    assert.equal(h1.ctx.window.xmapsNavControls.getStopsState().stops[0].status, 'completed');
+    for (let i = 1; i <= 4; i++) {
+        await h1.pushStep(mid.lat + i * 0.0001, origin.lon, 10, null, 1000);
+    }
+    for (let i = 1; i <= 6; i++) {
+        await h1.pushStep(mid.lat + 0.0004 + i * 0.0001, origin.lon, 10, 5, 1000);
+    }
+    await new Promise(r => setTimeout(r, 40));
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(h2.getEl('active-nav-bar').classList.contains('hidden'), false);
+    const startH2Lat = mid.lat + 0.0010;
+    for (let i = 1; i <= 12; i++) {
+        const f = i / 12;
+        await h2.pushStep(startH2Lat + (dest.lat - startH2Lat) * f, dest.lon, 12, 5, 1000);
+    }
+    await h2.pushStep(dest.lat, dest.lon, 5, 5, 1000);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(h2.getEl('active-nav-bar').classList.contains('hidden'), true);
+
+    const trips = await new h2.ctx.XMapsMapStore().listTrips();
+    assert.equal(trips.length, 1);
+    const saved = trips[0];
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.stops.length, 1);
+    assert.equal(saved.stops[0].name, 'Midway Cafe');
+    assert.equal(saved.actualDistanceMeters, saved.gnssDistanceMeters + saved.drDistanceMeters);
+    assert.ok(saved.gnssDistanceMeters > 100);
+    assert.ok(saved.outageDurationSec >= 0);
+
+    await h2.bottomTrips._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    const analytics = h2.ctx.window.xmapsTrips.getAnalytics('lifetime');
+    assert.equal(analytics.tripCount, 1);
+    assert.equal(analytics.completedCount, 1);
+    assert.ok(h2.ctx.window.xmapsTrips.exportCsv().includes('Midway Cafe'));
+    assert.ok(h2.ctx.window.xmapsTrips.exportGpx(saved).includes('<trk>'));
+
+    await h2.getEl('btn-clear-trips')._trigger('click');
+    assert.equal(h2.getEl('trips-confirm-bar').classList.contains('hidden'), false);
+    await h2.getEl('btn-trips-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal((await new h2.ctx.XMapsMapStore().listTrips()).length, 0);
+});
+
+test('Voice PR1: parses English and Hindi voice commands, protects Home Depot queries, requires end confirmation, and discloses capabilities', () => {
+    const rt = loadAppRuntime();
+    const vc = rt.ctx.window.XMapsVoiceCommands;
+
+    assert.equal(vc.normalizeLanguage('hi'), 'hi-IN');
+    assert.equal(vc.normalizeLanguage('en'), 'en-IN');
+
+    assert.equal(vc.parseVoiceCommand('navigate home').action, 'home');
+    assert.equal(vc.parseVoiceCommand('घर ले चलो', { lang: 'hi-IN' }).action, 'home');
+    assert.equal(vc.parseVoiceCommand('ghar jao').action, 'home');
+    assert.equal(vc.parseVoiceCommand('go to work').action, 'work');
+    assert.equal(vc.parseVoiceCommand('दफ्तर चलो', { lang: 'hi-IN' }).action, 'work');
+
+    const shopSearch = vc.parseVoiceCommand('navigate to Home Depot');
+    assert.equal(shopSearch.action, 'search');
+    assert.equal(shopSearch.query, 'Home Depot');
+    assert.equal(shopSearch.autoNavigate, true);
+
+    const hiSearch = vc.parseVoiceCommand('इंडिया गेट ले चलो', { lang: 'hi-IN' });
+    assert.equal(hiSearch.action, 'search');
+    assert.equal(hiSearch.query, 'इंडिया गेट');
+    assert.equal(hiSearch.autoNavigate, true);
+
+    const stopCmd = vc.parseVoiceCommand('add stop Central Mall');
+    assert.equal(stopCmd.action, 'add_stop');
+    assert.equal(stopCmd.query, 'Central Mall');
+
+    const hiStop = vc.parseVoiceCommand('स्टॉप जोड़ो रेलवे स्टेशन', { lang: 'hi-IN' });
+    assert.equal(hiStop.action, 'add_stop');
+    assert.equal(hiStop.query, 'रेलवे स्टेशन');
+
+    assert.equal(vc.parseVoiceCommand('select second route').routeIndex, 1);
+    assert.equal(vc.parseVoiceCommand('दूसरा रूट चुनो').routeIndex, 1);
+    assert.equal(vc.parseVoiceCommand('start navigation').action, 'start_nav');
+    assert.equal(vc.parseVoiceCommand('recenter map').action, 'recenter');
+    assert.equal(vc.parseVoiceCommand('मेरी लोकेशन दिखाओ').action, 'recenter');
+    assert.equal(vc.parseVoiceCommand('mute voice').action, 'mute');
+    assert.equal(vc.parseVoiceCommand('आवाज बंद करो').action, 'mute');
+    assert.equal(vc.parseVoiceCommand('आवाज़ चालू करो').action, 'unmute');
+
+    const endCmd = vc.parseVoiceCommand('end navigation');
+    assert.equal(endCmd.action, 'end_nav');
+    assert.equal(endCmd.requiresConfirmation, true);
+    assert.equal(vc.parseVoiceCommand('नेविगेशन बंद करो').action, 'end_nav');
+    assert.equal(vc.parseVoiceCommand('हाँ', { hasPendingEndConfirm: true }).action, 'confirm_end');
+    assert.equal(vc.parseVoiceCommand('नहीं', { hasPendingEndConfirm: true }).action, 'cancel_end');
+    assert.equal(vc.parseVoiceCommand('   ').action, 'empty');
+
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: false, webSupported: false }).available, false);
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: true, offlineSupported: true }).offlineCapable, true);
+    assert.equal(vc.describeSpeechCapability({ nativeSupported: false, webSupported: true, offlineSupported: false }).networkRequired, true);
+});
+
+test('Voice PR2: speech controller handles mic permissions, single-shot native start, offline preference, and clean stop without fabricating results', async () => {
+    const rt = loadAppRuntime();
+    const { createSpeechController } = rt.ctx.window.XMapsVoiceCommands;
+
+    let errMsg = '';
+    const unavail = createSpeechController({ onError: (m) => { errMsg = m; } });
+    const unavailRes = await unavail.start('en-IN');
+    assert.equal(unavailRes.started, false);
+    assert.equal(unavailRes.reason, 'unavailable');
+    assert.ok(errMsg.includes('Use typed commands'));
+
+    let granted = false;
+    const events = {};
+    const startedArgs = [];
+    let stopCalls = 0;
+    const mockSpeechPlugin = {
+        async getCapabilities() { return { available: true, onDeviceSupported: true, permissionGranted: granted }; },
+        async checkMicPermission() { return { granted }; },
+        async requestMicPermission() { return { granted }; },
+        async startListening(opts) { startedArgs.push(opts); },
+        async stopListening() { stopCalls++; },
+        addListener(name, fn) { events[name] = fn; return { remove: () => {} }; }
+    };
+
+    const partials = [];
+    const results = [];
+    const ctrl = createSpeechController({
+        nativePlugin: mockSpeechPlugin,
+        onPartial: t => partials.push(t),
+        onResult: t => results.push(t),
+        onError: m => { errMsg = m; }
+    });
+
+    const cap = await ctrl.getCapabilities();
+    assert.equal(cap.offlineCapable, true);
+
+    const deniedRes = await ctrl.start('hi-IN');
+    assert.equal(deniedRes.started, false);
+    assert.equal(deniedRes.reason, 'permission_denied');
+    assert.equal(errMsg, 'Microphone permission denied');
+
+    granted = true;
+    const okRes = await ctrl.start('hi-IN');
+    assert.equal(okRes.started, true);
+    assert.equal(startedArgs[0].lang, 'hi-IN');
+    assert.equal(startedArgs[0].preferOffline, true);
+    assert.equal(ctrl.isListening(), true);
+
+    events.speechPartial({ text: 'घर' });
+    events.speechResult({ text: 'घर ले चलो' });
+    assert.deepEqual(partials, ['घर']);
+    assert.deepEqual(results, ['घर ले चलो']);
+    assert.equal(ctrl.isListening(), false);
+
+    await ctrl.stop();
+    assert.equal(stopCalls, 1);
+});
+
+test('Voice PR3 & PR4: offline voice integration handles search, Home/Work shortcuts, stops, route select, recenter, mute, language persistence, and end-nav confirmation', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const stopPlace = { name: 'Bakery Hub', lat: 12.9735, lon: 77.5946 };
+    const homePlace = { name: 'My Home', lat: 12.9716, lon: 77.5946 };
+    const workPlace = { name: 'Tech Park', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome(homePlace);
+    store.setWork(workPlace);
+    store.savePlace(stopPlace);
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_voice_city',
+        schemaVersion: 2,
+        name: 'Voice City',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 2,
+        poiCount: 1,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'v1', name: 'Main Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(stopPlace.lat, stopPlace.lon)] },
+                { id: 'v2', name: 'Park Blvd', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(stopPlace.lat, stopPlace.lon), toLocal(workPlace.lat, workPlace.lon)] }
+            ],
+            pois: [{ name: 'Central Hospital', category: 'hospital', lat: 12.9742, lon: 77.5950 }]
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.getEl('voice-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('voice-disclosure-box').textContent.includes('works 100% offline'));
+
+    h.getEl('voice-lang-select').value = 'hi-IN';
+    await h.getEl('voice-lang-select')._trigger('change', { target: { value: 'hi-IN' } });
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
+
+    h.getEl('voice-fallback-input').value = 'search Central Hospital';
+    await h.getEl('btn-voice-run-text')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('voice-modal').classList.contains('hidden'), true);
+    assert.equal(h.getEl('search-modal').classList.contains('hidden'), false);
+    assert.ok(h.getEl('search-results-list').children.length >= 1);
+
+    await h.ctx.window.xmapsVoice.runText('दफ्तर चलो');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('dest-title').textContent, 'Tech Park');
+
+    await h.ctx.window.xmapsVoice.runText('add stop Bakery Hub');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.ctx.window.xmapsStops.getAll().length, 1);
+    assert.equal(h.ctx.window.xmapsStops.getAll()[0].name, 'Bakery Hub');
+
+    await h.ctx.window.xmapsVoice.runText('mute voice');
+    assert.equal(h.getEl('setting-voice').checked, false);
+    await h.ctx.window.xmapsVoice.runText('आवाज़ चालू करो');
+    assert.equal(h.getEl('setting-voice').checked, true);
+
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('recenter map');
+    assert.equal(h.getEl('btn-nav-recenter').classList.contains('hidden'), true);
+
+    await h.ctx.window.xmapsVoice.runText('नेविगेशन बंद करो');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), false);
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('नहीं');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), true);
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+
+    await h.ctx.window.xmapsVoice.runText('end navigation');
+    assert.equal(h.getEl('voice-confirm-bar').classList.contains('hidden'), false);
+    await h.getEl('btn-voice-confirm-yes')._trigger('click');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), true);
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h2.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
+});
+
+test('Voice PR5: native speech plugin disclosure, Back cancels single-shot mic, alternative route selection, and start nav by voice', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'South Plaza', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+
+    const speechEvents = {};
+    let stopCalls = 0;
+    let startCalls = 0;
+    h.ctx.Capacitor.Plugins.XMapsSpeech = {
+        async getCapabilities() { return { available: true, onDeviceSupported: true, permissionGranted: true }; },
+        async checkMicPermission() { return { granted: true }; },
+        async requestMicPermission() { return { granted: true }; },
+        async startListening() { startCalls++; },
+        async stopListening() { stopCalls++; },
+        addListener(name, fn) { speechEvents[name] = fn; return { remove: () => {} }; }
+    };
+
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_pr5_voice',
+        schemaVersion: 2,
+        name: 'Voice Route Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 4,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'a1', name: 'Direct Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] },
+                { id: 'b1', name: 'Side St', highway: 'secondary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(12.9738, 77.5960)] },
+                { id: 'b2', name: 'Side St N', highway: 'secondary', speed_limit: 40, one_way: false, points: [toLocal(12.9738, 77.5960), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'South');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(h.getEl('voice-disclosure-box').textContent.includes('On-device offline speech recognition is preferred'));
+
+    await h.getEl('btn-voice-listen')._trigger('click');
+    assert.equal(startCalls, 1);
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().listening, true);
+
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(stopCalls >= 1, true);
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().listening, false);
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await h.getEl('btn-voice-listen')._trigger('click');
+    speechEvents.speechResult({ text: 'दूसरा रूट चुनो' });
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await h.getEl('btn-voice-listen')._trigger('click');
+    speechEvents.speechResult({ text: 'नेविगेशन शुरू करो' });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+});
+
+test('I18n & Multilingual TTS: translates EN/HI interface and turn instructions, prefers offline TTS voice, previews, and persists language preference', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+
+    const spokenCalls = [];
+    const selectedVoices = [];
+    h.ctx.Capacitor.Plugins.XMapsTts = {
+        async getVoices() {
+            return {
+                voices: [
+                    { id: 'hi-net', locale: 'hi-IN', networkRequired: true },
+                    { id: 'hi-off', locale: 'hi-IN', networkRequired: false },
+                    { id: 'en-off', locale: 'en-IN', networkRequired: false }
+                ]
+            };
+        },
+        async setVoice({ voiceId }) { selectedVoices.push(voiceId); },
+        async speak({ text, lang }) { spokenCalls.push({ text, lang }); },
+        async stop() {}
+    };
+
+    const i18n = h.ctx.window.XMapsI18n;
+    assert.equal(i18n.resolveUiLanguage('auto', 'hi-IN'), 'hi');
+    assert.equal(i18n.resolveUiLanguage('auto', 'en-US'), 'en');
+    const hiTurn = i18n.formatNavigationSpeech({
+        step: { type: 'roundabout', exit: 2, roadName: 'MG Road' },
+        distMeters: 250,
+        lang: 'hi'
+    });
+    assert.ok(hiTurn.includes('250 मीटर') && hiTurn.includes('एग्ज़िट 2') && hiTurn.includes('MG Road'));
+
+    h.getEl('setting-app-lang').value = 'hi';
+    await h.getEl('setting-app-lang')._trigger('change', { target: { value: 'hi' } });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h.ctx.window.xmapsI18n.getLanguage().resolved, 'hi');
+    assert.equal(selectedVoices[selectedVoices.length - 1], 'hi-off');
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
+
+    await h.getEl('btn-tts-preview')._trigger('click');
+    assert.equal(spokenCalls[0].lang, 'hi-IN');
+    assert.ok(spokenCalls[0].text.includes('हिंदी'));
+
+    const h2 = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(h2.ctx.window.xmapsI18n.getLanguage().pref, 'hi');
+    assert.equal(h2.ctx.window.xmapsI18n.getLanguage().resolved, 'hi');
+});
+
+test('Lane & Roundabout guidance extracts real OSRM lanes/exits without fabrication and updates HUD pills', async () => {
+    const rt = loadAppRuntime();
+    const router = new rt.ctx.window.NavigatorsRouter();
+
+    const parsedLane = router._parseOsrmStep({
+        name: 'Outer Ring Rd',
+        distance: 420,
+        duration: 30,
+        maneuver: { type: 'roundabout', exit: 3, location: [77.6, 12.97] },
+        intersections: [{
+            lanes: [
+                { valid: false, indications: ['left'] },
+                { valid: true, indications: ['straight'] },
+                { valid: true, indications: ['right'] }
+            ]
+        }]
+    });
+    assert.equal(parsedLane.exit, 3);
+    assert.equal(parsedLane.lanes.length, 3);
+    assert.equal(parsedLane.lanes[0].valid, false);
+    assert.equal(parsedLane.lanes[1].valid, true);
+    assert.ok(parsedLane.instruction.includes('exit 3'));
+
+    const parsedNoLane = router._parseOsrmStep({
+        name: 'Cross St',
+        distance: 90,
+        duration: 8,
+        maneuver: { type: 'turn', modifier: 'uturn', location: [77.6, 12.97] }
+    });
+    assert.equal(parsedNoLane.exit, null);
+    assert.equal(parsedNoLane.lanes, null);
+    assert.ok(parsedNoLane.instruction.includes('U-turn'));
+
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { lat: 12.9760, lon: 77.5946 };
+    const h = createInteractiveDomHarness({
+        online: true,
+        fetchImpl: async (url) => {
+            if (String(url).includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [{
+                            distance: 490,
+                            duration: 45,
+                            geometry: { coordinates: [[origin.lon, origin.lat], [77.5946, 12.9735], [dest.lon, dest.lat]] },
+                            legs: [{
+                                steps: [
+                                    {
+                                        name: 'Ring Rd',
+                                        distance: 250,
+                                        duration: 22,
+                                        maneuver: { type: 'roundabout', exit: 2, location: [origin.lon, origin.lat] },
+                                        intersections: [{ lanes: [{ valid: false, indications: ['left'] }, { valid: true, indications: ['straight'] }] }]
+                                    },
+                                    {
+                                        name: 'Dest St',
+                                        distance: 240,
+                                        duration: 23,
+                                        maneuver: { type: 'arrive', location: [dest.lon, dest.lat] }
+                                    }
+                                ]
+                            }]
+                        }]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, 'Circle Plaza', 'Ring Rd');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('nav-exit-badge').classList.contains('hidden'), false);
+    assert.equal(h.getEl('nav-exit-badge').textContent, 'Exit 2');
+    assert.equal(h.getEl('nav-lanes-bar').classList.contains('hidden'), false);
+    assert.equal(h.getEl('nav-lanes-bar').children.length, 2);
+});
+
+test('Collections & Import/Export: validates CSV/GPX/GeoJSON, previews duplicates cleanly, preserves anchors/favourites, and manages custom lists offline', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome({ name: 'Home Base', lat: 12.9716, lon: 77.5946 });
+    store.savePlace({ name: 'Fav Cafe', lat: 12.9750, lon: 77.6000 }, { category: 'favourite', isFavourite: true });
+
+    const csvText = [
+        'name,lat,lon,address',
+        'Home Base,12.9716,77.5946,Duplicate Anchor',
+        'Bad Coords,120.5,77.6,Invalid Lat',
+        'City Library,12.9780,77.5990,Cubbon Park',
+        'Botanical Garden,12.9507,77.5848,Lalbagh'
+    ].join('\n');
+
+    h.getEl('collection-name-input').value = 'Weekend Spots';
+    h.getEl('collection-icon-select').value = 'nature';
+    await h.getEl('btn-create-collection')._trigger('click');
+    const cols = store.getCollections();
+    assert.equal(cols.length, 1);
+    assert.equal(cols[0].name, 'Weekend Spots');
+
+    const preview = h.ctx.window.xmapsSavedIo.previewImport(csvText, 'spots.csv');
+    assert.equal(preview.validPlaces.length, 2);
+    assert.equal(preview.duplicates.length, 1);
+    assert.equal(preview.invalidCount, 1);
+    assert.equal(h.getEl('saved-import-preview').classList.contains('hidden'), false);
+
+    await h.getEl('btn-confirm-import')._trigger('click');
+    assert.equal(h.getEl('saved-import-preview').classList.contains('hidden'), true);
+    assert.equal(store.getHome().name, 'Home Base');
+    assert.equal(store.getFavouritePlaces().length, 1);
+    const listPlaces = store.querySavedPlaces({ collectionId: cols[0].id, sortBy: 'name' });
+    assert.equal(listPlaces.length, 2);
+    assert.equal(listPlaces[0].name, 'Botanical Garden');
+
+    const gpxOut = h.ctx.window.xmapsSavedIo.exportPlaces('gpx', cols[0]);
+    const rePreviewGpx = h.ctx.window.XMapsCollectionsIo.previewPlacesImport(gpxOut, 'weekend.gpx', []);
+    assert.equal(rePreviewGpx.validPlaces.length, 2);
+
+    const geoOut = h.ctx.window.xmapsSavedIo.exportPlaces('geojson', cols[0]);
+    const rePreviewGeo = h.ctx.window.XMapsCollectionsIo.previewPlacesImport(geoOut, 'weekend.geojson', []);
+    assert.equal(rePreviewGeo.validPlaces.length, 2);
+
+    store.deleteCollection(cols[0].id);
+    assert.equal(store.getCollections().length, 0);
+    assert.equal(store.getSavedPlaces().length, 4);
+});
+
+test('Fuel, EV Routing & Trip Cost: calculates fuel/EV estimates, discovers real OSM/offline EV chargers without fake occupancy, and separates estimated vs actual trip expenses', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const mid = { lat: 12.9738, lon: 77.5946 };
+    const dest = { name: 'Airport East', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: true,
+        fetchImpl: async (url) => {
+            if (String(url).includes('overpass-api.de')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        elements: [{
+                            lat: mid.lat,
+                            lon: mid.lon + 0.0005,
+                            tags: { name: 'Bescom Fast Hub', 'socket:ccs2': '2', 'socket:ccs2:output': '60 kW' }
+                        }]
+                    })
+                };
+            }
+            if (String(url).includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [{
+                            distance: 150000,
+                            duration: 7200,
+                            geometry: { coordinates: [[origin.lon, origin.lat], [mid.lon, mid.lat], [dest.lon, dest.lat]] },
+                            legs: [{ steps: [{ name: 'NH44', distance: 150000, duration: 7200, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                        }]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    const store = new h.ctx.XMapsMapStore();
+
+    const ve = h.ctx.window.XMapsVehicleEnergy;
+    const cngEst = ve.estimateRouteEnergyAndCost(22000, { fuelType: 'cng', efficiencyKmPerUnit: 22, fuelPricePerUnit: 78, currency: 'INR' }, 'driving');
+    assert.equal(cngEst.unitLabel, 'kg');
+    assert.equal(cngEst.estimatedCost, 78);
+    assert.equal(ve.estimateRouteEnergyAndCost(22000, { fuelType: 'petrol' }, 'walking').applicable, false);
+
+    h.getEl('setting-fuel-type').value = 'electric';
+    await h.getEl('setting-fuel-type')._trigger('change', { target: { value: 'electric' } });
+    h.getEl('setting-ev-soc').value = '30';
+    await h.getEl('setting-ev-soc')._trigger('change', { target: { value: '30' } });
+    assert.equal(h.getEl('ev-profile-fields').classList.contains('hidden'), false);
+
+    await h.pushStep(origin.lat, origin.lon, 10, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'East');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    assert.equal(h.getEl('route-energy-summary').classList.contains('hidden'), false);
+    assert.ok(h.getEl('route-energy-summary').textContent.includes('kWh'));
+    assert.ok(h.getEl('route-energy-summary').textContent.includes('Charging stop recommended'));
+
+    const stations = await h.ctx.window.xmapsEnergy.findEvChargers();
+    assert.equal(stations.length, 1);
+    assert.equal(stations[0].powerKw, 60);
+    assert.ok(stations[0].availabilityStatus.includes('Unknown'));
+    await h.getEl('ev-chargers-list').children[0].querySelector('[data-act="add-ev"]')._trigger('click');
+    assert.equal(h.ctx.window.xmapsStops.getAll().length, 1);
+    assert.equal(h.ctx.window.xmapsStops.getAll()[0].name, 'Bescom Fast Hub');
+
+    await store.saveTrip({
+        id: 'trip_cost_1',
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        status: 'completed',
+        mode: 'driving',
+        actualDistanceMeters: 20000,
+        gnssDistanceMeters: 20000,
+        estimatedCost: 160,
+        actualExpense: null,
+        currency: 'INR',
+        fuelType: 'electric'
+    });
+    const statsBefore = h.ctx.window.XMapsTripHistory.computeAnalytics(await store.listTrips(), 'lifetime');
+    assert.equal(statsBefore.estimatedCostTotal, 160);
+    assert.equal(statsBefore.actualExpenseTotal, 0);
+
+    await store.setTripActualExpense('trip_cost_1', 210);
+    const statsAfter = h.ctx.window.XMapsTripHistory.computeAnalytics(await store.listTrips(), 'lifetime');
+    assert.equal(statsAfter.estimatedCostTotal, 160);
+    assert.equal(statsAfter.actualExpenseTotal, 210);
+});
+
+test('Offline Auto-Updates & Real-Time Traffic: respects Wi-Fi/battery/nav guards, preserves maps on update failure, and never fakes unavailable traffic', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    let allowGoodTraffic = false;
+    let mockUnmetered = false;
+    let mockBatteryPct = 15;
+    let overpassCalls = 0;
+
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: true,
+        fetchImpl: async (url) => {
+            const u = String(url);
+            if (u.includes('overpass-api.de')) {
+                overpassCalls++;
+                if (overpassCalls === 1) return { ok: false, status: 503 };
+                return {
+                    ok: true,
+                    json: async () => ({
+                        elements: [{
+                            type: 'way',
+                            id: 701,
+                            tags: { name: 'Updated Main St', highway: 'primary', maxspeed: '50' },
+                            geometry: [{ lat: origin.lat, lon: origin.lon }, { lat: dest.lat, lon: dest.lon }]
+                        }]
+                    })
+                };
+            }
+            if (u.includes('traffic.example/flow')) {
+                if (!allowGoodTraffic) return { ok: false, status: 503 };
+                return {
+                    ok: true,
+                    json: async () => ({
+                        segments: [{
+                            coords: [[origin.lat, origin.lon], [12.9735, 77.5946]],
+                            speedKmh: 10,
+                            freeFlowKmh: 45,
+                            delaySec: 180
+                        }]
+                    })
+                };
+            }
+            if (u.includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [
+                            {
+                                distance: 500,
+                                duration: 120,
+                                geometry: { coordinates: [[origin.lon, origin.lat], [dest.lon, dest.lat]] },
+                                legs: [{ steps: [{ name: 'Direct St', distance: 500, duration: 120, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                            },
+                            {
+                                distance: 650,
+                                duration: 150,
+                                geometry: { coordinates: [[origin.lon, origin.lat], [77.596, 12.9735], [dest.lon, dest.lat]] },
+                                legs: [{ steps: [{ name: 'Bypass Rd', distance: 650, duration: 150, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                            }
+                        ]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    h.ctx.Capacitor.Plugins.XMapsNative.getCapabilities = async () => ({
+        hasAccelerometer: true,
+        hasGyroscope: true,
+        hasRotationVector: true,
+        online: true,
+        unmetered: mockUnmetered,
+        battery: { pct: mockBatteryPct, charging: false },
+        permission: { status: 'precise' },
+        storage: { freeBytes: 1e9 }
+    });
+
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_stale_1',
+        schemaVersion: 2,
+        name: 'Stale Area',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date(Date.now() - 20 * 86400000).toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{ id: 'old1', name: 'Legacy St', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }],
+            pois: []
+        }
+    }));
+
+    assert.equal(store.detectOutdatedRegions(await store.listRegions({ validOnly: true }), 14).length, 1);
+
+    h.ctx.window.xmapsOfflineUpdates.setPrefs({ autoUpdateEnabled: true, wifiOnly: true, maxAgeDays: 14 });
+    const skippedWifi = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.equal(skippedWifi.reason, 'wifi_required');
+
+    mockUnmetered = true;
+    const skippedBat = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.equal(skippedBat.reason, 'low_battery');
+
+    mockBatteryPct = 85;
+    const failedUpd = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.deepEqual([...failedUpd.failedIds], ['reg_stale_1']);
+    const stillValid = await store.getRegion('reg_stale_1');
+    assert.equal(stillValid.status, 'ready');
+    assert.equal(stillValid.data.roads[0].name, 'Legacy St');
+
+    const okUpd = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.deepEqual([...okUpd.updatedIds], ['reg_stale_1']);
+    const updatedReg = await store.getRegion('reg_stale_1');
+    assert.equal(updatedReg.data.roads[0].name, 'Updated Main St');
+
+    h.ctx.window.xmapsTraffic.setConfig({ enabled: true, endpointUrl: '' });
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, 'North Point', 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    assert.ok(h.getEl('route-traffic-banner').textContent.includes('baseline speeds'));
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), true);
+
+    allowGoodTraffic = true;
+    h.ctx.window.xmapsTraffic.setConfig({ enabled: true, endpointUrl: 'https://traffic.example/flow' });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), false);
+    await h.getEl('btn-accept-faster-route')._trigger('click');
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), true);
+});
+
+test('Android Auto integration syncs route/maneuver/saved-places state and executes head-unit commands cleanly', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'Central Plaza', lat: 12.9760, lon: 77.5946 };
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    await new Promise(r => setTimeout(r, 20));
+
+    const syncedStates = [];
+    h.ctx.Capacitor.Plugins.XMapsNative.syncCarState = async (payload) => {
+        syncedStates.push(payload);
+    };
+
+    const store = new h.ctx.XMapsMapStore();
+    store.setHome({ name: 'Home Base', lat: 12.9716, lon: 77.5946 });
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_car_auto',
+        schemaVersion: 2,
+        name: 'Car Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{ id: 'c1', name: 'Ring Rd', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'select_destination', label: dest.name, lat: dest.lat, lon: dest.lon });
+    await new Promise(r => setTimeout(r, 40));
+    assert.ok(syncedStates.some(s => s.uiMode === 'route' && s.destinationName === 'Central Plaza' && s.savedPlaces.length >= 1));
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'start_navigation' });
+    await new Promise(r => setTimeout(r, 40));
+    await h.pushStep(12.9735, 77.5946, 10, 5, 1000);
+    assert.ok(syncedStates.some(s => s.uiMode === 'nav' && s.destinationName === 'Central Plaza'));
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'toggle_mute' });
+    assert.equal(h.getEl('setting-voice').checked, false);
+
+    h.ctx.window.xmapsCarAuto.dispatchCommand({ action: 'stop_navigation' });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), true);
+});
+
+test('UI & Material SVG polish: removes legacy unicode glyphs from icon controls and preserves Settings tab integration', async () => {
+    const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+    for (const glyph of ['★', '☆', '✎', '✕', '⌂', '▤', '◎', '⌖', '↑', '↓']) {
+        assert.equal(html.includes(glyph), false, `Unexpected unicode glyph ${glyph} in index.html`);
+    }
+    const h = createInteractiveDomHarness({ online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+    await h.getEl('btn-open-settings')._trigger('click');
+    assert.equal(h.getEl('settings-modal').classList.contains('hidden'), false);
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    assert.equal(h.getEl('settings-modal').classList.contains('hidden'), true);
 });
