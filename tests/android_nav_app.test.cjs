@@ -239,6 +239,7 @@ function loadAppRuntime({ hasAccelerometer = true, hasGyroscope = true, fetchImp
         'engine/route_prefs.js',
         'engine/speed_limit.js',
         'engine/theme_manager.js',
+        'engine/traffic_service.js',
         'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
@@ -1127,6 +1128,7 @@ test('home and work anchors support assign, edit, replace, remove, restart persi
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/traffic_service.js',
         'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
@@ -1326,6 +1328,7 @@ function createInteractiveDomHarness({ sharedStorage = new Map(), sharedIdb = cr
     for (const rel of [
         'engine/matrix.js', 'engine/preprocessing.js', 'engine/ekf.js', 'engine/alignment.js',
         'engine/map_matcher.js', 'engine/pedestrian.js', 'engine/router.js', 'engine/route_progress.js', 'engine/route_prefs.js', 'engine/speed_limit.js', 'engine/theme_manager.js', 'engine/trip_history.js',
+        'engine/traffic_service.js',
         'engine/vehicle_energy.js',
         'engine/collections_io.js',
         'engine/i18n.js',
@@ -4191,4 +4194,148 @@ test('Fuel, EV Routing & Trip Cost: calculates fuel/EV estimates, discovers real
     const statsAfter = h.ctx.window.XMapsTripHistory.computeAnalytics(await store.listTrips(), 'lifetime');
     assert.equal(statsAfter.estimatedCostTotal, 160);
     assert.equal(statsAfter.actualExpenseTotal, 210);
+});
+
+test('Offline Auto-Updates & Real-Time Traffic: respects Wi-Fi/battery/nav guards, preserves maps on update failure, and never fakes unavailable traffic', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    let allowGoodTraffic = false;
+    let mockUnmetered = false;
+    let mockBatteryPct = 15;
+    let overpassCalls = 0;
+
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({
+        sharedStorage,
+        sharedIdb,
+        online: true,
+        fetchImpl: async (url) => {
+            const u = String(url);
+            if (u.includes('overpass-api.de')) {
+                overpassCalls++;
+                if (overpassCalls === 1) return { ok: false, status: 503 };
+                return {
+                    ok: true,
+                    json: async () => ({
+                        elements: [{
+                            type: 'way',
+                            id: 701,
+                            tags: { name: 'Updated Main St', highway: 'primary', maxspeed: '50' },
+                            geometry: [{ lat: origin.lat, lon: origin.lon }, { lat: dest.lat, lon: dest.lon }]
+                        }]
+                    })
+                };
+            }
+            if (u.includes('traffic.example/flow')) {
+                if (!allowGoodTraffic) return { ok: false, status: 503 };
+                return {
+                    ok: true,
+                    json: async () => ({
+                        segments: [{
+                            coords: [[origin.lat, origin.lon], [12.9735, 77.5946]],
+                            speedKmh: 10,
+                            freeFlowKmh: 45,
+                            delaySec: 180
+                        }]
+                    })
+                };
+            }
+            if (u.includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [
+                            {
+                                distance: 500,
+                                duration: 120,
+                                geometry: { coordinates: [[origin.lon, origin.lat], [dest.lon, dest.lat]] },
+                                legs: [{ steps: [{ name: 'Direct St', distance: 500, duration: 120, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                            },
+                            {
+                                distance: 650,
+                                duration: 150,
+                                geometry: { coordinates: [[origin.lon, origin.lat], [77.596, 12.9735], [dest.lon, dest.lat]] },
+                                legs: [{ steps: [{ name: 'Bypass Rd', distance: 650, duration: 150, maneuver: { type: 'depart', location: [origin.lon, origin.lat] } }] }]
+                            }
+                        ]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    h.ctx.Capacitor.Plugins.XMapsNative.getCapabilities = async () => ({
+        hasAccelerometer: true,
+        hasGyroscope: true,
+        hasRotationVector: true,
+        online: true,
+        unmetered: mockUnmetered,
+        battery: { pct: mockBatteryPct, charging: false },
+        permission: { status: 'precise' },
+        storage: { freeBytes: 1e9 }
+    });
+
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_stale_1',
+        schemaVersion: 2,
+        name: 'Stale Area',
+        origin,
+        radiusMeters: 2000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date(Date.now() - 20 * 86400000).toISOString(),
+        sizeBytes: 2048,
+        roadCount: 1,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [{ id: 'old1', name: 'Legacy St', highway: 'primary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] }],
+            pois: []
+        }
+    }));
+
+    assert.equal(store.detectOutdatedRegions(await store.listRegions({ validOnly: true }), 14).length, 1);
+
+    h.ctx.window.xmapsOfflineUpdates.setPrefs({ autoUpdateEnabled: true, wifiOnly: true, maxAgeDays: 14 });
+    const skippedWifi = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.equal(skippedWifi.reason, 'wifi_required');
+
+    mockUnmetered = true;
+    const skippedBat = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.equal(skippedBat.reason, 'low_battery');
+
+    mockBatteryPct = 85;
+    const failedUpd = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.deepEqual([...failedUpd.failedIds], ['reg_stale_1']);
+    const stillValid = await store.getRegion('reg_stale_1');
+    assert.equal(stillValid.status, 'ready');
+    assert.equal(stillValid.data.roads[0].name, 'Legacy St');
+
+    const okUpd = await h.ctx.window.xmapsOfflineUpdates.runCheck(false);
+    assert.deepEqual([...okUpd.updatedIds], ['reg_stale_1']);
+    const updatedReg = await store.getRegion('reg_stale_1');
+    assert.equal(updatedReg.data.roads[0].name, 'Updated Main St');
+
+    h.ctx.window.xmapsTraffic.setConfig({ enabled: true, endpointUrl: '' });
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, 'North Point', 'End');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    assert.ok(h.getEl('route-traffic-banner').textContent.includes('baseline speeds'));
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), true);
+
+    allowGoodTraffic = true;
+    h.ctx.window.xmapsTraffic.setConfig({ enabled: true, endpointUrl: 'https://traffic.example/flow' });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), false);
+    await h.getEl('btn-accept-faster-route')._trigger('click');
+    assert.equal(h.getEl('traffic-faster-bar').classList.contains('hidden'), true);
 });

@@ -3,6 +3,8 @@ package app.xmaps.nav;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -195,9 +197,40 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
         ret.put("hasGyroscope", gyroSensor != null);
         ret.put("hasRotationVector", rotSensor != null);
         ret.put("online", isOnlineNow());
+        ret.put("unmetered", isUnmeteredNetwork());
+        ret.put("battery", readBatteryStats());
         ret.put("permission", buildPermissionPayload());
         ret.put("storage", readStorageStats());
         call.resolve(ret);
+    }
+
+    private boolean isUnmeteredNetwork() {
+        if (connectivityManager == null) return false;
+        Network net = connectivityManager.getActiveNetwork();
+        if (net == null) return false;
+        NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(net);
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+    }
+
+    private JSObject readBatteryStats() {
+        JSObject out = new JSObject();
+        int pct = 100;
+        boolean charging = false;
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            Intent bat = getContext().registerReceiver(null, filter);
+            if (bat != null) {
+                int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                if (level >= 0 && scale > 0) pct = Math.round((level * 100f) / scale);
+                charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+            }
+        } catch (Exception ignored) {
+        }
+        out.put("pct", pct);
+        out.put("charging", charging);
+        return out;
     }
 
     private JSObject readStorageStats() {

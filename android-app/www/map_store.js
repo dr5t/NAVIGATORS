@@ -714,7 +714,7 @@ class XMapsMapStore {
                 });
             }
 
-            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')});node["charging_station"](${bounds.join(',')}););out geom;`;
+            const query = `[out:json][timeout:30];(way["highway"]["area"!="yes"](${bounds.join(',')});node["amenity"~"fuel|charging_station|hospital|pharmacy|atm|parking|restaurant|cafe"](${bounds.join(',')}););out geom;`;
             const resp = await fetch('https://overpass-api.de/api/interpreter', {
                 method: 'POST',
                 body: new URLSearchParams({ data: query }),
@@ -1628,6 +1628,91 @@ class XMapsMapStore {
             ? Math.round(val * 100) / 100
             : null;
         return this.saveTrip(trip);
+    }
+
+    getOfflineUpdatePrefs() {
+        const defaults = { autoUpdateEnabled: false, wifiOnly: true, maxAgeDays: 14, minBatteryPct: 20 };
+        try {
+            if (typeof localStorage === 'undefined') return defaults;
+            const raw = JSON.parse(localStorage.getItem('xmaps_offline_update_prefs_v1') || 'null');
+            if (!raw || typeof raw !== 'object') return defaults;
+            const days = [7, 14, 30].includes(Number(raw.maxAgeDays)) ? Number(raw.maxAgeDays) : 14;
+            const minBat = Number.isFinite(Number(raw.minBatteryPct)) ? Math.min(80, Math.max(10, Number(raw.minBatteryPct))) : 20;
+            return {
+                autoUpdateEnabled: Boolean(raw.autoUpdateEnabled),
+                wifiOnly: raw.wifiOnly !== false,
+                maxAgeDays: days,
+                minBatteryPct: minBat
+            };
+        } catch {
+            return defaults;
+        }
+    }
+
+    setOfflineUpdatePrefs(patch = {}) {
+        const cur = this.getOfflineUpdatePrefs();
+        const merged = {
+            ...cur,
+            ...(patch && typeof patch === 'object' ? patch : {})
+        };
+        const days = [7, 14, 30].includes(Number(merged.maxAgeDays)) ? Number(merged.maxAgeDays) : cur.maxAgeDays;
+        const next = {
+            autoUpdateEnabled: Boolean(merged.autoUpdateEnabled),
+            wifiOnly: merged.wifiOnly !== false,
+            maxAgeDays: days,
+            minBatteryPct: Number.isFinite(Number(merged.minBatteryPct)) ? Math.min(80, Math.max(10, Number(merged.minBatteryPct))) : 20
+        };
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('xmaps_offline_update_prefs_v1', JSON.stringify(next));
+        }
+        return next;
+    }
+
+    detectOutdatedRegions(regions = [], maxAgeDays = null, now = Date.now()) {
+        const days = Number.isFinite(Number(maxAgeDays)) ? Number(maxAgeDays) : this.getOfflineUpdatePrefs().maxAgeDays;
+        const cutoffMs = Math.max(1, days) * 86400000;
+        return (regions || []).filter(reg => {
+            if (!reg || (reg.status && reg.status !== 'ready')) return false;
+            const ts = Date.parse(reg.downloadedAt || '') || 0;
+            return ts > 0 && (now - ts) >= cutoffMs;
+        });
+    }
+
+    async runAutoOfflineUpdates({ capabilities = {}, isNavigating = false, signal = null, onProgress = null, forceCheck = false } = {}) {
+        const prefs = this.getOfflineUpdatePrefs();
+        if (isNavigating) return { skipped: true, reason: 'active_navigation', updatedIds: [], failedIds: [] };
+        if (!prefs.autoUpdateEnabled && !forceCheck) return { skipped: true, reason: 'disabled', updatedIds: [], failedIds: [] };
+        if (capabilities.online === false) return { skipped: true, reason: 'offline', updatedIds: [], failedIds: [] };
+        if (prefs.wifiOnly && capabilities.unmetered === false) return { skipped: true, reason: 'wifi_required', updatedIds: [], failedIds: [] };
+        const batPct = Number(capabilities.battery?.pct);
+        const charging = Boolean(capabilities.battery?.charging);
+        if (Number.isFinite(batPct) && batPct < prefs.minBatteryPct && !charging) {
+            return { skipped: true, reason: 'low_battery', updatedIds: [], failedIds: [] };
+        }
+        const regions = await this.listRegions({ validOnly: true });
+        const outdated = this.detectOutdatedRegions(regions, prefs.maxAgeDays);
+        if (!outdated.length) return { skipped: false, outdatedCount: 0, updatedIds: [], failedIds: [] };
+        const updatedIds = [];
+        const failedIds = [];
+        for (const reg of outdated) {
+            if (signal?.aborted || this.isRegionProtected(reg.id)) continue;
+            try {
+                await this.downloadRegion({
+                    id: reg.id,
+                    name: reg.name,
+                    lat: reg.origin.lat,
+                    lon: reg.origin.lon,
+                    radiusMeters: reg.radiusMeters,
+                    overwrite: true,
+                    signal,
+                    onProgress
+                });
+                updatedIds.push(reg.id);
+            } catch {
+                failedIds.push(reg.id);
+            }
+        }
+        return { skipped: false, outdatedCount: outdated.length, updatedIds, failedIds };
     }
 }
 

@@ -12,6 +12,7 @@
     let routeLines = [];
     let stopMarkers = [];
     let tripRouteGroup = null;
+    let trafficGroup = null;
     let speechController = null;
 
     const state = {
@@ -45,6 +46,10 @@
         vehicleProfile: window.XMapsVehicleEnergy
             ? window.XMapsVehicleEnergy.normalizeVehicleProfile(null)
             : { fuelType: 'petrol', currency: 'INR', fuelPricePerUnit: 105, efficiencyKmPerUnit: 15, batteryCapacityKwh: 40, currentSocPct: 80, minArrivalSocPct: 15, connectorType: 'any' },
+        trafficConfig: window.XMapsTrafficService
+            ? window.XMapsTrafficService.normalizeTrafficConfig(null)
+            : { enabled: false, endpointUrl: '', apiKey: '' },
+        fasterRouteCandidate: null,
         lastNavSpeechAt: -Infinity,
         routeCalcSeq: 0,
         routeWarnings: [],
@@ -340,6 +345,9 @@
             if (raw.vehicleProfile && window.XMapsVehicleEnergy) {
                 state.vehicleProfile = window.XMapsVehicleEnergy.normalizeVehicleProfile(raw.vehicleProfile);
             }
+            if (raw.trafficConfig && window.XMapsTrafficService) {
+                state.trafficConfig = window.XMapsTrafficService.normalizeTrafficConfig(raw.trafficConfig);
+            }
             if (raw.voiceLang && window.XMapsVoiceCommands) {
                 state.voiceLang = window.XMapsVoiceCommands.normalizeLanguage(raw.voiceLang);
             }
@@ -366,6 +374,7 @@
         syncRoutePrefControls();
         syncSpeedPrefControls();
         syncVehicleProfileControls();
+        syncTrafficControls();
         resolveAndApplyTheme(true);
     }
 
@@ -387,9 +396,26 @@
             routePrefs: state.routePrefs,
             speedPrefs: state.speedPrefs,
             vehicleProfile: state.vehicleProfile,
+            trafficConfig: state.trafficConfig,
             voiceLang: state.voiceLang,
             appLangPref: state.appLangPref
         }));
+    }
+
+    function syncTrafficControls() {
+        const tc = state.trafficConfig || { enabled: false, endpointUrl: '', apiKey: '' };
+        if ($('setting-traffic-enabled')) $('setting-traffic-enabled').checked = Boolean(tc.enabled);
+        if ($('setting-traffic-endpoint')) $('setting-traffic-endpoint').value = tc.endpointUrl || '';
+        if ($('setting-traffic-apikey')) $('setting-traffic-apikey').value = tc.apiKey || '';
+    }
+
+    function updateTrafficConfig(patch = {}) {
+        const ts = window.XMapsTrafficService;
+        const merged = { ...(state.trafficConfig || {}), ...(patch || {}) };
+        state.trafficConfig = ts ? ts.normalizeTrafficConfig(merged) : merged;
+        syncTrafficControls();
+        saveSettings();
+        if (state.uiMode === 'route' && state.routes.length) refreshTrafficForRoutes();
     }
 
     function syncVehicleProfileControls() {
@@ -1353,7 +1379,71 @@
             if (map && map.hasLayer(m)) map.removeLayer(m);
         }
         stopMarkers = [];
+        clearTrafficOverlay();
     }
+
+    function clearTrafficOverlay() {
+        if (trafficGroup && map) {
+            map.removeLayer(trafficGroup);
+            trafficGroup = null;
+        }
+        state.fasterRouteCandidate = null;
+        if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+    }
+
+    async function refreshTrafficForRoutes() {
+        clearTrafficOverlay();
+        const ts = window.XMapsTrafficService;
+        const banner = $('route-traffic-banner');
+        const chosen = state.routes[state.selectedRouteIdx] || state.routes[0];
+        if (!ts || !chosen || state.navMode === 'walking') {
+            if (banner) banner.classList.add('hidden');
+            return null;
+        }
+        const res = await ts.fetchRouteTrafficOverlay({
+            coords: chosen.coordinates,
+            config: state.trafficConfig,
+            isOnline: state.online
+        }).catch(() => ({ available: false, reason: 'Traffic check failed; using baseline route.', segments: [] }));
+        if (!res.available) {
+            if (banner) {
+                banner.textContent = res.reason;
+                banner.classList.toggle('hidden', !state.trafficConfig?.enabled);
+            }
+            return res;
+        }
+        if (banner) {
+            banner.textContent = res.totalDelaySec > 0
+                ? `${res.reason} (+${formatDuration(res.totalDelaySec)} congestion delay)`
+                : res.reason;
+            banner.classList.remove('hidden');
+        }
+        if (map && res.segments.length) {
+            const polylines = res.segments.map(s => L.polyline(s.coords, { color: s.color, weight: 5, opacity: 0.9 }));
+            trafficGroup = L.featureGroup(polylines).addTo(map);
+        }
+        if (res.totalDelaySec > 0 && state.routes.length > 1) {
+            state.routes[state.selectedRouteIdx] = {
+                ...chosen,
+                trafficDuration_s: (chosen.duration_s || 0) + res.totalDelaySec
+            };
+            const faster = ts.pickFasterTrafficRoute(state.routes, state.selectedRouteIdx);
+            if (faster && $('traffic-faster-bar')) {
+                state.fasterRouteCandidate = faster.routeIndex;
+                if ($('traffic-faster-text')) {
+                    $('traffic-faster-text').textContent = `Faster route available (saves ~${formatDuration(faster.savedSec)})`;
+                }
+                $('traffic-faster-bar').classList.remove('hidden');
+            }
+        }
+        return res;
+    }
+
+    window.xmapsTraffic = {
+        getConfig: () => ({ ...state.trafficConfig }),
+        setConfig: updateTrafficConfig,
+        refresh: refreshTrafficForRoutes
+    };
 
     async function computeRoutes() {
         const origin = getCurrentOrigin();
@@ -1415,6 +1505,7 @@
             renderRouteEnergySummary();
             drawRoutePolylines();
             fitRouteBounds(state.routes[0].coordinates);
+            refreshTrafficForRoutes();
             $('btn-start-navigation').disabled = false;
             const legCount = state.routes[0].legs?.length || 1;
             const prefixText = state.routes[0].source === 'osrm_online' ? 'Online road route ready' : 'Offline A* road route ready';
@@ -2781,6 +2872,20 @@
         syncProtectedRegions(regions);
         drawOfflineCoverageOverlay(regions);
 
+        const updPrefs = mapStore.getOfflineUpdatePrefs();
+        if ($('setting-offline-auto-update')) $('setting-offline-auto-update').checked = updPrefs.autoUpdateEnabled;
+        if ($('setting-offline-wifi-only')) $('setting-offline-wifi-only').checked = updPrefs.wifiOnly;
+        if ($('setting-offline-update-days')) $('setting-offline-update-days').value = String(updPrefs.maxAgeDays);
+        if ($('offline-outdated-banner')) {
+            const outdated = mapStore.detectOutdatedRegions(regions, updPrefs.maxAgeDays);
+            if (outdated.length) {
+                $('offline-outdated-banner').textContent = `${outdated.length} region(s) older than ${updPrefs.maxAgeDays} days ready for update.`;
+                $('offline-outdated-banner').classList.remove('hidden');
+            } else {
+                $('offline-outdated-banner').classList.add('hidden');
+            }
+        }
+
         const container = $('offline-regions-list');
         container.innerHTML = '';
         if (!regions.length) {
@@ -2895,6 +3000,46 @@
             container.appendChild(card);
         });
     }
+
+    async function runSafeAutoOfflineUpdates(forceCheck = false) {
+        if (state.uiMode === 'nav') {
+            return { skipped: true, reason: 'active_navigation', updatedIds: [], failedIds: [] };
+        }
+        const plugin = window.Capacitor?.Plugins?.XMapsNative;
+        let capabilities = { online: state.online, unmetered: state.online, battery: { pct: 100, charging: true } };
+        if (plugin && typeof plugin.getCapabilities === 'function') {
+            try {
+                const cap = await plugin.getCapabilities();
+                if (cap && typeof cap === 'object') {
+                    capabilities = {
+                        online: cap.online !== undefined ? Boolean(cap.online) : state.online,
+                        unmetered: cap.unmetered !== undefined ? Boolean(cap.unmetered) : true,
+                        battery: cap.battery || capabilities.battery
+                    };
+                }
+            } catch {}
+        }
+        const res = await mapStore.runAutoOfflineUpdates({
+            capabilities,
+            isNavigating: state.uiMode === 'nav',
+            forceCheck
+        });
+        if (res.updatedIds?.length) {
+            const regions = await mapStore.listRegions({ validOnly: true });
+            drawOfflineCoverageOverlay(regions);
+            if (state.activeRegionId && res.updatedIds.includes(state.activeRegionId)) {
+                const refreshed = regions.find(r => r.id === state.activeRegionId);
+                if (refreshed?.data) activateLocalRegion(refreshed, false);
+            }
+        }
+        return res;
+    }
+
+    window.xmapsOfflineUpdates = {
+        getPrefs: () => mapStore.getOfflineUpdatePrefs(),
+        setPrefs: (p) => mapStore.setOfflineUpdatePrefs(p),
+        runCheck: runSafeAutoOfflineUpdates
+    };
 
     function formatSpeedDisplay(mps) {
         if (!Number.isFinite(mps) || mps < 0) return '--';
@@ -4353,6 +4498,50 @@
         if ($('setting-ev-soc')) $('setting-ev-soc').addEventListener('change', (e) => updateVehicleProfile({ currentSocPct: e.target.value }));
         if ($('setting-ev-min-soc')) $('setting-ev-min-soc').addEventListener('change', (e) => updateVehicleProfile({ minArrivalSocPct: e.target.value }));
         if ($('setting-ev-connector')) $('setting-ev-connector').addEventListener('change', (e) => updateVehicleProfile({ connectorType: e.target.value }));
+        if ($('setting-traffic-enabled')) $('setting-traffic-enabled').addEventListener('change', (e) => updateTrafficConfig({ enabled: e.target.checked }));
+        if ($('setting-traffic-endpoint')) $('setting-traffic-endpoint').addEventListener('change', (e) => updateTrafficConfig({ endpointUrl: e.target.value }));
+        if ($('setting-traffic-apikey')) $('setting-traffic-apikey').addEventListener('change', (e) => updateTrafficConfig({ apiKey: e.target.value }));
+        if ($('btn-accept-faster-route')) {
+            $('btn-accept-faster-route').addEventListener('click', () => {
+                if (Number.isInteger(state.fasterRouteCandidate)) {
+                    const nextIdx = state.fasterRouteCandidate;
+                    state.fasterRouteCandidate = null;
+                    if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+                    selectRouteOption(nextIdx);
+                    showToast(`Switched to faster route ${nextIdx + 1}`);
+                }
+            });
+        }
+        if ($('btn-dismiss-faster-route')) {
+            $('btn-dismiss-faster-route').addEventListener('click', () => {
+                state.fasterRouteCandidate = null;
+                if ($('traffic-faster-bar')) $('traffic-faster-bar').classList.add('hidden');
+            });
+        }
+        if ($('setting-offline-auto-update')) {
+            $('setting-offline-auto-update').addEventListener('change', (e) => {
+                mapStore.setOfflineUpdatePrefs({ autoUpdateEnabled: e.target.checked });
+            });
+        }
+        if ($('setting-offline-wifi-only')) {
+            $('setting-offline-wifi-only').addEventListener('change', (e) => {
+                mapStore.setOfflineUpdatePrefs({ wifiOnly: e.target.checked });
+            });
+        }
+        if ($('setting-offline-update-days')) {
+            $('setting-offline-update-days').addEventListener('change', async (e) => {
+                mapStore.setOfflineUpdatePrefs({ maxAgeDays: Number(e.target.value) });
+                await refreshOfflineModal();
+            });
+        }
+        if ($('btn-check-region-updates')) {
+            $('btn-check-region-updates').addEventListener('click', async () => {
+                const res = await runSafeAutoOfflineUpdates(true);
+                if (res.skipped) showToast(`Update skipped: ${res.reason}`);
+                else showToast(`Updated ${res.updatedIds.length} region(s)${res.failedIds.length ? `, ${res.failedIds.length} failed` : ''}`);
+                await refreshOfflineModal();
+            });
+        }
         if ($('setting-app-lang')) {
             $('setting-app-lang').addEventListener('change', (e) => {
                 applyAppLanguage(e.target.value, true);

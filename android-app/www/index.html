@@ -185,6 +185,14 @@
                 </div>
                 <div id="route-status-text" class="route-status-banner">Finding routes...</div>
                 <div id="route-pref-warning" class="inline-warning hidden" role="status"></div>
+                <div id="route-traffic-banner" class="route-traffic-banner hidden" role="status"></div>
+                <div id="traffic-faster-bar" class="offline-confirm-bar hidden" role="alert">
+                    <div id="traffic-faster-text" class="offline-confirm-text">Faster route available</div>
+                    <div class="offline-confirm-actions">
+                        <button id="btn-dismiss-faster-route" class="btn-outline-sm" type="button">Keep Current</button>
+                        <button id="btn-accept-faster-route" class="btn-primary-sm" type="button">Switch Route</button>
+                    </div>
+                </div>
                 <div id="route-energy-summary" class="route-energy-banner hidden"></div>
                 <div id="route-ev-card" class="route-ev-card hidden">
                     <div id="route-ev-note" class="offline-breakdown"></div>
@@ -431,6 +439,26 @@
                 </div>
 
                 <div class="section-heading">Downloaded Regions</div>
+                <div id="offline-outdated-banner" class="offline-breakdown hidden"></div>
+                <div class="card-block">
+                    <div class="setting-row">
+                        <label for="setting-offline-auto-update">Automatic Background Map Updates</label>
+                        <input id="setting-offline-auto-update" type="checkbox" aria-label="Automatic Background Map Updates">
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-offline-wifi-only">Wi-Fi Only Updates</label>
+                        <input id="setting-offline-wifi-only" type="checkbox" aria-label="Wi-Fi Only Updates" checked>
+                    </div>
+                    <div class="setting-row">
+                        <label for="setting-offline-update-days">Outdated Threshold</label>
+                        <select id="setting-offline-update-days" class="select-input compact-select">
+                            <option value="7">7 Days</option>
+                            <option value="14" selected>14 Days</option>
+                            <option value="30">30 Days</option>
+                        </select>
+                    </div>
+                    <button id="btn-check-region-updates" class="btn-outline-sm" type="button">Check & Update Outdated</button>
+                </div>
                 <div id="offline-regions-list" class="regions-list"></div>
             </div>
         </div>
@@ -685,6 +713,18 @@
                 </div>
 
                 <div class="card-block">
+                    <h3>Traffic Feed (Optional Authorized Endpoint)</h3>
+                    <div class="setting-row">
+                        <label for="setting-traffic-enabled">Show Live Traffic Overlays</label>
+                        <input id="setting-traffic-enabled" type="checkbox" aria-label="Show Live Traffic Overlays">
+                    </div>
+                    <label class="field-label" for="setting-traffic-endpoint">Traffic Flow Endpoint URL (HTTPS)</label>
+                    <input id="setting-traffic-endpoint" class="text-input" type="url" placeholder="https://your-traffic-provider.example/flow">
+                    <label class="field-label" for="setting-traffic-apikey">Bearer API Key (Optional, stored locally)</label>
+                    <input id="setting-traffic-apikey" class="text-input" type="password" placeholder="Optional API token">
+                </div>
+
+                <div class="card-block">
                     <h3>GNSS & Inertial Diagnostics</h3>
                     <div class="diag-row"><span>GNSS State</span><strong id="diag-gnss-state">STANDBY</strong></div>
                     <div class="diag-row"><span>Fusion Mode</span><strong id="diag-nav-mode">standby</strong></div>
@@ -736,6 +776,7 @@
     <script src="./engine/speed_limit.js"></script>
     <script src="./engine/theme_manager.js"></script>
     <script src="./engine/trip_history.js"></script>
+    <script src="./engine/traffic_service.js"></script>
     <script src="./engine/vehicle_energy.js"></script>
     <script src="./engine/collections_io.js"></script>
     <script src="./engine/i18n.js"></script>

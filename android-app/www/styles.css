@@ -2042,3 +2042,12 @@ body.has-sheet .bottom-fabs {
 .trip-expense-row .num-input {
     width: 96px;
 }
+
+.route-traffic-banner {
+    font-size: 12px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+}
