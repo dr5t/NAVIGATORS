@@ -1907,3 +1907,35 @@ body.has-sheet .bottom-fabs {
     font-size: 12px;
     color: var(--text);
 }
+
+.voice-transcript-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    font-size: 13px;
+    color: var(--text);
+    min-height: 44px;
+    word-break: break-word;
+}
+
+.voice-fallback-row,
+.voice-hints-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.voice-fallback-row .text-input {
+    flex: 1 1 180px;
+}
+
+.btn-primary-pill {
+    min-height: 48px;
+}
+
+.btn-voice-active {
+    background: var(--red) !important;
+    color: #FFFFFF !important;
+}
