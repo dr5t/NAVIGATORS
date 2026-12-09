@@ -3953,3 +3953,87 @@ test('I18n & Multilingual TTS: translates EN/HI interface and turn instructions,
     assert.equal(h2.ctx.window.xmapsI18n.getLanguage().pref, 'hi');
     assert.equal(h2.ctx.window.xmapsI18n.getLanguage().resolved, 'hi');
 });
+
+test('Lane & Roundabout guidance extracts real OSRM lanes/exits without fabrication and updates HUD pills', async () => {
+    const rt = loadAppRuntime();
+    const router = new rt.ctx.window.NavigatorsRouter();
+
+    const parsedLane = router._parseOsrmStep({
+        name: 'Outer Ring Rd',
+        distance: 420,
+        duration: 30,
+        maneuver: { type: 'roundabout', exit: 3, location: [77.6, 12.97] },
+        intersections: [{
+            lanes: [
+                { valid: false, indications: ['left'] },
+                { valid: true, indications: ['straight'] },
+                { valid: true, indications: ['right'] }
+            ]
+        }]
+    });
+    assert.equal(parsedLane.exit, 3);
+    assert.equal(parsedLane.lanes.length, 3);
+    assert.equal(parsedLane.lanes[0].valid, false);
+    assert.equal(parsedLane.lanes[1].valid, true);
+    assert.ok(parsedLane.instruction.includes('exit 3'));
+
+    const parsedNoLane = router._parseOsrmStep({
+        name: 'Cross St',
+        distance: 90,
+        duration: 8,
+        maneuver: { type: 'turn', modifier: 'uturn', location: [77.6, 12.97] }
+    });
+    assert.equal(parsedNoLane.exit, null);
+    assert.equal(parsedNoLane.lanes, null);
+    assert.ok(parsedNoLane.instruction.includes('U-turn'));
+
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { lat: 12.9760, lon: 77.5946 };
+    const h = createInteractiveDomHarness({
+        online: true,
+        fetchImpl: async (url) => {
+            if (String(url).includes('router.project-osrm.org')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        code: 'Ok',
+                        routes: [{
+                            distance: 490,
+                            duration: 45,
+                            geometry: { coordinates: [[origin.lon, origin.lat], [77.5946, 12.9735], [dest.lon, dest.lat]] },
+                            legs: [{
+                                steps: [
+                                    {
+                                        name: 'Ring Rd',
+                                        distance: 250,
+                                        duration: 22,
+                                        maneuver: { type: 'roundabout', exit: 2, location: [origin.lon, origin.lat] },
+                                        intersections: [{ lanes: [{ valid: false, indications: ['left'] }, { valid: true, indications: ['straight'] }] }]
+                                    },
+                                    {
+                                        name: 'Dest St',
+                                        distance: 240,
+                                        duration: 23,
+                                        maneuver: { type: 'arrive', location: [dest.lon, dest.lat] }
+                                    }
+                                ]
+                            }]
+                        }]
+                    })
+                };
+            }
+            return { ok: false, status: 503 };
+        }
+    });
+    await new Promise(r => setTimeout(r, 20));
+    await h.pushStep(origin.lat, origin.lon, 8, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, 'Circle Plaza', 'Ring Rd');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    await h.getEl('btn-start-navigation')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('nav-exit-badge').classList.contains('hidden'), false);
+    assert.equal(h.getEl('nav-exit-badge').textContent, 'Exit 2');
+    assert.equal(h.getEl('nav-lanes-bar').classList.contains('hidden'), false);
+    assert.equal(h.getEl('nav-lanes-bar').children.length, 2);
+});

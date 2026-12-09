@@ -1948,3 +1948,42 @@ body.has-sheet .bottom-fabs {
     overflow-wrap: anywhere;
     min-width: 0;
 }
+
+.maneuver-top-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.nav-exit-badge {
+    background: rgba(255, 255, 255, 0.22);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 6px;
+}
+
+.nav-lanes-bar {
+    display: flex;
+    gap: 6px;
+    padding: 4px 16px 10px;
+    flex-wrap: wrap;
+}
+
+.lane-pill {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.52);
+}
+
+.lane-pill.valid {
+    background: #FFFFFF;
+    color: var(--nav-green);
+}

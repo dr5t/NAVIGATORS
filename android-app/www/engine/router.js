@@ -228,6 +228,21 @@ class NavigatorsRouter {
         const mType = step.maneuver?.type || 'turn';
         const mMod = step.maneuver?.modifier || '';
         const rName = step.name || 'road';
+        const exitNum = Number.isInteger(step.maneuver?.exit) && step.maneuver.exit > 0 ? step.maneuver.exit : null;
+        const exitRef = typeof step.exits === 'string' && step.exits.trim()
+            ? step.exits.trim()
+            : (typeof step.destinations === 'string' && step.destinations.trim() ? step.destinations.trim() : null);
+        const ixWithLanes = Array.isArray(step.intersections)
+            ? step.intersections.find(ix => Array.isArray(ix?.lanes) && ix.lanes.length > 0)
+            : null;
+        const lanes = ixWithLanes
+            ? ixWithLanes.lanes
+                .filter(l => Array.isArray(l?.indications) && l.indications.length > 0)
+                .map(l => ({
+                    valid: Boolean(l.valid),
+                    indications: l.indications.map(ind => String(ind).toLowerCase())
+                }))
+            : null;
         const maneuverLoc = Array.isArray(step.maneuver?.location)
             ? [step.maneuver.location[1], step.maneuver.location[0]]
             : (Array.isArray(step.geometry?.coordinates) && step.geometry.coordinates.length
@@ -237,13 +252,28 @@ class NavigatorsRouter {
         if (!instruction) {
             if (mType === 'depart') instruction = 'Head on ' + rName;
             else if (mType === 'arrive') instruction = 'Arrive at destination';
-            else instruction = `${mType.replace('_', ' ')} ${mMod} onto ${rName}`.replace(/\s+/g, ' ').trim();
+            else if (mType === 'roundabout' || mType === 'rotary' || mType === 'exit roundabout') {
+                instruction = exitNum
+                    ? `Take exit ${exitNum} from roundabout onto ${rName}`
+                    : `Enter roundabout toward ${rName}`;
+            } else if (mType === 'off ramp') {
+                instruction = exitRef ? `Take exit ${exitRef} onto ${rName}` : `Take exit onto ${rName}`;
+            } else if (mType === 'fork') {
+                instruction = `Keep ${mMod || 'right'} onto ${rName}`.replace(/\s+/g, ' ').trim();
+            } else if (mType === 'merge') {
+                instruction = `Merge ${mMod || ''} onto ${rName}`.replace(/\s+/g, ' ').trim();
+            } else if (mMod.includes('uturn')) {
+                instruction = `Make a U-turn onto ${rName}`;
+            } else instruction = `${mType.replace('_', ' ')} ${mMod} onto ${rName}`.replace(/\s+/g, ' ').trim();
         }
         return {
             instruction,
             type: mType,
             modifier: mMod,
             roadName: rName,
+            exit: exitNum,
+            exitRef,
+            lanes: lanes && lanes.length ? lanes : null,
             distance_m: step.distance,
             duration_s: step.duration,
             location: maneuverLoc

@@ -49,10 +49,14 @@
                     <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                 </div>
                 <div class="maneuver-copy">
-                    <div id="nav-step-distance" class="maneuver-distance">-- m</div>
+                    <div class="maneuver-top-line">
+                        <div id="nav-step-distance" class="maneuver-distance">-- m</div>
+                        <span id="nav-exit-badge" class="nav-exit-badge hidden"></span>
+                    </div>
                     <div id="nav-step-instruction" class="maneuver-instruction">Follow route</div>
                 </div>
             </div>
+            <div id="nav-lanes-bar" class="nav-lanes-bar hidden" aria-label="Lane guidance"></div>
             <div id="nav-next-step-strip" class="maneuver-next hidden">
                 <span>Then</span>
                 <span id="nav-next-step-text">Continue</span>

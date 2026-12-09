@@ -1709,11 +1709,12 @@
         const nextText = nextStep
             ? (state.appLang === 'hi' && window.XMapsI18n ? window.XMapsI18n.translateManeuver(nextStep, 'hi') : nextStep.instruction)
             : '';
-        const stepKey = `${stepIdx}:${stepText}:${nextText}`;
+        const stepKey = `${stepIdx}:${stepText}:${nextText}:${step?.exit || ''}:${(step?.lanes || []).length}`;
         if (stepKey !== lastNavStepKey) {
             lastNavStepKey = stepKey;
             $('nav-step-instruction').textContent = stepText;
             $('nav-maneuver-icon').innerHTML = maneuverIcon(step);
+            renderLaneAndExitHud(step);
             if (nextStep) {
                 $('nav-next-step-strip').classList.remove('hidden');
                 $('nav-next-step-text').textContent = nextText;
@@ -1750,13 +1751,54 @@
         updateSpeedLimitHud(speedMps, distToManeuver);
     }
 
+    function laneArrowSvg(indication) {
+        const ind = String(indication || '').toLowerCase();
+        const v = 'viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"';
+        if (ind.includes('uturn')) return `<svg ${v}><path d="M9 20V9a4 4 0 0 1 8 0v8"/><polyline points="14 14 17 17 20 14"/></svg>`;
+        if (ind.includes('left')) return `<svg ${v}><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6 14 12 8 18 14" transform="rotate(-45 12 12)"/></svg>`;
+        if (ind.includes('right')) return `<svg ${v}><line x1="12" y1="20" x2="12" y2="9"/><polyline points="6 14 12 8 18 14" transform="rotate(45 12 12)"/></svg>`;
+        return `<svg ${v}><line x1="12" y1="20" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>`;
+    }
+
+    function renderLaneAndExitHud(step) {
+        const badge = $('nav-exit-badge');
+        if (badge) {
+            const hasExit = Number.isInteger(step?.exit) && step.exit > 0;
+            const hasRef = typeof step?.exitRef === 'string' && step.exitRef.trim().length > 0;
+            if (hasExit || hasRef) {
+                badge.textContent = hasExit ? `Exit ${step.exit}` : `Exit ${step.exitRef}`;
+                badge.classList.remove('hidden');
+            } else {
+                badge.textContent = '';
+                badge.classList.add('hidden');
+            }
+        }
+        const bar = $('nav-lanes-bar');
+        if (!bar) return;
+        bar.innerHTML = '';
+        const lanes = Array.isArray(step?.lanes) && step.lanes.length ? step.lanes : null;
+        if (!lanes) {
+            bar.classList.add('hidden');
+            return;
+        }
+        bar.classList.remove('hidden');
+        lanes.forEach(lane => {
+            const pill = document.createElement('div');
+            pill.className = `lane-pill ${lane.valid ? 'valid' : 'dim'}`;
+            pill.innerHTML = laneArrowSvg(lane.indications?.[0] || 'straight');
+            bar.appendChild(pill);
+        });
+    }
+
     function maneuverIcon(step) {
         const v = 'viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"';
         if (!step) return `<svg ${v}><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
         const type = String(step.type || 'turn').toLowerCase();
         const mod = String(step.modifier || '').toLowerCase();
         if (type === 'arrive' || type === 'destination') return `<svg ${v}><circle cx="12" cy="10" r="6"/><line x1="12" y1="16" x2="12" y2="22"/></svg>`;
-        if (type === 'roundabout' || type === 'rotary' || type === 'exit_roundabout') return `<svg ${v}><circle cx="12" cy="12" r="7"/><polyline points="9 12 12 9 15 12"/></svg>`;
+        if (type === 'roundabout' || type === 'rotary' || type === 'exit roundabout' || type === 'exit_roundabout') return `<svg ${v}><circle cx="12" cy="12" r="7"/><polyline points="9 12 12 9 15 12"/></svg>`;
+        if (mod.includes('uturn') || mod.includes('u-turn')) return `<svg ${v}><path d="M8 20V9a4 4 0 0 1 8 0v8"/><polyline points="13 14 16 17 19 14"/></svg>`;
+        if (type === 'off ramp' || type === 'off_ramp') return `<svg ${v}><line x1="8" y1="20" x2="8" y2="6"/><path d="M8 14L17 5"/><polyline points="12 5 17 5 17 10"/></svg>`;
         if (type === 'merge') return `<svg ${v}><path d="M5 18 L12 10 L19 18"/><line x1="12" y1="10" x2="12" y2="4"/></svg>`;
         if (type === 'fork' || mod === 'slight left' || mod === 'slight right') {
             return mod.includes('left')
