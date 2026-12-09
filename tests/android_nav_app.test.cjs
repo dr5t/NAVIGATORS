@@ -3820,3 +3820,83 @@ test('Voice PR3 & PR4: offline voice integration handles search, Home/Work short
     await new Promise(r => setTimeout(r, 20));
     assert.equal(h2.ctx.window.xmapsVoice.getStatus().language, 'hi-IN');
 });
+
+test('Voice PR5: native speech plugin disclosure, Back cancels single-shot mic, alternative route selection, and start nav by voice', async () => {
+    const sharedStorage = new Map();
+    const sharedIdb = createMockIndexedDb();
+    const origin = { lat: 12.9716, lon: 77.5946 };
+    const dest = { name: 'South Plaza', lat: 12.9760, lon: 77.5946 };
+    const scale = 6371000 * Math.PI / 180;
+    const toLocal = (la, lo) => [(lo - origin.lon) * scale * Math.cos(origin.lat * Math.PI / 180), (la - origin.lat) * scale];
+
+    const h = createInteractiveDomHarness({ sharedStorage, sharedIdb, online: false });
+    ['layers-sheet', 'offline-confirm-bar', 'offline-rename-bar', 'saved-rename-bar', 'trips-confirm-bar', 'trips-modal', 'voice-confirm-bar', 'voice-modal', 'offline-modal', 'saved-modal', 'search-modal', 'settings-modal']
+        .forEach(id => h.getEl(id).classList.add('hidden'));
+    await new Promise(r => setTimeout(r, 20));
+
+    const speechEvents = {};
+    let stopCalls = 0;
+    let startCalls = 0;
+    h.ctx.Capacitor.Plugins.XMapsSpeech = {
+        async getCapabilities() { return { available: true, onDeviceSupported: true, permissionGranted: true }; },
+        async checkMicPermission() { return { granted: true }; },
+        async requestMicPermission() { return { granted: true }; },
+        async startListening() { startCalls++; },
+        async stopListening() { stopCalls++; },
+        addListener(name, fn) { speechEvents[name] = fn; return { remove: () => {} }; }
+    };
+
+    const store = new h.ctx.XMapsMapStore();
+    await store._tx('regions', 'readwrite', s => s.put({
+        id: 'reg_pr5_voice',
+        schemaVersion: 2,
+        name: 'Voice Route Grid',
+        origin,
+        radiusMeters: 3000,
+        bbox: [12.95, 77.57, 13.0, 77.63],
+        downloadedAt: new Date().toISOString(),
+        sizeBytes: 2048,
+        roadCount: 4,
+        poiCount: 0,
+        status: 'ready',
+        data: {
+            origin,
+            bounds: [12.95, 77.57, 13.0, 77.63],
+            roads: [
+                { id: 'a1', name: 'Direct Ave', highway: 'primary', speed_limit: 50, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(dest.lat, dest.lon)] },
+                { id: 'b1', name: 'Side St', highway: 'secondary', speed_limit: 40, one_way: false, points: [toLocal(origin.lat, origin.lon), toLocal(12.9738, 77.5960)] },
+                { id: 'b2', name: 'Side St N', highway: 'secondary', speed_limit: 40, one_way: false, points: [toLocal(12.9738, 77.5960), toLocal(dest.lat, dest.lon)] }
+            ],
+            pois: []
+        }
+    }));
+
+    await h.pushStep(origin.lat, origin.lon, 5, 5, 200);
+    h.ctx.window.setDestination(dest.lat, dest.lon, dest.name, 'South');
+    await h.getEl('btn-dest-directions')._trigger('click');
+    await new Promise(r => setTimeout(r, 40));
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(h.getEl('voice-disclosure-box').textContent.includes('On-device offline speech recognition is preferred'));
+
+    await h.getEl('btn-voice-listen')._trigger('click');
+    assert.equal(startCalls, 1);
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().listening, true);
+
+    assert.equal(h.ctx.window.__xmapsHandleBack(), true);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(stopCalls >= 1, true);
+    assert.equal(h.ctx.window.xmapsVoice.getStatus().listening, false);
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await h.getEl('btn-voice-listen')._trigger('click');
+    speechEvents.speechResult({ text: 'दूसरा रूट चुनो' });
+    await new Promise(r => setTimeout(r, 30));
+
+    await h.getEl('btn-voice-search')._trigger('click');
+    await h.getEl('btn-voice-listen')._trigger('click');
+    speechEvents.speechResult({ text: 'नेविगेशन शुरू करो' });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(h.getEl('active-nav-bar').classList.contains('hidden'), false);
+});
