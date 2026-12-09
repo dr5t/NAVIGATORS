@@ -351,54 +351,121 @@ public class XMapsNativePlugin extends Plugin implements SensorEventListener {
     private void registerImuListeners(int maxBatchUs) {
         if (sensorManager == null) return;
         sensorManager.unregisterListener(this);
-        if (accelSensor != null) {
-            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
-        }
-        if (gyroSensor != null) {
-            sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
-        }
-        if (rotSensor != null) {
-            sensorManager.registerListener(this, rotSensor, SensorManager.SENSOR_DELAY_GAME, maxBatchUs);
-        }
+        int delayUs = sensorDelayForProfile();
+        if (accelSensor != null) sensorManager.registerListener(this, accelSensor, delayUs, maxBatchUs);
+        if (gyroSensor != null) sensorManager.registerListener(this, gyroSensor, delayUs, maxBatchUs);
+        if (rotSensor != null && !"idle".equals(powerProfile)) sensorManager.registerListener(this, rotSensor, delayUs, maxBatchUs);
     }
 
-    private void startSensorsInternal() {
-        if (sensorsActive) return;
-        sensorsActive = true;
-        hasAccelSample = false;
-        hasGyroSample = false;
+    private int sensorDelayForProfile() {
+        if ("nav".equals(powerProfile)) return SensorManager.SENSOR_DELAY_GAME;
+        if ("idle".equals(powerProfile)) return 200000;
+        return 50000;
+    }
 
-        registerSensorsForProfile();
+    private long emitIntervalForProfile() {
+        return "idle".equals(powerProfile) ? 300L : 100L;
+    }
 
-        if (imuEmitRunnable == null) {
-            imuEmitRunnable = new Runnable() {
-                @Override
-                public void run() {
-                    if (!sensorsActive) return;
-                    if (hasAccelSample || hasGyroSample) {
-                        JSObject data = new JSObject();
-                        data.put("ax", lastAccel[0]);
-                        data.put("ay", lastAccel[1]);
-                        data.put("az", lastAccel[2]);
-                        data.put("gx", lastGyro[0]);
-                        data.put("gy", lastGyro[1]);
-                        data.put("gz", lastGyro[2]);
-                        data.put("hasAccel", hasAccelSample);
-                        data.put("hasGyro", hasGyroSample);
-                        if (!Float.isNaN(lastHeadingRad)) {
-                            data.put("headingRad", lastHeadingRad);
-                        }
-                        data.put("timestamp", System.currentTimeMillis());
-                        notifyListeners("imuSample", data, false);
-                    }
-                    emitterHandler.postDelayed(this, emitIntervalForProfile());
+    private long gpsMinTimeForProfile() {
+        if ("nav".equals(powerProfile)) return 1000L;
+        if ("idle".equals(powerProfile)) return 6000L;
+        return 2500L;
+    }
+
+    private float gpsMinDistForProfile() {
+        if ("nav".equals(powerProfile)) return 0f;
+        if ("idle".equals(powerProfile)) return 10f;
+        return 3f;
+    }
+
+    private long netMinTimeForProfile() {
+        if ("nav".equals(powerProfile)) return 2500L;
+        if ("idle".equals(powerProfile)) return 15000L;
+        return 6000L;
+    }
+
+    private float netMinDistForProfile() {
+        if ("nav".equals(powerProfile)) return 5f;
+        if ("idle".equals(powerProfile)) return 25f;
+        return 15f;
+    }
+
+    private void registerSensorsForProfile() {
+        registerImuListeners(resolveBatchLatencyUs(false));
+    }
+
+    @PluginMethod
+    public void setPowerProfile(PluginCall call) {
+        String req = call.getString("profile", "explore");
+        String normalized = ("nav".equals(req) || "idle".equals(req)) ? req : "explore";
+        if (normalized.equals(powerProfile)) {
+            call.resolve();
+            return;
+        }
+        powerProfile = normalized;
+        if (sensorsActive) {
+            registerSensorsForProfile();
+            if (locationManager != null && locationListener != null) {
+                try {
+                    locationManager.removeUpdates(locationListener);
+                } catch (SecurityException ignored) {
                 }
-            };
+            }
+            startLocationUpdates();
+            if (emitterHandler != null && imuEmitRunnable != null) {
+                emitterHandler.removeCallbacks(imuEmitRunnable);
+                emitterHandler.post(imuEmitRunnable);
+            }
         }
-        emitterHandler.removeCallbacks(imuEmitRunnable);
-        emitterHandler.post(imuEmitRunnable);
-        startLocationUpdates();
+        call.resolve();
     }
+
+    @PluginMethod
+    public void syncCarState(PluginCall call) {
+        XMapsCarBridge.NavState ns = new XMapsCarBridge.NavState();
+        ns.uiMode = call.getString("uiMode", "explore");
+        ns.destinationName = call.getString("destinationName", "");
+        Double dLat = call.getDouble("destinationLat");
+        Double dLon = call.getDouble("destinationLon");
+        ns.destinationLat = dLat != null ? dLat : Double.NaN;
+        ns.destinationLon = dLon != null ? dLon : Double.NaN;
+        ns.instruction = call.getString("instruction", "");
+        ns.nextInstruction = call.getString("nextInstruction", "");
+        ns.maneuverType = call.getString("maneuverType", "turn");
+        ns.maneuverModifier = call.getString("maneuverModifier", "");
+        Integer exitNum = call.getInt("roundaboutExit", 0);
+        ns.roundaboutExit = exitNum != null ? exitNum : 0;
+        Double stepD = call.getDouble("stepDistanceMeters");
+        ns.stepDistanceMeters = stepD != null ? stepD : 0d;
+        Double remD = call.getDouble("remainingMeters");
+        ns.remainingMeters = remD != null ? remD : 0d;
+        Integer remS = call.getInt("remainingSeconds", 0);
+        ns.remainingSeconds = remS != null ? remS : 0L;
+        ns.speedLimitLabel = call.getString("speedLimitLabel", "");
+        ns.muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+
+        JSArray placesArr = call.getArray("savedPlaces");
+        if (placesArr != null) {
+            java.util.List<XMapsCarBridge.QuickPlace> qps = new java.util.ArrayList<>();
+            for (int i = 0; i < placesArr.length() && qps.size() < 6; i++) {
+                try {
+                    org.json.JSONObject obj = placesArr.getJSONObject(i);
+                    double lat = obj.optDouble("lat", Double.NaN);
+                    double lon = obj.optDouble("lon", Double.NaN);
+                    String name = obj.optString("name", "");
+                    if (!Double.isNaN(lat) && !Double.isNaN(lon) && !name.isEmpty()) {
+                        qps.add(new XMapsCarBridge.QuickPlace(name, obj.optString("address", ""), lat, lon));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            ns.savedPlaces = qps;
+        }
+        XMapsCarBridge.getInstance().updateState(ns);
+        call.resolve();
+    }
+
 
     @PluginMethod
     public void startSensors(PluginCall call) {

@@ -186,102 +186,6 @@ class NavigatorsRouter {
         };
     }
 
-    static optimizeStopOrder(origin, stops, finalDest) {
-        const clean = (Array.isArray(stops) ? stops : []).filter(
-            s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon)
-        );
-        if (!origin || !Number.isFinite(origin.lat) || !Number.isFinite(origin.lon) || clean.length < 2) {
-            return [...clean];
-        }
-        const remaining = [...clean];
-        const ordered = [];
-        let cursor = origin;
-        while (remaining.length) {
-            let bestIdx = 0;
-            let bestDist = Infinity;
-            for (let i = 0; i < remaining.length; i++) {
-                const d = geoMeters([cursor.lat, cursor.lon], [remaining[i].lat, remaining[i].lon]);
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestIdx = i;
-                }
-            }
-            cursor = remaining.splice(bestIdx, 1)[0];
-            ordered.push(cursor);
-        }
-        const pathCost = (seq) => {
-            let sum = geoMeters([origin.lat, origin.lon], [seq[0].lat, seq[0].lon]);
-            for (let i = 1; i < seq.length; i++) {
-                sum += geoMeters([seq[i - 1].lat, seq[i - 1].lon], [seq[i].lat, seq[i].lon]);
-            }
-            if (finalDest) sum += geoMeters([seq[seq.length - 1].lat, seq[seq.length - 1].lon], [finalDest.lat, finalDest.lon]);
-            return sum;
-        };
-        let improved = true;
-        let currentCost = pathCost(ordered);
-        while (improved) {
-            improved = false;
-            for (let i = 0; i < ordered.length - 1; i++) {
-                for (let j = i + 1; j < ordered.length; j++) {
-                    const candidate = [...ordered.slice(0, i), ...ordered.slice(i, j + 1).reverse(), ...ordered.slice(j + 1)];
-                    const candCost = pathCost(candidate);
-                    if (candCost + 0.5 < currentCost) {
-                        ordered.splice(0, ordered.length, ...candidate);
-                        currentCost = candCost;
-                        improved = true;
-                    }
-                }
-            }
-        }
-        return ordered;
-    }
-
-    async routeMultiStop(waypoints, localMap = null, options = {}) {
-        const filtered = (Array.isArray(waypoints) ? waypoints : []).filter(
-            w => w && Number.isFinite(w.lat) && Number.isFinite(w.lon)
-        );
-        const list = [];
-        for (let i = 0; i < filtered.length; i++) {
-            const pt = filtered[i];
-            const prev = list[list.length - 1];
-            const isLast = i === filtered.length - 1;
-            if (!prev || geoMeters([prev.lat, prev.lon], [pt.lat, pt.lon]) >= 1) {
-                list.push(pt);
-            } else if (isLast && list.length > 1) {
-                list[list.length - 1] = pt;
-            }
-        }
-        if (list.length < 2) {
-            return { success: false, error: 'Choose at least an origin and destination.' };
-        }
-        if (list.length === 2) {
-            return this.route(list[0].lat, list[0].lon, list[1].lat, list[1].lon, localMap, options);
-        }
-
-        const mode = options.mode === 'walking' ? 'walking' : 'driving';
-        const forceOffline = Boolean(options.forceOffline);
-        const isOnline = options.isOnline !== undefined ? Boolean(options.isOnline) : (typeof navigator !== 'undefined' ? navigator.onLine : false);
-
-        if (!forceOffline && isOnline) {
-            try {
-                const onlineResult = await this.routeOnlineMultiStop(list, mode);
-                if (onlineResult.success) return onlineResult;
-            } catch (e) {
-            }
-        }
-
-        if (localMap && localMap.data && Array.isArray(localMap.data.roads) && localMap.data.roads.length > 0) {
-            return this.routeOfflineMultiStop(list, localMap, mode);
-        }
-
-        return {
-            success: false,
-            error: isOnline
-                ? 'Routing service unavailable and no offline map covers all stops.'
-                : 'Offline mode active and no downloaded map covers all stops.'
-        };
-    }
-
     static hashRoute(coords, source, mode) {
         let h1 = 0x811c9dc5;
         let h2 = 0x9e3779b9;
@@ -813,7 +717,7 @@ class NavigatorsRouter {
             return { success: false, error: 'No connected local road path between these points.' };
         }
 
-        const heuristicDivisor = prefs.preference === 'fastest' ? Math.min(36, maxSpeedMps) : 1;
+        const heuristicDivisor = prefs.preference === 'fastest' ? maxSpeedMps : 1;
         const solveAStar = (detourKeys) => {
             const openSet = new Set([startNode]);
             const cameFrom = new Map();
